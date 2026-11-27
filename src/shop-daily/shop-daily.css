@@ -787,6 +787,14 @@
   font-variant-numeric: tabular-nums;
 }
 
+.shop-daily-table-shell .shop-daily-table :is(th, td) {
+  vertical-align: middle;
+}
+
+.shop-daily-table-shell .shop-daily-table :is(thead th:not(.sticky), td.num) {
+  text-align: center;
+}
+
 .shop-daily-table td small,
 .shop-daily-table td .muted {
   display: block;
