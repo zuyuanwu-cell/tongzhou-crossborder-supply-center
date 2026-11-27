@@ -13,6 +13,7 @@ import { initPerformanceAnalyticsStore } from "../server/performance-analytics-d
 import { initShopDailyReportStore } from "../server/shop-daily-report-db.js";
 import { buildShopDailyReport } from "../server/shop-daily-report.js";
 import { shopDirectoryKey } from "../server/shop-directory.js";
+import { createMiaoshouReviewSync } from "../server/miaoshou-review-sync.js";
 import reviewCollector from "../desktop/tongzhou-zhishu/core/miaoshou-review-sync.js";
 import miaoshouSession from "../desktop/tongzhou-zhishu/core/miaoshou-session.js";
 import zhongtaiClient from "../desktop/tongzhou-zhishu/core/zhongtai.js";
@@ -28,6 +29,50 @@ const importedDate = new Date(Date.now() - 5 * 86400000).toISOString().slice(0, 
 const at = (day) => `${day}T01:00:00.000Z`;
 const rawMark = (orderNo, mark = "1", id = shopId) => ({ shopId: id, orderNo, mark });
 const pageOf = (orders) => ({ total: orders.length, packageCount: orders.length, orders });
+
+test("Shopee 测评按出库实际 SKU 与妙手订单精确对账，并与内置标记去重", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tongzhou-review-sku-"));
+  try {
+    const reviewStore = await initShopDailyReportStore(join(dir, "shop-daily-report.sqlite"));
+    const getShops = () => [{ ...shop, miaoshouShopId: shopId }];
+    const line = (orderNo, extra) => ({ orderNo, platform: "Shopee", country: "印度尼西亚", sku: " KONGBAO-001 ",
+      quantity: 1, status: "has_out_storage", shippedAt: at(date), ...extra });
+    const getWarehouseOrders = () => [
+      line("A"), line("A"), line("MANUAL"), line("CANCELLED"), line("UNMATCHED"),
+      line("NOT-OUT", { status: "pending" }), line("NON-SHOPEE", { platform: "TikTok" }),
+      line("WRONG-SKU", { sku: "kongbao-001-extra" }), line("WRONG-COUNTRY", { country: "马来西亚" }),
+      line("OTHER-PLATFORM-SAME-NO"), line("WMS-ID", { externalOrderNo: "EXACT" }), line("OUTSIDE"),
+    ];
+    const order = (platformOrderSn, extra) => ({
+      shopId, platformOrderSn, platform: "shopee", site: "ID", currency: "IDR", orderStartedAt: at(date),
+      paidAt: at(date), orderAmount: 100_000, appOrderStatus: "finished", escrowAmount: 85_000, settledAt: at(date), ...extra,
+    });
+    const orders = ["A", "MANUAL", "NOT-OUT", "NON-SHOPEE", "WRONG-SKU", "WRONG-COUNTRY", "WMS-ID", "EXACT"]
+      .map((orderNo) => order(orderNo));
+    orders.push(order("CANCELLED", { platformOrderStatus: "CANCELLED" }),
+      order("OTHER-PLATFORM-SAME-NO", { platform: "tiktok" }),
+      order("OUTSIDE", { orderStartedAt: new Date(Date.parse(importedDate + "T00:00:00+08:00") - 1).toISOString() }));
+    const service = createMiaoshouReviewSync({
+      env: { MIAOSHOU_REVIEW_SYNC_NODE_ID: "NODE", MIAOSHOU_REVIEW_SYNC_SHOP_IDS: "*", MIAOSHOU_REVIEW_SYNC_MODE: "apply",
+        MIAOSHOU_REVIEW_SYNC_FROM: importedDate },
+      getShops, getWarehouseOrders, reviewStore,
+      performanceStore: { findMiaoshouOrdersByPlatformOrderSns: (orderNos) => orders.filter((row) => orderNos.includes(row.platformOrderSn)) },
+    });
+    reviewStore.saveReviewOrders([{ shopKey: shop.key, date, orderNo: "MANUAL", amount: 1000 }], "测试运营");
+    const preview = service.syncShopeeSku({ dryRun: true });
+    assert.deepEqual([preview.added, preview.manual, preview.unmatched, preview.outsideWindow, preview.ineligible], [2, 1, 3, 1, 1]);
+    assert.deepEqual(reviewStore.listReviewOrders().map((row) => row.orderNo), ["MANUAL"]);
+    assert.equal(service.syncShopeeSku().added, 2);
+    assert.deepEqual(service.plan({ strategy: "marked" }).tracked, []);
+    const later = new Date(Date.now() + 1000).toISOString();
+    assert.equal(service.ingest({ observedAt: later, observations: [{ shopId, orderNo: "A", marked: false }] }).removed, 0);
+    assert.deepEqual(reviewStore.listReviewOrders().map((row) => row.orderNo).sort(), ["A", "EXACT", "MANUAL"]);
+    const saved = reviewStore.listReviewOrders().find((row) => row.orderNo === "A");
+    assert.deepEqual([saved.amount, saved.receivedAmount, saved.quantity], [100_000, 85_000, 1]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("妙手订单读取按页面使用表单编码提交测评筛选并提取标记", async () => {
   const session = new MiaoshouSession({});

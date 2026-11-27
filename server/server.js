@@ -384,6 +384,7 @@ const miaoshouReviewSync = createMiaoshouReviewSync({
     miaoshouShops: miaoshouAutomation.performanceContext().shops,
     settings: cachedOrderAnalysisSettings,
   }).shops,
+  getWarehouseOrders: () => cachedOrdersSync.orders || [],
   performanceStore: performanceAnalyticsStore,
   reviewStore: shopDailyReportStore,
 });
@@ -8494,6 +8495,19 @@ function registerBackgroundSyncTasks() {
     initialDelayMs: 3 * minute,
     jitterMs: 20_000,
     run: () => runCollectorQualityCycle({ reason: "scheduled" }),
+  });
+  syncScheduler.register({
+    id: "shopee-review-sku",
+    label: "Shopee 测评 SKU 对账",
+    lane: "light",
+    priority: 104,
+    intervalMs: 15 * minute,
+    initialDelayMs: 30_000,
+    run: () => {
+      const result = miaoshouReviewSync.syncShopeeSku();
+      if (result.candidates) console.log("[shopee-review-sku]", JSON.stringify(result));
+      return result;
+    },
   });
   syncScheduler.register({
     id: "hermes-exception-patrol",

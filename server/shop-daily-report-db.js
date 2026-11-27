@@ -218,6 +218,7 @@ export async function initShopDailyReportStore(dbPath) {
   const reviewColumns = new Set(all(db, "PRAGMA table_info(shop_review_orders)").map((row) => text(row.name)));
   if (!reviewColumns.has("miaoshou_observed_at")) db.run("ALTER TABLE shop_review_orders ADD COLUMN miaoshou_observed_at TEXT");
   if (!reviewColumns.has("miaoshou_active")) db.run("ALTER TABLE shop_review_orders ADD COLUMN miaoshou_active INTEGER NOT NULL DEFAULT 1");
+  if (!reviewColumns.has("miaoshou_shopee_sku")) db.run("ALTER TABLE shop_review_orders ADD COLUMN miaoshou_shopee_sku INTEGER NOT NULL DEFAULT 0");
   db.run("PRAGMA user_version = 2");
 
   function persist() {
@@ -402,11 +403,13 @@ export async function initShopDailyReportStore(dbPath) {
       }));
   }
 
-  function listReviewOrders({ dateFrom = "", dateTo = "", onlyMiaoshouManaged = false } = {}) {
+  function listReviewOrders({ dateFrom = "", dateTo = "", onlyMiaoshouManaged = false, excludeShopeeSku = false } = {}) {
     return all(
       db,
-      "SELECT * FROM shop_review_orders WHERE miaoshou_active = 1 AND (? = 0 OR miaoshou_observed_at IS NOT NULL) AND (? = '' OR order_date >= ?) AND (? = '' OR order_date <= ?) ORDER BY order_date DESC, created_at DESC",
-      [onlyMiaoshouManaged ? 1 : 0, dateFrom, dateFrom, dateTo, dateTo],
+      `SELECT * FROM shop_review_orders WHERE miaoshou_active = 1
+       AND (? = 0 OR miaoshou_observed_at IS NOT NULL) AND (? = 0 OR miaoshou_shopee_sku = 0)
+       AND (? = '' OR order_date >= ?) AND (? = '' OR order_date <= ?) ORDER BY order_date DESC, created_at DESC`,
+      [onlyMiaoshouManaged ? 1 : 0, excludeShopeeSku ? 1 : 0, dateFrom, dateFrom, dateTo, dateTo],
     ).map(reviewFromDb);
   }
 
@@ -434,7 +437,7 @@ export async function initShopDailyReportStore(dbPath) {
           continue;
         }
         if (existing?.miaoshou_observed_at >= observedAt) continue;
-        if (!row.marked && !existing) continue;
+        if (!row.marked && (!existing || existing.miaoshou_shopee_sku)) continue;
         if (!row.marked) {
           counts[existing.miaoshou_active ? "removed" : "unchanged"] += 1;
           if (!dryRun) {
@@ -450,22 +453,24 @@ export async function initShopDailyReportStore(dbPath) {
         }
         const amount = row.amount ?? existing?.amount ?? null;
         const received = row.receivedAmount ?? existing?.received_amount ?? null;
+        const shopeeSku = row.shopeeSku || existing?.miaoshou_shopee_sku ? 1 : 0;
         const changed = !existing?.miaoshou_active || existing.order_date !== row.date ||
           existing.shop_name !== row.shopName || existing.amount !== amount || existing.received_amount !== received;
         if (!existing) counts.added += 1;
         else if (changed) counts.updated += 1;
         else counts.unchanged += 1;
-        if (dryRun) continue;
+        if (dryRun || (row.shopeeSku && !changed && existing?.miaoshou_shopee_sku)) continue;
         db.run(`INSERT INTO shop_review_orders (
           id, shop_key, order_no, shop_name, order_date, amount, received_amount, quantity,
-          created_at, created_by, updated_at, miaoshou_observed_at, miaoshou_active
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, '妙手同步', ?, ?, 1)
+          created_at, created_by, updated_at, miaoshou_observed_at, miaoshou_active, miaoshou_shopee_sku
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, '妙手同步', ?, ?, 1, ?)
         ON CONFLICT(id) DO UPDATE SET
           shop_name = excluded.shop_name, order_date = excluded.order_date,
           amount = excluded.amount, received_amount = excluded.received_amount,
-          updated_at = excluded.updated_at, miaoshou_observed_at = excluded.miaoshou_observed_at, miaoshou_active = 1`,
+          updated_at = excluded.updated_at, miaoshou_observed_at = excluded.miaoshou_observed_at, miaoshou_active = 1,
+          miaoshou_shopee_sku = excluded.miaoshou_shopee_sku`,
         [existing?.id || randomUUID(), row.shopKey, row.orderNo, row.shopName, row.date,
-          amount, received, observedAt, changed ? observedAt : existing.updated_at, observedAt]);
+          amount, received, observedAt, changed ? observedAt : existing.updated_at, observedAt, shopeeSku]);
         wrote = true;
       }
       db.run("COMMIT");
