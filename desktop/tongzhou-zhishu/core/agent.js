@@ -99,6 +99,7 @@ class NodeAgent {
         matched: !target.auto || Boolean(target.matched),
         lastStatus: store.last?.status || "",
         lastMessage: store.last?.message || "",
+        failureCategory: store.last?.failureCategory || "",
       };
     });
   }
@@ -112,8 +113,13 @@ class NodeAgent {
       hostname: os.hostname(),
       platforms: [...new Set(stores.map((store) => store.platform).filter(Boolean))],
       running: Boolean(running),
-      currentRun: running ? { id: running.id, startedAt: running.startedAt, progress: this.progress } : null,
-      health: { ziniaoCli: Boolean(this.cli.path), ziniaoMessage: this.cli.path ? "" : "没有找到紫鸟 CLI", zhongtai: true },
+      currentRun: running ? { id: running.id, commandId: running.commandId, startedAt: running.startedAt, progress: this.progress } : null,
+      health: {
+        ziniaoCli: Boolean(this.cli.path) && !this.collector.nodeFailure,
+        ziniaoMessage: this.collector.nodeFailure?.message || (this.cli.path ? "" : "没有找到紫鸟 CLI"),
+        nodeFailure: this.collector.nodeFailure,
+        zhongtai: true,
+      },
       stores,
       localSchedule: config.schedule,
       nextRunAt: nextRunAt(config.schedule),
@@ -232,7 +238,11 @@ class NodeAgent {
       if (command.type === "collect") {
         await ack("running");
         const result = await this.runCollect({ storeIds: command.storeIds || null, dates: command.dates || null, mode: command.mode || "upload", trigger: command.source === "quality" ? "auto" : "command", commandId: command.id });
-        await ack(result.status === "failed" ? "failed" : "done", { runId: result.id, message: `${result.rowCount} 行` });
+        const completed = ["ok", "partial"].includes(result.status);
+        await ack(completed ? "done" : "failed", {
+          runId: result.id,
+          message: result.upload?.ok === false ? result.upload.message : (result.nodeFailure?.message || `${result.rowCount} 行`),
+        });
         return;
       }
       await ack("rejected", { message: "不支持的命令" });

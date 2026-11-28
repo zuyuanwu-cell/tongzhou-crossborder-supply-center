@@ -14,6 +14,7 @@ const MAX_LOGS_PER_NODE = 3000;
 const MAX_COMMANDS_PER_NODE = 100;
 const COMMAND_EXPIRE_MS = 24 * 60 * 60 * 1000;
 const COMMAND_TYPES = new Set(["collect", "refresh-stores"]);
+const NODE_FAILURE_COOLDOWN_MS = 15 * 60 * 1000;
 
 function text(value, max = 200) {
   return String(value ?? "").trim().slice(0, max);
@@ -57,7 +58,21 @@ function sanitizeStores(list) {
     matched: Boolean(store.matched),
     lastStatus: text(store.lastStatus, 20),
     lastMessage: text(store.lastMessage, 300),
+    failureCategory: text(store.failureCategory, 40),
   })).filter((store) => store.storeId);
+}
+
+function sanitizeFailure(failure) {
+  return failure && typeof failure === "object" ? {
+    failureCategory: text(failure.failureCategory, 40),
+    stage: text(failure.stage, 40),
+    message: text(failure.message, 500),
+    at: text(failure.at, 40),
+  } : null;
+}
+
+function commandStatusForRun(run) {
+  return ["ok", "partial"].includes(run.status) && run.upload?.ok !== false ? "done" : "failed";
 }
 
 function sanitizeRun(run = {}) {
@@ -67,6 +82,9 @@ function sanitizeRun(run = {}) {
     status: text(store.status, 20),
     message: text(store.message, 500),
     rowCount: Number(store.rowCount) || 0,
+    failureCategory: text(store.failureCategory, 40),
+    stage: text(store.stage, 40),
+    skippedCheckpoints: Number(store.skippedCheckpoints) || 0,
   })) : [];
   const issues = Array.isArray(run.issues) ? run.issues.slice(0, 300).map((issue) => ({
     level: issue.level === "error" ? "error" : "warn",
@@ -74,6 +92,8 @@ function sanitizeRun(run = {}) {
     shopName: text(issue.shopName, 160),
     date: isDate(issue.date) ? issue.date : "",
     message: text(issue.message, 500),
+    failureCategory: text(issue.failureCategory, 40),
+    stage: text(issue.stage, 40),
   })) : [];
   const upload = run.upload && typeof run.upload === "object" ? {
     ok: Boolean(run.upload.ok),
@@ -83,6 +103,9 @@ function sanitizeRun(run = {}) {
     shopCount: Number(run.upload.shopCount) || 0,
     message: text(run.upload.message, 500),
     screenshots: Number(run.upload.screenshots) || 0,
+    queued: Boolean(run.upload.queued),
+    needsAttention: Boolean(run.upload.needsAttention),
+    failureCategory: text(run.upload.failureCategory, 40),
   } : null;
   const pageChecks = Array.isArray(run.pageChecks) ? run.pageChecks.slice(0, 300).map((item) => ({
     storeName: text(item.storeName, 120),
@@ -101,6 +124,7 @@ function sanitizeRun(run = {}) {
     dates: Array.isArray(run.dates) ? run.dates.filter(isDate).slice(0, 62) : [],
     rowCount: Number(run.rowCount) || 0,
     commandId: text(run.commandId, 80),
+    nodeFailure: sanitizeFailure(run.nodeFailure),
     stores,
     issues,
     upload,
@@ -169,6 +193,45 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
       }
     }
     if (node.commands.length > MAX_COMMANDS_PER_NODE) node.commands = node.commands.slice(-MAX_COMMANDS_PER_NODE);
+  }
+
+  function reconcileRunning(node) {
+    const current = node.status.currentRun;
+    const records = node.runs.filter((run) => !run.finishedAt && run.status === "running");
+    const runningCommands = node.commands.filter((command) => command.status === "running");
+    const samples = node.missingRunHeartbeats || {};
+    const missing = {};
+    const isCurrent = (run, command) => Boolean(
+      (run && current?.id === run.id) || (command && current?.commandId === command.id)
+    );
+    function interrupted(key, activeAt) {
+      const lastActivity = Date.parse(activeAt || "") || 0;
+      if (now() - lastActivity < COLLECTOR_ONLINE_WINDOW_MS) return false;
+      const previous = samples[key];
+      const count = previous && now() - previous.at < 15000 ? previous.count : (previous?.count || 0) + 1;
+      missing[key] = { count, at: previous && count === previous.count ? previous.at : now() };
+      return count >= 3;
+    }
+    for (const run of records) {
+      if (isCurrent(run) || !interrupted(run.id, run.receivedAt || run.startedAt)) continue;
+      run.status = "failed";
+      run.finishedAt = isoNow();
+      const issue = { message: "采集中断，节点已连续确认该任务停止", failureCategory: "interrupted", stage: "node", at: run.finishedAt };
+      run.nodeFailure = issue;
+      run.issues = [...(run.issues || []), { level: "error", ...issue }];
+      delete missing[run.id];
+    }
+    for (const command of runningCommands) {
+      const run = node.runs.find((item) => item.id === command.runId || item.commandId === command.id);
+      if (isCurrent(run, command)) continue;
+      if (!run?.finishedAt && !interrupted(command.id, command.runningAt || command.deliveredAt || command.createdAt)) continue;
+      if (run && !run.finishedAt) continue;
+      command.status = run?.finishedAt ? commandStatusForRun(run) : "failed";
+      command.finishedAt = run?.finishedAt || isoNow();
+      command.message = run?.upload?.message || run?.nodeFailure?.message || "命令已中断，节点已连续确认任务停止";
+      delete missing[command.id];
+    }
+    node.missingRunHeartbeats = missing;
   }
 
   function publicNode(node, { detail = false } = {}) {
@@ -278,12 +341,14 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
         running: Boolean(payload.running),
         currentRun: payload.currentRun && typeof payload.currentRun === "object" ? {
           id: text(payload.currentRun.id, 80),
+          commandId: text(payload.currentRun.commandId, 80),
           startedAt: text(payload.currentRun.startedAt, 40),
           progress: text(payload.currentRun.progress, 200),
         } : null,
         health: payload.health && typeof payload.health === "object" ? {
           ziniaoCli: Boolean(payload.health.ziniaoCli),
           ziniaoMessage: text(payload.health.ziniaoMessage, 300),
+          nodeFailure: sanitizeFailure(payload.health.nodeFailure),
           zhongtai: payload.health.zhongtai !== false,
         } : null,
         stores: sanitizeStores(payload.stores),
@@ -306,6 +371,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
         node.scheduleInitialized = true;
       }
       expireCommands(node);
+      if (payload.running === false || (payload.running === true && node.status.currentRun?.id)) reconcileRunning(node);
       const commands = node.commands.filter((command) => command.status === "pending");
       for (const command of commands) {
         command.status = "delivered";
@@ -329,6 +395,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
         throw error;
       }
       const index = node.runs.findIndex((item) => item.id === clean.id);
+      if (index >= 0 && node.runs[index].finishedAt && !clean.finishedAt) return node.runs[index];
       clean.receivedAt = isoNow();
       if (index >= 0) node.runs[index] = clean;
       else node.runs.push(clean);
@@ -338,10 +405,12 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
         if (command) {
           command.runId = clean.id;
           if (clean.finishedAt) {
-            command.status = clean.status === "failed" ? "failed" : "done";
+            command.status = commandStatusForRun(clean);
+            command.message = clean.upload?.ok === false ? clean.upload.message : (clean.nodeFailure?.message || `${clean.rowCount} 行`);
             command.finishedAt = clean.finishedAt;
           } else {
             command.status = "running";
+            command.runningAt = isoNow();
           }
         }
       }
@@ -370,10 +439,14 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
       const node = nodeOrThrow(nodeId);
       const command = node.commands.find((item) => item.id === commandId);
       if (!command) return null;
+      // The run receipt can arrive before the acknowledgement and contains the upload outcome.
+      const finalRun = node.runs.find((item) => item.commandId === command.id && item.finishedAt);
+      if (finalRun) return command;
       command.status = ["running", "done", "failed", "rejected"].includes(status) ? status : "done";
       command.message = text(message, 500);
       if (runId) command.runId = text(runId, 80);
-      if (command.status !== "running") command.finishedAt = isoNow();
+      if (command.status === "running") command.runningAt = isoNow();
+      else command.finishedAt = isoNow();
       scheduleSave();
       return command;
     },
@@ -447,6 +520,11 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
         error.statusCode = 404;
         throw error;
       }
+      if (run.upload?.queued && !run.upload.ok) {
+        const error = new Error("已有采集结果在待补传队列，请先完成补传，再重试未采集的店铺。");
+        error.statusCode = 409;
+        throw error;
+      }
       const targets = Array.isArray(storeIds) && storeIds.length
         ? storeIds
         : run.stores.filter((store) => store.status === "failed" || store.status === "partial").map((store) => store.storeId);
@@ -471,6 +549,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
             online: summary.online,
             disabled: summary.disabled,
             running: summary.running,
+            nodeFailure: summary.health?.nodeFailure && now() - Date.parse(summary.health.nodeFailure.at) < NODE_FAILURE_COOLDOWN_MS ? summary.health.nodeFailure : null,
             lastSeenAt: summary.lastSeenAt,
           });
         }

@@ -70,7 +70,7 @@ function isBrowserSessionError(error) {
 
 function isTransientPageProbeError(error) {
   const { codes, message } = errorDetails(error);
-  if (codes.includes("CANCELLED") || codes.some((code) => ["ENAMETOOLONG", "E2BIG", "COMMAND_LINE_TOO_LONG"].includes(code))) return false;
+  if (codes.some((code) => ["CANCELLED", "BRIDGE_UNAVAILABLE", "WINDOW_UNCONFIRMED", "STORE_ALREADY_OPEN", "ENAMETOOLONG", "E2BIG", "COMMAND_LINE_TOO_LONG"].includes(code))) return false;
   return isBrowserSessionError(error)
     || codes.some((code) => ["PAGE_SCRIPT_ERROR", "TIMEOUT", "ETIMEDOUT"].includes(code))
     || /timed?\s*out|请求超时/i.test(message);
@@ -78,16 +78,25 @@ function isTransientPageProbeError(error) {
 
 function classifyFailure(error) {
   const { codes, message } = errorDetails(error);
+  if (codes.includes("BRIDGE_UNAVAILABLE") || /无法连接紫鸟浏览器\s*Bridge/i.test(message)) return "bridge";
+  if (codes.includes("WINDOW_UNCONFIRMED")) return "window";
+  if (codes.includes("STORE_ALREADY_OPEN")) return "preopened";
+  if (/未绑定设备|错误码[:：]?\s*104/i.test(message)) return "device";
   if (codes.includes("STORE_MAPPING_REQUIRED") || /mapping|required.*shop|店铺.*映射|映射.*店铺/i.test(message)) return "mapping";
   // 业务脚本抛出的 429 也可能被 ZClaw 包成 PAGE_SCRIPT_ERROR，必须优先进入全局限流熔断。
   if (codes.includes("SHOPEE_RATE_LIMIT") || /HTTP\s*429|rate.?limit|限流/i.test(message)) return "rate_limit";
   // 浏览器/CDP 断流不能因为外层错误文字带有“未登录”而被归到账号问题。
   if (isBrowserSessionError(error)) return "browser_session";
-  if (codes.includes("NOT_LOGGED_IN") || /not logged|未登录|登录失效/i.test(message)) return "login";
   if (codes.includes("CAPTCHA") || /captcha|验证码|二次验证|mfa/i.test(message)) return "manual_verification";
+  if (codes.includes("ELEMENT_NOT_FOUND") || /Element could not be located/i.test(message)) return "selector";
+  if (codes.includes("NOT_LOGGED_IN") || /not logged|未登录|登录失效/i.test(message)) return "login";
   if (/报表|表头|header|schema|字段.*缺失/i.test(message)) return "report_schema";
   if (/UPLOAD_|写入中台|upload|fetch failed|ECONN|ETIMEDOUT|timeout|network/i.test(`${codes.join(" ")} ${message}`)) return "upload_network";
   return "unknown";
+}
+
+function collectionError(code, message, stage, cause) {
+  return Object.assign(new Error(message, { cause }), { code, stage, retryable: false });
 }
 
 function shopeeRateLimitDetails(error) {
@@ -255,6 +264,8 @@ class Collector {
       reused: 4000,
       visit: 5000,
       retry: 5000,
+      bridgeRetry: 2000,
+      closeRetry: 750,
       pageProbeRetry: 1000,
       pageProbeAttempts: 3,
       pageReadyRetry: 2000,
@@ -282,6 +293,9 @@ class Collector {
     this.zhongtaiFactory = zhongtaiFactory;
     this.discoveries = new Map();
     this.running = null;
+    this.windowLease = null;
+    this.windowBlock = null;
+    this.nodeFailure = null;
     this.cancelRequested = false;
     this.shopeeRateLimitUntil = 0;
     this.shopeeRateLimitStrikes = 0;
@@ -302,9 +316,12 @@ class Collector {
   baseRunStatus(run) {
     const stores = Array.isArray(run?.stores) ? run.stores : [];
     const failed = stores.filter((item) => item.status === "failed").length;
+    const preopened = stores.some((item) => item.failureCategory === "preopened");
     if (run?.status === "cancelled") return "cancelled";
+    if (run?.nodeFailure && !run.rowCount) return "failed";
     if (failed && failed === stores.length) return "failed";
-    if (failed || (run?.issues || []).some((issue) => issue.level === "error")) return "partial";
+    if (preopened && !stores.some((item) => item.status === "ok" || item.status === "partial")) return "failed";
+    if (failed || preopened || (run?.issues || []).some((issue) => issue.level === "error")) return "partial";
     return "ok";
   }
 
@@ -399,7 +416,9 @@ class Collector {
       };
       this.store.removeUploadJob(job.id);
       const run = (this.store.history() || []).find((item) => item.id === job.runId);
-      this.store.updateHistory(job.runId, { upload, status: this.baseRunStatus(run) });
+      const patch = { upload, status: this.baseRunStatus(run) };
+      this.store.updateHistory(job.runId, patch);
+      if (run?.finishedAt && this.running?.id !== job.runId) this.onRunUpdate?.({ ...run, ...patch });
       return upload;
     } catch (error) {
       const retryable = error.retryable !== false;
@@ -496,8 +515,101 @@ class Collector {
     return { reused, opened };
   }
 
+  setPendingWindow(window) {
+    this.store.update((config) => { config.pendingCollectionWindow = window; });
+  }
+
+  async preflightBatch() {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        await this.cli.probeBridge();
+        break;
+      } catch (error) {
+        if (attempt === 1) throw collectionError("BRIDGE_UNAVAILABLE", `紫鸟预检失败：${error.message}`, "bridge_preflight", error);
+        await this.waitCancelable(this.waits.bridgeRetry);
+      }
+    }
+    const pending = this.config().pendingCollectionWindow;
+    if (!pending) return;
+    // Page commands implicitly open closed stores on CLI 1.2. Use a same-store
+    // open without a URL only to verify a previously interrupted window lease.
+    const lease = { ...pending, owned: false };
+    try {
+      const open = await this.cli.windowIsOpen(lease.storeId);
+      if (open === true) throw collectionError("WINDOW_UNCONFIRMED", "上一批窗口仍打开，请先关闭该店铺窗口", "window_close");
+      if (open === null) {
+        await this.openCollectedWindow(lease, "", { recovering: true });
+        await this.closeCollectedWindow(lease);
+      }
+      this.setPendingWindow(null);
+    } catch (error) {
+      throw collectionError("WINDOW_UNCONFIRMED", `无法确认上次店铺窗口已关闭：${pending.storeName}（${error.message}）`, "window_close", error);
+    }
+  }
+
+  async openCollectedWindow(lease, url, { recovering = false } = {}) {
+    const { headless } = this.config().ziniao;
+    const opened = await this.cli.openStore({ storeId: lease.storeId, headless });
+    const reused = opened?.reused ?? opened?.isReused ?? opened?.alreadyOpen;
+    if (reused === true) {
+      if (!recovering) {
+        this.setPendingWindow(null);
+        this.windowLease = null;
+      }
+      throw collectionError("STORE_ALREADY_OPEN", "店铺窗口已打开，已保留。请关闭该窗口后再试。", "window_open");
+    }
+    if (reused !== false && (lease.wasOpen !== false || await this.cli.windowIsOpen(lease.storeId) !== true)) {
+      throw collectionError("WINDOW_UNCONFIRMED", "紫鸟未返回窗口归属，且未确认新店铺进程", "window_open");
+    }
+    lease.owned = true;
+    if (url) {
+      await this.waitCancelable(this.waits.fresh);
+      await this.cli.visit({ storeId: lease.storeId, url, waitUntil: "domcontentloaded", timeoutMs: 45000 });
+    }
+  }
+
+  async closeCollectedWindow(lease) {
+    if (!lease.owned) return;
+    let error;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      let acknowledged = false;
+      try {
+        await this.cli.closeStore({ storeId: lease.storeId, strict: true });
+        acknowledged = true;
+      } catch (closeError) {
+        error = closeError;
+      }
+      try {
+        const open = await this.cli.windowIsOpen(lease.storeId);
+        if (open === true || (open === null && !acknowledged)) {
+          if (attempt === 0) await sleep(this.waits.closeRetry);
+          continue;
+        }
+        lease.owned = false;
+        this.log("info", `${lease.storeName}：已确认店铺窗口关闭`);
+        return;
+      } catch (stateError) {
+        error = stateError;
+      }
+      if (attempt === 0) await sleep(this.waits.closeRetry);
+    }
+    throw collectionError("WINDOW_UNCONFIRMED", `${lease.storeName}：无法确认店铺窗口已关闭${error ? `（${error.message}）` : ""}`, "window_close", error);
+  }
+
   async reopenCurrentStore(storeId, url) {
     const { headless } = this.config().ziniao;
+    const lease = this.windowLease;
+    if (lease?.storeId === storeId) {
+      try {
+        await this.closeCollectedWindow(lease);
+      } catch (error) {
+        lease.closeFailed = true;
+        throw error;
+      }
+      await this.waitCancelable(500);
+      await this.openCollectedWindow(lease, url);
+      return this.waitForReadyPage(storeId, url, { allowVisit: true });
+    }
     await this.cli.closeStore({ storeId });
     await this.waitCancelable(500);
     await this.cli.openStore({ storeId, url, headless });
@@ -1240,12 +1352,24 @@ class Collector {
       onProgress({ storeId: store.storeId, phase: "checkpoint", message: `${store.storeName}：所选日期均已成功写入中台，已跳过` });
       return { ok: true, rows, issues, screenshots: [], skippedCheckpoints };
     }
-    let reused = false;
+    let lease = null;
+    let stage = "window_open";
     try {
       onProgress({ storeId: store.storeId, phase: "preflight", message: `${store.storeName}：预检模板、店铺映射与历史断点` });
       onProgress({ storeId: store.storeId, phase: "open", message: `打开 ${store.storeName}` });
-      ({ reused } = await this.openAt(store.storeId, page));
+      if (closeAfter) {
+        const wasOpen = await this.cli.windowIsOpen(store.storeId);
+        if (wasOpen) throw collectionError("STORE_ALREADY_OPEN", "店铺窗口已打开，已保留该窗口并跳过", stage);
+        lease = { storeId: store.storeId, storeName: store.storeName, owned: false, wasOpen };
+        this.setPendingWindow({ storeId: lease.storeId, storeName: lease.storeName });
+        this.windowLease = lease;
+        await this.openCollectedWindow(lease, page);
+      } else {
+        await this.openAt(store.storeId, page);
+      }
+      stage = "page_ready";
       await this.ensurePage(store.storeId, platform, page);
+      stage = "collection";
       onProgress({ storeId: store.storeId, phase: "preflight", message: `${store.storeName}：紫鸟网络、CDP、卖家中心页面与登录态正常` });
       let pageIdentity = null;
       if (platform.identityPageBody && platform.parsePageIdentity) {
@@ -1312,6 +1436,7 @@ class Collector {
       onProgress({ storeId: store.storeId, phase: "preflight", message: `${store.storeName}：中台店铺映射与报表模板检查通过` });
       let orderReport = null;
       if (platform.id === "shopee" && template.builtin === true && targets.length === 1) {
+        stage = "order_report";
         const target = targets[0];
         const targetDates = pendingDates.get(target.id) || [];
         try {
@@ -1326,6 +1451,8 @@ class Collector {
               storeName: store.storeName,
               shopName: target.shopName,
               date: failedWindow.startDate || "",
+              failureCategory: classifyFailure(error),
+              stage,
               message: `Shopee 官方订单表已完成 ${partial.reports.length} 个日期分片；${failedWindow.startDate || "后续日期"} 至 ${failedWindow.endDate || "末日"} 采集失败，本次先保存已成功日期，剩余日期下次自动续采：${error.message}`,
             });
           } else {
@@ -1333,6 +1460,7 @@ class Collector {
           }
         }
       }
+      stage = "build_rows";
       for (const target of targets) {
         const info = siteInfo(target.country);
         const targetDates = pendingDates.get(target.id) || [];
@@ -1448,8 +1576,23 @@ class Collector {
         await this.pageCheck({ store, target: targets[0], platform, origin, rows, issues, screenshots, onProgress });
       }
       return { ok: true, rows, issues, screenshots, skippedCheckpoints };
+    } catch (error) {
+      error.stage ||= stage;
+      throw error;
     } finally {
-      if (closeAfter && !reused) await this.cli.closeStore({ storeId: store.storeId });
+      if (lease && this.windowLease === lease) {
+        try {
+          if (lease.closeFailed) throw collectionError("WINDOW_UNCONFIRMED", `${lease.storeName}：恢复连接时未能关闭窗口`, "window_close");
+          if (!lease.owned) throw collectionError("WINDOW_UNCONFIRMED", `${lease.storeName}：窗口归属未确认`, "window_open");
+          await this.closeCollectedWindow(lease);
+          this.setPendingWindow(null);
+        } catch (error) {
+          // Keep the shop result, even if closing failed after the results were obtained.
+          this.windowBlock = error;
+        } finally {
+          this.windowLease = null;
+        }
+      }
     }
   }
 
@@ -1503,6 +1646,7 @@ class Collector {
     const runId = newId("run");
     const startedAt = new Date().toISOString();
     this.cancelRequested = false;
+    this.windowBlock = null;
     const { plan, skipped } = this.plan({ storeIds });
     validateBackfillScope(selectedDates, plan);
     const entry = {
@@ -1524,12 +1668,33 @@ class Collector {
     if (this.onRunUpdate) this.onRunUpdate({ ...entry });
     const allRows = [];
     const allScreenshots = [];
+    let blocked = null;
+    let sessionFailureCount = 0;
+    const block = (error) => {
+      blocked = { failureCategory: classifyFailure(error), stage: error.stage || "collection", message: error.message, at: new Date().toISOString() };
+      this.nodeFailure = blocked;
+      entry.nodeFailure = blocked;
+      entry.issues.push({ level: "error", ...blocked });
+      this.log("error", `采集节点暂停本批：${error.message}`);
+    };
     try {
       for (const item of skipped) entry.stores.push({ storeId: item.storeId, storeName: item.storeName, status: "skipped", message: item.reason, rowCount: 0 });
+      if (plan.length) {
+        try {
+          await this.preflightBatch();
+          this.nodeFailure = null;
+        } catch (error) {
+          if (!this.cancelRequested) block(error);
+        }
+      }
       for (let index = 0; index < plan.length; index += 1) {
         const item = plan[index];
         if (this.cancelRequested) {
           entry.stores.push({ storeId: item.store.storeId, storeName: item.store.storeName, status: "cancelled", message: "已取消", rowCount: 0 });
+          continue;
+        }
+        if (blocked) {
+          entry.stores.push({ storeId: item.store.storeId, storeName: item.store.storeName, status: "failed", message: `未执行，节点已暂停：${blocked.message}`, rowCount: 0, failureCategory: "deferred", stage: blocked.stage });
           continue;
         }
         const dateMap = { default: [] };
@@ -1546,31 +1711,41 @@ class Collector {
             result = await this.collectStore(item, { dates: dateMap, mode, onProgress });
           } catch (error) {
             lastError = error;
+            const category = classifyFailure(error);
+            if (category === "preopened" || category === "bridge" || category === "window" || this.windowBlock) break;
             this.log("warn", `${item.store.storeName} 第 ${attempt} 次采集失败：${error.message}`);
             if (["NOT_LOGGED_IN", "CAPTCHA"].includes(error.code) || error.retryable === false || error.batchCheckpointed) break;
             if (attempt < attempts) await sleep(this.waits.retry);
           }
         }
         if (result) {
+          sessionFailureCount = 0;
           allRows.push(...result.rows);
           allScreenshots.push(...(result.screenshots || []));
           entry.issues.push(...result.issues);
-          const hasError = result.issues.some((issue) => issue.level === "error");
+          const hasError = result.issues.some((issue) => issue.level === "error") || Boolean(this.windowBlock);
           const skippedCheckpoints = Number(result.skippedCheckpoints || 0);
           entry.stores.push({
             storeId: item.store.storeId,
             storeName: item.store.storeName,
             status: hasError ? "partial" : "ok",
-            message: hasError ? "部分接口失败" : (skippedCheckpoints ? `已跳过 ${skippedCheckpoints} 个成功日期` : ""),
+            message: this.windowBlock?.message || (hasError ? "部分接口失败" : (skippedCheckpoints ? `已跳过 ${skippedCheckpoints} 个成功日期` : "")),
             rowCount: result.rows.length,
             skippedCheckpoints,
+            ...(this.windowBlock ? { failureCategory: "window", stage: "window_close" } : {}),
           });
           this.log("info", `${item.store.storeName}：${result.rows.length} 行${skippedCheckpoints ? `，跳过 ${skippedCheckpoints} 个已成功日期` : ""}`);
         } else {
           const failureCategory = classifyFailure(lastError);
-          entry.stores.push({ storeId: item.store.storeId, storeName: item.store.storeName, status: "failed", message: lastError?.message || "失败", rowCount: 0, failureCategory });
-          entry.issues.push({ level: "error", storeName: item.store.storeName, message: lastError?.message || "失败", failureCategory });
+          const stage = lastError?.stage || "collection";
+          const message = lastError?.message || "失败";
+          entry.stores.push({ storeId: item.store.storeId, storeName: item.store.storeName, status: failureCategory === "preopened" ? "skipped" : "failed", message, rowCount: 0, failureCategory, stage });
+          entry.issues.push({ level: failureCategory === "preopened" ? "warn" : "error", storeName: item.store.storeName, message, failureCategory, stage });
+          sessionFailureCount = failureCategory === "browser_session" ? sessionFailureCount + 1 : 0;
+          if (failureCategory === "bridge" || failureCategory === "window") block(lastError);
+          if (sessionFailureCount >= 2) block(collectionError("CDP_ERROR", "连续两家店铺的浏览器会话异常，请检查紫鸟后再试", stage, lastError));
         }
+        if (this.windowBlock && !blocked) block(this.windowBlock);
         entry.rowCount = allRows.length;
         this.store.saveResultRows(runId, allRows);
         this.store.updateHistory(runId, {

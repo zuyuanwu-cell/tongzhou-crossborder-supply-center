@@ -265,6 +265,7 @@ async function setup({ options = {}, stores } = {}) {
   const zhongtai = await startMockZhongtai();
   const logs = [];
   const cli = new ZiniaoCli({ ...cliWrapper(), extraEnv: { MOCK_ZINIAO_URL: browser.url }, log: (level, message) => logs.push(`${level} ${message}`) });
+  cli.windowIsOpen = async (id) => browser.pages.has(id);
   const store = new ConfigStore(path.join(dir, "data"));
   store.update((config) => {
     config.zhongtai.baseUrl = zhongtai.url;
@@ -693,6 +694,7 @@ test("校准 → 试采 → 正式采集 → 写入中台（含 CNSC 多站点�
   store.upsertStore({ storeId: "1003", storeName: "未配置", platform: "shopee", enabled: true, templateId: "", targets: [] });
 
   // 6. 预览（中台试匹配）
+  await env.cli.closeStore({ storeId: "1001" });
   const dates = ["2026-11-02", "2026-11-03"];
   const progress = [];
   const preview = await collector.collect({ dates, mode: "preview", onProgress: (event) => progress.push(event) });
@@ -809,6 +811,7 @@ test("上传队列：中台失败后重启程序只补传落盘数据，不重�
   // 新建 ConfigStore 与 Collector，模拟同舟智数进程彻底退出后重新启动。
   const restartedStore = new ConfigStore(dataDir);
   const uploaded = [];
+  const reports = [];
   const restartedCollector = new Collector({
     cli: noCollectionCli,
     store: restartedStore,
@@ -819,6 +822,7 @@ test("上传队列：中台失败后重启程序只补传落盘数据，不重�
       },
     }),
   });
+  restartedCollector.onRunUpdate = (run) => reports.push(run);
   const flushed = await restartedCollector.flushUploadOutbox({ force: true });
   assert.equal(flushed.length, 1);
   assert.equal(flushed[0].ok, true);
@@ -827,6 +831,7 @@ test("上传队列：中台失败后重启程序只补传落盘数据，不重�
   assert.equal(uploaded[0].options.runId, runId);
   assert.deepEqual(uploaded[0].rows, rows.map(({ _store, ...row }) => row));
   assert.equal(restartedStore.history().find((item) => item.id === runId)?.status, "ok");
+  assert.equal(reports.at(-1)?.upload?.written, 1, "补传成功后须同步中台采集状态");
 });
 
 test("上传队列：中台逐行拒绝时停在人工处理，修复后补传成功才写采集断点", async () => {
@@ -939,6 +944,103 @@ test("定时：到点触发一次、错过 2 小时内补跑、不重复", () =>
   assert.deepEqual(due, ["2026-11-05 09:30"]);
   assert.deepEqual(dueSlots({ times: ["09:30"], now, done: new Set(due) }), []);
   assert.deepEqual(dueSlots({ times: ["06:00"], now }), []);
+});
+
+test("紫鸟采集收尾：保留人工窗口，采集窗口关闭确认失败后停批并保存已采数据", async () => {
+  const store = new ConfigStore(tempDir());
+  const action = [];
+  const open = new Set(["manual"]);
+  let stuck = true;
+  const cli = {
+    probeBridge: async () => {},
+    windowIsOpen: async (id) => { action.push(["check", id]); return open.has(id); },
+    openStore: async ({ storeId, url }) => {
+      assert.equal(url, undefined);
+      const reused = open.has(storeId);
+      action.push([reused ? "reuse" : "open", storeId]);
+      open.add(storeId);
+      return { reused };
+    },
+    visit: async ({ storeId }) => action.push(["visit", storeId]),
+    closeStore: async ({ storeId, strict }) => {
+      assert.equal(strict, true);
+      action.push(["close", storeId]);
+      if (!stuck || storeId !== "first") open.delete(storeId);
+    },
+  };
+  const collector = new Collector({ cli, store, waits: { fresh: 0, closeRetry: 0 } });
+  collector.ensurePage = async () => {};
+  collector.runReplayBatches = async ({ requests }) => ({
+    results: Object.fromEntries(requests.map(({ key }) => [key, { status: 200, json: { visitors: 4 } }])),
+  });
+  collector.plan = () => ({
+    skipped: [],
+    plan: ["manual", "first", "next"].map((storeId) => ({
+      store: { storeId, storeName: storeId },
+      targets: [{ id: storeId, shopName: storeId, country: "ID" }],
+      template: {
+        endpoints: [{ id: "traffic", method: "GET", url: "https://seller.shopee.co.id/traffic" }],
+        metrics: { visitors: { endpoint: "traffic", path: "visitors" } },
+      },
+      platform: { id: "shopee" },
+      origin: "https://seller.shopee.co.id",
+    })),
+  });
+  const input = { dates: ["2026-11-27"], mode: "local" };
+  const result = await collector.collect(input);
+  assert.equal(result.stores[0].failureCategory, "preopened");
+  assert.equal(result.stores[1].failureCategory, "window");
+  assert.equal(result.stores[2].failureCategory, "deferred");
+  assert.equal(result.nodeFailure.stage, "window_close");
+  assert.equal(store.resultRows(result.id).length, 1);
+  assert.deepEqual(action.filter(([type]) => type === "close"), [["close", "first"], ["close", "first"]]);
+  assert.deepEqual(action.filter(([type]) => type === "open"), [["open", "first"]]);
+  const second = await collector.collect(input);
+  assert.equal(second.stores.every((shop) => shop.failureCategory === "deferred"), true);
+  assert.deepEqual(action.filter(([type]) => type === "open"), [["open", "first"]]);
+  open.delete("first");
+  stuck = false;
+  const third = await collector.collect(input);
+  assert.equal(third.nodeFailure, undefined);
+  assert.equal(third.rowCount, 2);
+  assert.deepEqual([...open], ["manual"]);
+  assert.equal(store.get().pendingCollectionWindow, null);
+  const next = action.findIndex(([type, id]) => type === "open" && id === "next");
+  assert.deepEqual(action.slice(next - 3, next), [["close", "first"], ["check", "first"], ["check", "next"]]);
+});
+
+test("紫鸟批次预检复查一次，重复跨店 CDP 错误暂停余下店铺", async () => {
+  const store = new ConfigStore(tempDir());
+  let checks = 0;
+  let bridgeDown = true;
+  const collector = new Collector({
+    cli: { probeBridge: async () => {
+      checks += 1;
+      if (bridgeDown) throw Object.assign(new Error("Bridge"), { code: "BRIDGE_UNAVAILABLE" });
+    } },
+    store,
+    waits: { bridgeRetry: 0 },
+  });
+  store.update((config) => { config.ziniao.retryPerStore = 0; });
+  collector.plan = () => ({
+    skipped: [],
+    plan: ["alpha", "bravo", "charlie"].map((storeId) => ({ store: { storeId, storeName: storeId }, targets: [] })),
+  });
+  const attempted = [];
+  collector.collectStore = async ({ store: shop }) => {
+    attempted.push(shop.storeId);
+    throw Object.assign(new Error("CDP connection lost"), { code: "CDP_ERROR", stage: "page_ready" });
+  };
+  const options = { mode: "local" };
+  const failed = await collector.collect(options);
+  assert.equal(checks, 2);
+  assert.equal(failed.nodeFailure.failureCategory, "bridge");
+  assert.deepEqual(attempted, []);
+  bridgeDown = false;
+  const stopped = await collector.collect(options);
+  assert.equal(stopped.nodeFailure.failureCategory, "browser_session");
+  assert.deepEqual(attempted, ["alpha", "bravo"]);
+  assert.equal(stopped.stores[2].failureCategory, "deferred");
 });
 
 test("取值：缺字段与比例换算", () => {

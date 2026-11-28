@@ -188,10 +188,11 @@ function startMockBrowser({ stores, options = {} }) {
         }
         if (args[0] === "store" && args[1] === "close") {
           pages.delete(flag("--id"));
-          return ok({ closed: true });
+          return reply(0, "", "✓ 店铺已关闭");
         }
         if (args[0] === "page" && args[1] === "visit") {
-          pages.get(flag("--store-id")).navigate(flag("--url"));
+          const page = pages.get(flag("--store-id"));
+          if (!page.store.loggedOut) page.navigate(flag("--url"));
           return ok({ url: flag("--url") });
         }
         if (args[0] === "page" && args[1] === "exec") {

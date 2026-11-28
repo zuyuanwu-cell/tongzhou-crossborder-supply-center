@@ -6,7 +6,7 @@
 // - SOCKS 代理连接失败按官方建议等待 5 秒重试，最多 3 次；
 // - 页面内执行脚本采用「启动 + 轮询」两段式，不依赖 CLI 是否 await Promise。
 
-const { spawn } = require("node:child_process");
+const { execFile, spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
@@ -244,12 +244,12 @@ class ZiniaoCli {
           continue;
         }
         if (out && out.ok !== false && code === 0) return out.data !== undefined ? out.data : out;
-        if (!out && code === 0) return { raw: stdout.trim() };
+        if (!out && code === 0) return { raw: stdout.trim(), stderr: stderr.trim() };
         const errorObject = (err && err.error) || (out && out.error) || null;
         const message = errorObject?.message || stderr.trim() || stdout.trim() || `紫鸟 CLI 退出码 ${code}`;
         throw new ZiniaoError(message, {
           type: errorObject?.type || "unknown",
-          code: errorObject?.code || String(code),
+          code: errorObject?.code || errorObject?.detail?.reason || String(code),
           hint: errorObject?.hint || "",
           stdout,
           stderr,
@@ -345,8 +345,49 @@ class ZiniaoCli {
     return this.run(args, { timeoutMs: 180000 });
   }
 
-  closeStore({ storeId }) {
-    return this.run(["store", "close", "--id", String(storeId)], { timeoutMs: 60000, retries: 0 }).catch((error) => {
+  probeBridge() {
+    return this.run(["store", "list", "--limit", "1"], { timeoutMs: 8000, retries: 0 });
+  }
+
+  async windowIsOpen(storeId) {
+    if (!IS_WIN) return null;
+    const id = String(storeId);
+    if (!/^[a-zA-Z0-9_-]{1,40}$/.test(id)) throw new Error("店铺 ID 无法用于进程状态核对");
+    // On Windows, every store has a distinct Chromium profile. ZClaw page
+    // commands can start the store and are unsuitable for checking closure.
+    const script = String.raw`
+$ErrorActionPreference = 'Stop'
+$processes = @(Get-CimInstance Win32_Process -Filter "Name='ziniaobrowser.exe'")
+if ($processes | Where-Object { -not $_.CommandLine }) { throw 'Unreadable Ziniao process' }
+$active = $processes | Where-Object {
+  $_.CommandLine -notmatch '(?:^|\s)--type=' -and
+  $_.CommandLine -match '(?:^|\s)--user-data-dir=(?:"[^"]*[\\/]chrome_${id}"|\S*[\\/]chrome_${id})(?:\s|$)'
+}
+if ($active) { 'open' } else { 'closed' }
+`;
+    const bin = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    return new Promise((resolve, reject) => {
+      execFile(bin, ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
+        { windowsHide: true, timeout: 8000 }, (error, stdout) => {
+          const status = stdout.trim();
+          if (error || !["open", "closed"].includes(status)) {
+            reject(new ZiniaoError("无法读取紫鸟店铺进程状态", { code: "WINDOW_UNCONFIRMED" }));
+            return;
+          }
+          resolve(status === "open");
+        });
+    });
+  }
+
+  async closeStore({ storeId, strict = false }) {
+    const args = ["store", "close", "--id", String(storeId)];
+    if (strict) {
+      const result = await this.run(args, { timeoutMs: 12000, retries: 0 });
+      const acknowledgements = [result?.raw, result?.stderr].join("\n");
+      if (result?.closed === true || /^\s*(?:✓\s*)?店铺已关闭[。.]?\s*$/m.test(acknowledgements)) return result;
+      throw new ZiniaoError("紫鸟未返回店铺已关闭的确认", { code: "WINDOW_UNCONFIRMED" });
+    }
+    return this.run(args, { timeoutMs: 60000, retries: 0 }).catch((error) => {
       this.log("warn", `关闭店铺窗口失败（可忽略）：${error.message}`);
       return null;
     });

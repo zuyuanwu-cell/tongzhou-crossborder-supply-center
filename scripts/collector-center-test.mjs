@@ -103,5 +103,32 @@ const again = reloaded.pairNode({ nodeId: node.id, hostname: "CLOUD-01" });
 assert.equal(again.node.id, node.id);
 assert.equal(reloaded.authenticate(token), null);
 assert.equal(reloaded.authenticate(again.token)?.id, node.id);
+reloaded.ackCommand(node.id, retry.id, { status: "rejected" });
+
+const interrupted = reloaded.createCommand(node.id, { type: "collect" });
+reloaded.heartbeat(node.id, { running: false });
+reloaded.recordRun(node.id, { id: "run_interrupted", commandId: interrupted.id, status: "running" });
+const stillActive = reloaded.createCommand(node.id, { type: "collect" });
+reloaded.heartbeat(node.id, { running: false });
+reloaded.recordRun(node.id, { id: "run_active", commandId: stillActive.id, status: "running" });
+clock += 3 * 60_000;
+for (let index = 0; index < 3; index += 1) {
+  reloaded.heartbeat(node.id, { running: true, currentRun: { id: "run_active", commandId: stillActive.id } });
+  if (index < 2) assert.equal(reloaded.activeCommands(node.id).length, 2);
+  clock += 60_000;
+}
+assert.deepEqual(reloaded.activeCommands(node.id).map((item) => item.id), [stillActive.id]);
+assert.equal(reloaded.getRuns(node.id).find((item) => item.id === "run_interrupted").nodeFailure.failureCategory, "interrupted");
+const final = {
+  id: "run_interrupted", commandId: interrupted.id, status: "upload_failed", finishedAt: new Date(clock).toISOString(),
+  stores: [{ storeId: "1", failureCategory: "selector", stage: "page_ready" }],
+  upload: { ok: false, queued: true, message: "中台不可达" },
+};
+reloaded.recordRun(node.id, final);
+reloaded.ackCommand(node.id, interrupted.id, { status: "done" });
+assert.equal(reloaded.getRuns(node.id).find((item) => item.id === final.id).stores[0].stage, "page_ready");
+assert.equal(reloaded.getNode(node.id).commands.find((item) => item.id === interrupted.id).status, "failed");
+reloaded.recordRun(node.id, { ...final, status: "ok", upload: { ok: true, written: 1 } });
+assert.equal(reloaded.getNode(node.id).commands.find((item) => item.id === interrupted.id).status, "done");
 
 console.log("collector center tests passed");

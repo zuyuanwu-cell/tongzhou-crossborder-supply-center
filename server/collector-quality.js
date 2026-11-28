@@ -129,6 +129,17 @@ function manualFromMessage(message) {
   return MANUAL_PATTERNS.find((pattern) => pattern.test.test(value)) || null;
 }
 
+function manualForStore(store) {
+  const category = store.failureCategory;
+  if (category) {
+    const code = { device: "ziniao_device", login: "shopee_login", manual_verification: "shopee_captcha" }[category];
+    return MANUAL_PATTERNS.find((item) => item.code === code) || null;
+  }
+  // A login-flow error wrapper can include 登录失效 even when the browser or selector failed.
+  if (/BRIDGE_UNAVAILABLE|无法连接紫鸟浏览器|CDP_ERROR|ELEMENT_NOT_FOUND/i.test(store.lastMessage || "")) return null;
+  return manualFromMessage(store.lastMessage);
+}
+
 function sanitizePageCheck(check) {
   if (!check || typeof check !== "object") return null;
   const fields = {};
@@ -451,7 +462,7 @@ export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayM
         const version = Number(state.evidence[cellKey(shop.shopKey, date)]?.templateVersion) || 0;
         if (version < 2) legacy.push({ shopKey: shop.shopKey, date });
       }
-      rows.push({ shopKey: shop.shopKey, shopName: shop.shopName, site: shop.site, owners: shop.owners.map((owner) => ({ nodeId: owner.nodeId, nodeName: owner.nodeName, storeId: owner.storeId, storeName: owner.storeName, online: owner.online, running: Boolean(owner.running), lastSeenAt: owner.lastSeenAt || "", lastStatus: owner.lastStatus, lastMessage: owner.lastMessage })), dates, cells });
+      rows.push({ shopKey: shop.shopKey, shopName: shop.shopName, site: shop.site, owners: shop.owners.map((owner) => ({ nodeId: owner.nodeId, nodeName: owner.nodeName, storeId: owner.storeId, storeName: owner.storeName, online: owner.online, running: Boolean(owner.running), lastSeenAt: owner.lastSeenAt || "", lastStatus: owner.lastStatus, lastMessage: owner.lastMessage, failureCategory: owner.failureCategory, nodeFailure: owner.nodeFailure })), dates, cells });
     }
     rows.sort((a, b) => {
       const rank = (row) => Math.min(...Object.values(row.cells).map((cell) => STATUS_ORDER.indexOf(cell.status)));
@@ -498,12 +509,16 @@ export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayM
       const maxAttempts = need.maxAttempts || settings.maxAttemptsPerDay;
       const last = attempts.length ? Date.parse(attempts[attempts.length - 1].at) : 0;
       const gap = (need.notReady ? settings.notReadyGapMinutes : settings.retryGapMinutes) * 60000;
-      const owner = row.owners.find((item) => item.online) || row.owners[0] || null;
+      const owner = row.owners.find((item) => item.online && !item.nodeFailure) || row.owners.find((item) => item.online) || row.owners[0] || null;
       if (!owner) {
         addManual("no_owner", { shopKey: row.shopKey, shopName: row.shopName, title: "没有采集节点负责这个店铺", action: "在某台采集电脑的紫鸟里登录这个店铺（同舟智数会自动发现），或在节点的「店铺」里勾选它。", dates: [date] });
         return;
       }
-      const blocked = manualFromMessage(owner.lastMessage);
+      if (owner.nodeFailure) {
+        addManual("node_collection_failure", { nodeId: owner.nodeId, nodeName: owner.nodeName, title: "采集节点暂停", action: "请技术人员检查节点和紫鸟连接，恢复后重试未执行的店铺。", message: owner.nodeFailure.message, dates: [date] });
+        return;
+      }
+      const blocked = manualForStore(owner);
       if (blocked && ["failed", "partial"].includes(owner.lastStatus)) {
         addManual(blocked.code, { storeKey: `${owner.nodeId}|${owner.storeId}`, shopKey: row.shopKey, shopName: row.shopName, nodeId: owner.nodeId, nodeName: owner.nodeName, storeId: owner.storeId, storeName: owner.storeName, title: blocked.title, action: blocked.action, message: owner.lastMessage, dates: [date] });
         // 人工处理之前每 6 小时才试一次，避免反复打开失败的店铺。
@@ -540,9 +555,8 @@ export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayM
       if (row) consider(row, item.date, { status: "refresh", issues: [] });
     }
     for (const store of evaluation.unmatchedStores || []) {
-      if (store.lastStatus === "ok" || store.lastStatus === "partial") continue;
-      const blocked = manualFromMessage(store.lastMessage);
-      addManual(blocked?.code || "never_collected", { storeKey: `${store.nodeId}|${store.storeId}`, nodeId: store.nodeId, nodeName: store.nodeName, storeId: store.storeId, storeName: store.storeName, shopName: store.shopName || store.storeName, title: blocked?.title || "店铺还没有成功采集过", action: blocked?.action || "在采集中心对这个节点点「立即采集」；仍失败时查看节点日志。", message: store.lastMessage });
+      const blocked = manualForStore(store);
+      addManual(blocked?.code || "store_mapping", { storeKey: `${store.nodeId}|${store.storeId}`, nodeId: store.nodeId, nodeName: store.nodeName, storeId: store.storeId, storeName: store.storeName, shopName: store.shopName || store.storeName, title: blocked?.title || "缺少唯一的中台店铺映射", action: blocked?.action || "核对站点和实际店铺，确认唯一对应后在同舟智数完成绑定。", message: store.lastMessage });
     }
     // 同一天多个店铺页面核对都不一致：多半是 Shopee 改版，提示校准模板。
     const mismatchByDate = new Map();
