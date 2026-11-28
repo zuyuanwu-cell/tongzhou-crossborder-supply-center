@@ -11,6 +11,7 @@ const { ZiniaoCli, installCli, CLI_VERSION } = require("./core/ziniao");
 const { ZhongtaiClient } = require("./core/zhongtai");
 const { Collector, defaultDates } = require("./core/collector");
 const { Scheduler } = require("./core/scheduler");
+const { sampleCollectionResources } = require("./core/collection-resources");
 const { describePlatforms, allTemplates } = require("./core/platforms");
 const { METRIC_FIELDS, validateTemplate } = require("./core/recipe");
 const { SITES } = require("./core/sites");
@@ -214,6 +215,8 @@ const scheduler = new Scheduler({
 async function startCollect({ storeIds = null, dates = null, mode = "upload", trigger = "manual", commandId = "" } = {}) {
   if (collector.running) throw new Error("已有采集任务在运行");
   const blocker = powerSaveBlocker.start("prevent-app-suspension");
+  const resources = sampleCollectionResources();
+  const initialSpawnCount = cli.spawnCount;
   log("info", `开始采集（${trigger === "schedule" ? "定时" : trigger === "command" ? "中台下发" : "手动"}，${mode === "upload" ? "写入中台" : mode === "preview" ? "中台试匹配" : "仅本地"}）`);
   mainWindow?.webContents.send("run-state", { running: true });
   updateTray();
@@ -237,6 +240,10 @@ async function startCollect({ storeIds = null, dates = null, mode = "upload", tr
     if (Notification.isSupported() && (trigger === "schedule" || !mainWindow?.isVisible())) new Notification({ title: "同舟智数", body: summary }).show();
     return result;
   } finally {
+    const usage = resources.stop();
+    if (usage) {
+      log("info", `采集资源：CPU 平均 ${usage.averageCpu}% / P95 ${usage.p95Cpu}% / 峰值 ${usage.peakCpu}%，90% 以上 ${usage.highCpuSamples}/${usage.samples} 次，内存峰值 ${usage.peakMemory}%，紫鸟 CLI 启动 ${cli.spawnCount - initialSpawnCount} 次（5 秒采样）`);
+    }
     powerSaveBlocker.stop(blocker);
     mainWindow?.webContents.send("run-state", { running: false });
     updateTray();

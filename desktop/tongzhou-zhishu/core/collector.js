@@ -316,12 +316,12 @@ class Collector {
   baseRunStatus(run) {
     const stores = Array.isArray(run?.stores) ? run.stores : [];
     const failed = stores.filter((item) => item.status === "failed").length;
-    const preopened = stores.some((item) => item.failureCategory === "preopened");
+    const needsAttention = stores.some((item) => ["preopened", "mapping"].includes(item.failureCategory));
     if (run?.status === "cancelled") return "cancelled";
     if (run?.nodeFailure && !run.rowCount) return "failed";
     if (failed && failed === stores.length) return "failed";
-    if (preopened && !stores.some((item) => item.status === "ok" || item.status === "partial")) return "failed";
-    if (failed || preopened || (run?.issues || []).some((issue) => issue.level === "error")) return "partial";
+    if (needsAttention && !stores.some((item) => item.status === "ok" || item.status === "partial")) return "failed";
+    if (failed || needsAttention || (run?.issues || []).some((issue) => issue.level === "error")) return "partial";
     return "ok";
   }
 
@@ -722,7 +722,7 @@ class Collector {
     let lastError = null;
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       try {
-        return await this.cli.runInPage(storeId, pageInfoBody(), { timeoutMs: 30000 });
+        return await this.cli.runInPage(storeId, pageInfoBody(), { timeoutMs: 30000, synchronous: true });
       } catch (error) {
         lastError = error;
         if (attempt >= maxAttempts || !isTransientPageProbeError(error)) throw error;
@@ -776,7 +776,7 @@ class Collector {
         let recovery;
         for (let attempt = 1; attempt <= 2; attempt += 1) {
           try {
-            recovery = await this.cli.runInPage(storeId, loginRecoveryBody(), { timeoutMs: 30000 });
+            recovery = await this.cli.runInPage(storeId, loginRecoveryBody(), { timeoutMs: 30000, synchronous: true });
             break;
           } catch (error) {
             if (attempt >= 2 || !isTransientPageProbeError(error)) throw error;
@@ -835,7 +835,9 @@ class Collector {
               this.log("warn", "Shopee 登录按钮选择器已失效，自动尝试备用入口。");
             }
           }
-          if (lastError) throw lastError;
+          if (lastError) {
+            throw collectionError("ELEMENT_NOT_FOUND", "Shopee 登录按钮在当前店铺页面无法定位，已结束本店自动登录。", "page_ready", lastError);
+          }
           this.log("info", action.method === "saved-account"
             ? "已通过紫鸟原生点击选择保存账号，等待登录表单。"
             : "已通过紫鸟原生点击提交保存的账号密码，等待进入卖家中心。");
@@ -958,7 +960,9 @@ class Collector {
           replay = await this.cli.runInPage(storeId, replayBody(batch), { timeoutMs });
         } catch (error) {
           lastError = error;
-          if (isCommandLineTooLong(error) || ["NOT_LOGGED_IN", "CAPTCHA", "CANCELLED"].includes(error.code)) break;
+          if (isCommandLineTooLong(error) || error.retryable === false
+              || classifyFailure(error) === "bridge"
+              || ["NOT_LOGGED_IN", "CAPTCHA", "CANCELLED"].includes(error.code)) break;
           this.log("warn", `${storeName} 第 ${index + 1} 批第 ${attempt + 1} 次失败：${error.message}`);
           if (attempt < retryPerBatch) {
             await this.ensurePage(storeId, platform, page).catch(() => null);
@@ -1287,7 +1291,7 @@ class Collector {
   }
 
   /** 店铺采集计划：紫鸟里所有可识别平台的店铺默认参与，无需逐个配置。 */
-  plan({ storeIds = null } = {}) {
+  plan({ storeIds = null, requireShopeeMapping = false } = {}) {
     const config = this.config();
     const plan = [];
     const skipped = [];
@@ -1323,6 +1327,16 @@ class Collector {
         targets = [{ id: `auto-${store.storeId}`, shopName: matched?.shopName || store.storeName, shopKey: matched?.shopKey || "", country: site, auto: true }];
       }
       targets = targets.map((target, index) => ({ ...target, id: target.id || `t${index}`, country: target.country || site }));
+      if (requireShopeeMapping && platform.id === "shopee" && targets.some((target) => target.auto && !target.shopKey)) {
+        skipped.push({
+          storeId: store.storeId,
+          storeName: store.storeName,
+          reason: "定时任务已跳过缺少唯一中台映射的 Shopee 店铺。请核对店铺绑定，或单店预览确认身份。",
+          failureCategory: "mapping",
+          stage: "preflight",
+        });
+        continue;
+      }
       plan.push({ store: { ...store, ...settings, storeId: store.storeId, storeName: store.storeName }, targets, template, platform, origin });
     }
     return { plan, skipped };
@@ -1647,7 +1661,10 @@ class Collector {
     const startedAt = new Date().toISOString();
     this.cancelRequested = false;
     this.windowBlock = null;
-    const { plan, skipped } = this.plan({ storeIds });
+    const { plan, skipped } = this.plan({
+      storeIds,
+      requireShopeeMapping: trigger === "schedule" && mode === "upload" && (config.zhongtaiShops || []).length > 0,
+    });
     validateBackfillScope(selectedDates, plan);
     const entry = {
       id: runId,
@@ -1678,7 +1695,11 @@ class Collector {
       this.log("error", `采集节点暂停本批：${error.message}`);
     };
     try {
-      for (const item of skipped) entry.stores.push({ storeId: item.storeId, storeName: item.storeName, status: "skipped", message: item.reason, rowCount: 0 });
+      for (const item of skipped) {
+        const { storeId, storeName, reason, ...failure } = item;
+        entry.stores.push({ storeId, storeName, status: "skipped", message: reason, rowCount: 0, ...failure });
+        if (failure.failureCategory === "mapping") this.log("warn", `${storeName}：${reason}`);
+      }
       if (plan.length) {
         try {
           await this.preflightBatch();

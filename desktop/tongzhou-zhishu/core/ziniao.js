@@ -162,6 +162,7 @@ class ZiniaoCli {
     this.extraEnv = extraEnv;
     this.execStyle = null; // { command: "page"|"automation", flag: "--script", wrap: "expr"|"return" }
     this.helpCache = new Map();
+    this.spawnCount = 0;
   }
 
   get path() {
@@ -185,6 +186,7 @@ class ZiniaoCli {
         windowsHide: true,
         env: { ...process.env, ...this.extraEnv, NO_COLOR: "1" },
       });
+      this.spawnCount += 1;
       let stdout = "";
       let stderr = "";
       let finished = false;
@@ -282,11 +284,26 @@ class ZiniaoCli {
         code: "INVALID_NATIVE_CLICK",
       });
     }
-    return this.invokeZclaw("click_element", {
-      storeId: String(storeId),
-      selector: String(selector),
-      hint: String(hint || ""),
-    }, { timeoutMs });
+    return this.clickPageSelector(String(storeId), String(selector), hint, timeoutMs);
+  }
+
+  async clickPageSelector(storeId, selector, hint, timeoutMs) {
+    if (this.pageClickSupported !== false) {
+      try {
+        const result = await this.run(
+          ["page", "click", "--store-id", storeId, "--selector", selector, "--timeout", String(timeoutMs)],
+          { timeoutMs: timeoutMs + 30000, retries: 0 },
+        );
+        this.pageClickSupported = true;
+        return result;
+      } catch (error) {
+        // Fall back only when the CLI rejected the command before any click.
+        const detail = [error?.message, error?.stderr, error?.stdout].filter(Boolean).join("\n");
+        if (!/unknown command\s+["']?click|unknown flag:?\s+--(?:selector|timeout)/i.test(detail)) throw error;
+        this.pageClickSupported = false;
+      }
+    }
+    return this.invokeZclaw("click_element", { storeId, selector, hint: String(hint || "") }, { timeoutMs });
   }
 
   async help(sub) {
@@ -475,7 +492,20 @@ if ($active) { 'open' } else { 'closed' }
    * 运行一段异步页面代码（函数体，可 await，最终 return 一个可 JSON 化的值）。
    * 先启动、写入 window.__tzJobs[id]，再轮询读取，兼容 CLI 不等待 Promise 的情况。
    */
-  async runInPage(storeId, asyncBody, { timeoutMs = 90000, pollMs = 1000 } = {}) {
+  async runInPage(storeId, asyncBody, { timeoutMs = 90000, pollMs = 1000, synchronous = false } = {}) {
+    if (synchronous) {
+      const script = `(function(){
+        try {
+          const value = (function(){${asyncBody}\n})();
+          return "TZJSON:" + JSON.stringify({ value });
+        } catch (error) {
+          return "TZJSON:" + JSON.stringify({ error: String(error && error.stack || error) });
+        }
+      })()`;
+      const state = await this.evaluate(storeId, script, { timeoutMs });
+      if (state?.error) throw new ZiniaoError(`页面脚本出错：${String(state.error).slice(0, 300)}`, { type: "exec", code: "PAGE_SCRIPT_ERROR" });
+      return state?.value;
+    }
     const id = `j${Date.now().toString(36)}${crypto.randomBytes(3).toString("hex")}`;
     const starter = `(function(){var w=window;w.__tzJobs=w.__tzJobs||{};w.__tzJobs[${JSON.stringify(id)}]={done:false};`
       + `(async function(){${asyncBody}\n})().then(function(v){w.__tzJobs[${JSON.stringify(id)}]={done:true,value:v};},`
