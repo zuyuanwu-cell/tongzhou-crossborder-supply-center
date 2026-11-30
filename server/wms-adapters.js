@@ -1516,12 +1516,65 @@ export async function cancelWarehouseStockupOrder(connection, input) {
 }
 
 
+function seaPackingOrderNo(row) {
+  return firstText(row.warehouseStockOrderNo, row.stockOrderNo, configuredText(String(row.warehouseStockOrderId ?? "")), row.orderNo);
+}
+
+function seaPackingTimestamp(value) {
+  const source = firstText(value);
+  if (!source) return "";
+  // SEA WMS returns unqualified date-times in its UTC+8 service time zone.
+  const timestamp = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(source)
+    ? source.replace(" ", "T") + "+08:00" : source;
+  const instant = Date.parse(timestamp);
+  return Number.isFinite(instant) ? new Date(instant).toISOString() : "";
+}
+
+function seaPackingProgress(row, checkedAt) {
+  const referenceNo = firstText(row.thirdOrderSn, row.referenceNo);
+  const providerStatus = firstText(row.tab, row.status, row.orderStatus).toLowerCase();
+  const createdAt = seaPackingTimestamp(row.gmtCreate);
+  const submittedAt = seaPackingTimestamp(row.gmtApply);
+  const signingAt = seaPackingTimestamp(row.gmtSignStart);
+  const signedAt = seaPackingTimestamp(row.gmtSignEnd);
+  const receivingAt = seaPackingTimestamp(row.gmtInStorageStart);
+  const receivedAt = seaPackingTimestamp(row.gmtInStorageEnd);
+  const cancelledAt = seaPackingTimestamp(row.gmtDiscard);
+  const signals = [row.tab, row.status, row.orderStatus].map((value) => firstText(value).toLowerCase());
+  const has = (...states) => states.some((state) => signals.includes(state));
+  const phase = cancelledAt || has("discard", "discarded", "cancelled", "canceled", "voided") ? "cancelled"
+    : receivedAt || has("had_in_storage") ? "received"
+    : receivingAt || has("in_storage") ? "receiving"
+    : signedAt || has("wait_in_storage", "wait_for_in_storage", "signed") ? "signed"
+    : signingAt || has("signing") ? "signing"
+    : submittedAt || has("on_way") ? "in_transit"
+    : has("draft") ? "draft" : "unknown";
+
+  return {
+    referenceNo, orderNo: seaPackingOrderNo(row), phase, providerStatus, checkedAt,
+    createdAt, submittedAt, signingAt, signedAt, receivingAt, receivedAt, cancelledAt,
+  };
+}
+
+export async function lookupSeaPackingStockupProgress(connection, { referenceNo, wmsOrderNo }) {
+  const credentials = seaCredentials(connection);
+  if (connection.providerId !== "sea_wms" || !hasSeaCredentials(credentials)) throw new Error("SEA WMS 连接未配置。");
+  const warehouseId = await resolveSeaWarehouseId(credentials, connection);
+  if (!configuredText(warehouseId)) throw new Error("未解析到 SEA WMS 仓库 ID。");
+  const checkedAt = new Date().toISOString();
+  const exact = await fetchSeaPageListWithMeta(credentials, "/warehouse_stock_order/search_page", { warehouseId, thirdOrderSn: referenceNo, pageSize: 100 }, 20);
+  const matching = exact.items.filter((row) => firstText(row.thirdOrderSn, row.referenceNo) === referenceNo && seaPackingOrderNo(row) === wmsOrderNo);
+  if (exact.reachedPageLimit || matching.length !== 1) throw new Error("WMS 未返回唯一的对应备货单，请核对 WMS 单号。");
+  return seaPackingProgress(matching[0], checkedAt);
+}
+
 export async function checkSeaPackingStockup(connection, { referenceNo, lines = [] }) {
   const credentials = seaCredentials(connection);
   if (connection.providerId !== "sea_wms" || !hasSeaCredentials(credentials)) throw new Error("SEA WMS 建单连接未配置。");
   const warehouseId = await resolveSeaWarehouseId(credentials, connection);
   if (!configuredText(warehouseId)) throw new Error("未解析到 SEA WMS 仓库 ID。");
 
+  const checkedAt = new Date().toISOString();
   const query = { warehouseId, pageSize: 100 };
   const exact = await fetchSeaPageListWithMeta(credentials, "/warehouse_stock_order/search_page", { ...query, thirdOrderSn: referenceNo }, 3);
   const matchReference = (row) => firstText(row.thirdOrderSn, row.referenceNo) === referenceNo
@@ -1543,7 +1596,7 @@ export async function checkSeaPackingStockup(connection, { referenceNo, lines = 
 
   const row = matches[0];
   if (!row) return { orderNo: "", missingSkus };
-  const orderNo = firstText(row.warehouseStockOrderNo, row.stockOrderNo, String(row.warehouseStockOrderId ?? ""), row.orderNo);
+  const orderNo = seaPackingOrderNo(row);
   const actual = Array.isArray(row.goodsSkuList) ? row.goodsSkuList : [];
   const expected = buildSeaStockupItems({ lines });
   const normalize = ({ goodsSkuOuterId, sku, goodsSkuId, boxSn, quantity }) => [
@@ -1555,7 +1608,7 @@ export async function checkSeaPackingStockup(connection, { referenceNo, lines = 
   if (!orderNo || JSON.stringify(sorted(actual)) !== JSON.stringify(sorted(expected))) {
     throw new Error("WMS 已出现相同参考单号，逐箱数据尚未核对一致，请检查后处理。");
   }
-  return { orderNo, missingSkus: [] };
+  return { orderNo, missingSkus: [], wmsProgress: seaPackingProgress(row, checkedAt) };
 }
 
 async function createSeaStockupOrder(connection, input) {
@@ -1579,9 +1632,9 @@ async function createSeaStockupOrder(connection, input) {
   }
   const orderNo = firstText(
     payload?.data?.warehouseStockOrderNo,
-    configuredText(payload?.data?.warehouseStockOrderId),
+    configuredText(String(payload?.data?.warehouseStockOrderId ?? "")),
     payload?.warehouseStockOrderNo,
-    configuredText(payload?.warehouseStockOrderId),
+    configuredText(String(payload?.warehouseStockOrderId ?? "")),
   );
   if (!orderNo) throw new Error("SEA WMS 返回成功但缺少备货单 ID，请在 WMS 核实后再重试，避免重复建单。");
   return {
@@ -2277,11 +2330,15 @@ async function syncSeaStockupOrdersFromApi(connection) {
       .filter(([goodsSkuId, sku]) => goodsSkuId && sku),
   );
 
+  const checkedAt = new Date().toISOString();
   const rows = await fetchSeaPageList(credentials, "/warehouse_stock_order/search_page", {
     pageSize: 100,
     warehouseId: resolvedWarehouseId,
   });
   const orders = rows.flatMap((order) => normalizeSeaStockupRows(order, connection, productByGoodsSkuId));
+  const packingProgress = rows
+    .map((order) => seaPackingProgress(order, checkedAt))
+    .filter((order) => order.referenceNo.startsWith("TZPK-"));
 
   return {
     warehouseId: connection.id,
@@ -2293,6 +2350,7 @@ async function syncSeaStockupOrdersFromApi(connection) {
     docUrl: "https://s.apifox.cn/422721aa-3e4e-48b3-89dd-eae8192f22ac/api-218738345",
     resolvedWarehouseId,
     orders,
+    packingProgress,
   };
 }
 

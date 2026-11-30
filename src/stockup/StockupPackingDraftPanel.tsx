@@ -1,16 +1,23 @@
 import React, { useEffect, useState } from "react";
-import { fetchStockupPackingDraft, pushStockupPackingDraft, type StockupPackingDraft } from "../api";
+import { fetchStockupPackingDraft, pushStockupPackingDraft, refreshStockupPackingWms, type StockupPackingDraft } from "../api";
+import type { StockupPackingFlow } from "./types";
+import { formatStockupDate, stockupPackingTotals } from "./status";
 import "./stockup-packing-draft.css";
 
 const statusLabels: Record<StockupPackingDraft["status"], string> = {
   draft: "待核对",
   pushing: "正在建单",
-  pushed: "WMS 草稿已创建",
+  pushed: "WMS 已建单 · 状态待核对",
   needs_manual_check: "等待核对 WMS 结果",
 };
 const quantity = (value: number) => value.toLocaleString("zh-CN");
 
-export function StockupPackingDraftPanel({ requestId, requestVersion }: { requestId: string; requestVersion: number }) {
+export function StockupPackingDraftPanel({ requestId, requestVersion, flow, onChanged }: {
+  requestId: string;
+  requestVersion: number;
+  flow?: StockupPackingFlow;
+  onChanged: () => Promise<void>;
+}) {
   const [draft, setDraft] = useState<StockupPackingDraft | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [latestRequestVersion, setLatestRequestVersion] = useState(requestVersion);
@@ -42,6 +49,7 @@ export function StockupPackingDraftPanel({ requestId, requestVersion }: { reques
     try {
       const result = await pushStockupPackingDraft(requestId, draft.version);
       setDraft(result.draft);
+      await onChanged();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "推送结果未确认，请刷新后核对状态。");
       setRefresh((version) => version + 1);
@@ -50,24 +58,43 @@ export function StockupPackingDraftPanel({ requestId, requestVersion }: { reques
     }
   }
 
+  async function refreshStatus() {
+    setError("");
+    if (draft?.status !== "pushed" && draft?.status !== "needs_manual_check") {
+      setRefresh((version) => version + 1);
+      return;
+    }
+    setSaving(true);
+    try {
+      const expectedVersion = draft.status === "needs_manual_check" ? draft.version : undefined;
+      const result = await refreshStockupPackingWms(requestId, expectedVersion);
+      setDraft(result.draft);
+      await onChanged();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "读取 WMS 状态失败。");
+    } finally {
+      setSaving(false);
+    }
+  }
+
   const stale = draft?.status === "draft" && draft.requestVersion !== latestRequestVersion;
   return (
-    <section className="sc-detail-section sc-packing-draft" aria-label="最终发货装箱草稿">
+    <section className="sc-detail-section sc-packing-draft" aria-label="最终发货装箱明细">
       <header>
         <div>
-          <h3>最终发货装箱草稿</h3>
-          {draft ? <p>{draft.destinationWarehouseName} · {statusLabels[draft.status]}</p> : <p>{loading ? "正在读取草稿…" : "通过 Agent API 导入 Excel 的最终发货数据。"}</p>}
+          <h3>{draft?.status === "pushed" ? "最终发货装箱明细" : "最终发货装箱草稿"}</h3>
+          {draft ? <p>{draft.destinationWarehouseName} · {flow?.label || statusLabels[draft.status]}</p> : <p>{loading ? "正在读取草稿…" : "通过 Agent API 导入 Excel 的最终发货数据。"}</p>}
         </div>
-        <button type="button" className="sc-button sc-button-secondary" onClick={() => {
-          setError("");
-          setRefresh((version) => version + 1);
-        }} disabled={loading || saving}>刷新草稿</button>
+        <button type="button" className="sc-button sc-button-secondary" onClick={() => void refreshStatus()} disabled={loading || saving}>
+          {draft?.status === "pushed" ? "同步 WMS 状态" : draft?.status === "needs_manual_check" ? "核对 WMS 建单结果" : "刷新草稿"}
+        </button>
       </header>
       {error ? <p className="sc-alert sc-alert-danger" role="alert">{error}</p> : null}
       {draft ? <>
         <dl className="sc-packing-meta">
           <div><dt>来源</dt><dd>{[draft.source.file, draft.source.sheet, draft.source.range].filter(Boolean).join(" · ")}</dd></div>
-          <div><dt>装箱合计</dt><dd>{quantity(draft.stats.skuCount)} 个 SKU · {quantity(draft.stats.quantity)} 件 · {quantity(draft.stats.cartonCount)} 箱</dd></div>
+          <div><dt>装箱合计</dt><dd>{stockupPackingTotals(draft.stats)}</dd></div>
+          {flow?.checkedAt ? <div><dt>WMS 状态核对时间</dt><dd>{formatStockupDate(flow.checkedAt)}</dd></div> : null}
           <div><dt>中台参考单号</dt><dd>{draft.referenceNo}</dd></div>
           {draft.wmsOrderNo ? <div><dt>WMS 单号</dt><dd>{draft.wmsOrderNo}</dd></div> : null}
           {draft.carrier || draft.trackingNo ? <div><dt>运输</dt><dd>{[draft.transportMode, draft.carrier, draft.trackingNo].filter(Boolean).join(" · ")}</dd></div> : null}

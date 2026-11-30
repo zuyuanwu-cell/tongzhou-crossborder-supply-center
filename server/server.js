@@ -38,7 +38,7 @@ import { renderStockupWarningReport } from "./stockup-warning-renderer.js";
 import { shouldRunStockupDailySchedule } from "./wecom-stockup-schedule.js";
 import { canPreviewStockupShipmentWmsOrder } from "./stockup-v2-domain.js";
 import { buildStockupWorkflowPayload, calculateShipmentCosts, cancelStockupExecution, completeProductCoding, createShipmentFee, createStockupDemand, createStockupExecution, createWorkflowShipment, loadStockupWorkflow, lockShipmentCostVersion, persistShipmentCostBatches, rollbackStockupExecutionLine, updateStockupExecutionLine, voidWorkflowShipment } from "./stockup-workflow.js";
-import { cancelWarehouseStockupOrder, checkSeaPackingStockup, createWarehouseProduct, createWarehouseStockupOrder, findWarehouseOutboundOrder, mergeWarehouseDataIntoProducts, previewWarehouseStockupOrder, syncWarehouseConnection, syncWarehouseOrders, syncWarehouseOrdersRange, syncWarehouseStockupOrders, updateAndVerifyWarehouseOutboundOrder, updateWarehouseProductPurchasePrice, warehouseProductPriceSyncCapability, warehouseStockupCreateCapability } from "./wms-adapters.js";
+import { cancelWarehouseStockupOrder, checkSeaPackingStockup, createWarehouseProduct, createWarehouseStockupOrder, findWarehouseOutboundOrder, lookupSeaPackingStockupProgress, mergeWarehouseDataIntoProducts, previewWarehouseStockupOrder, syncWarehouseConnection, syncWarehouseOrders, syncWarehouseOrdersRange, syncWarehouseStockupOrders, updateAndVerifyWarehouseOutboundOrder, updateWarehouseProductPurchasePrice, warehouseProductPriceSyncCapability, warehouseStockupCreateCapability } from "./wms-adapters.js";
 import { createWmsProductPriceSyncService } from "./wms-product-price-sync.js";
 import { createSkuCodingRegistry } from "./sku-coding-registry.js";
 import { createSkuCodingService } from "./sku-coding-service.js";
@@ -51,6 +51,7 @@ import { BUILTIN_ROLE_IDS, createUserRole, deleteUserRole, normalizeUserRoles, p
 import { createAgentIndexLayer } from "./agent-index.js";
 import { AGENT_API_KEY_SCOPES, createAgentApiKeyStore } from "./agent-api-keys.js";
 import { createStockupPackingDraftApi } from "./stockup-packing-drafts.js";
+import { updatePackingWmsProgress } from "./stockup-packing-progress.js";
 import { initMiaoshouAutomation } from "./miaoshou-automation.js";
 import { directHttpsUrls, initMiaoshouListingService, localizeListingWarning, parseListingAiOutput, parseListingImagePlan, validateListingDraft } from "./miaoshou-listing.js";
 import { initTongzhouCanvasAi, TongzhouCanvasApiError } from "./tongzhou-canvas-ai.js";
@@ -605,6 +606,7 @@ const stockupPackingDraftApi = createStockupPackingDraftApi({
   listProducts: (context) => domesticInventoryProductOptions(cachedProducts, { skus: context.skus }, { limit: 10000 }).products,
   getWmsConnection: (request) => collaborationShipmentWmsConnection(request).effectiveConnection,
   checkWmsOrder: checkSeaPackingStockup,
+  lookupWmsProgress: lookupSeaPackingStockupProgress,
   createWmsOrder: createWarehouseStockupOrder,
   getAuth,
   getAgentAuth,
@@ -7952,6 +7954,10 @@ async function refreshWarehouseStockupCache() {
     let result;
     try {
       result = await syncWarehouseStockupOrders(connection);
+      if (result.packingProgress?.length) {
+        const warehouseIds = [connection.id, connection.warehouseId, connection.resolvedWarehouseId, result.resolvedWarehouseId].filter(Boolean).map(String);
+        updatePackingWmsProgress(stockupCollaborationStore, warehouseIds, result.packingProgress);
+      }
     } catch (error) {
       result = {
         warehouseId: connection.id,

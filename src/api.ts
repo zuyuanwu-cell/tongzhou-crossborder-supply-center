@@ -5913,6 +5913,14 @@ export function fetchStockupPackingDraft(requestId: string) {
   return requestJson<{ ok: boolean; requestVersion: number; draft: StockupPackingDraft | null }>(`/api/stockup/collaboration/requests/${encodeURIComponent(requestId)}/packing-draft`);
 }
 
+export function refreshStockupPackingWms(requestId: string, expectedDraftVersion?: number) {
+  const action = expectedDraftVersion === undefined ? "refresh-wms" : "reconcile-wms";
+  return requestJson<{ ok: boolean; draft: StockupPackingDraft }>(`/api/stockup/collaboration/requests/${encodeURIComponent(requestId)}/packing-draft/${action}`, {
+    method: "POST",
+    body: JSON.stringify(expectedDraftVersion === undefined ? {} : { expectedDraftVersion }),
+  });
+}
+
 export function pushStockupPackingDraft(requestId: string, expectedDraftVersion: number) {
   return requestJson<{ ok: boolean; draft: StockupPackingDraft }>(`/api/stockup/collaboration/requests/${encodeURIComponent(requestId)}/packing-draft/wms-order`, {
     method: "POST",

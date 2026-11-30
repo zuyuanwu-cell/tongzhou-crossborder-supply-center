@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { applyPackingFlow, assertPackingLifecycleCanClose } from "./stockup-packing-progress.js";
 
 const ACTIVE_ALLOCATION_STATUSES = new Set([
   "reserved",
@@ -216,6 +217,7 @@ export function createStockupV3Service({
   }
 
   function ensureRouteCanClose(request, allocations, operation) {
+    assertPackingLifecycleCanClose(store, request.id);
     const shipment = activeShipmentForRequest(request.id);
     if (shipment) {
       fail(`需求已创建活动发运批次 ${text(shipment.shipment_no)}，请先在“物流与到仓”取消出运计划，再${operation}。`, "route_close_has_active_shipment", 409, {
@@ -957,22 +959,7 @@ export function createStockupV3Service({
   function decorateRequest(request, context = {}) {
     const routingEnabled = isEnabledForRequest(request, context);
     request.fulfillmentRoutingEnabled = routingEnabled;
-    const packing = store.first("SELECT status,wms_order_no,packing_json FROM stockup_packing_drafts WHERE request_id=?", [request.id]);
-    const packingStages = ["accepted", "in_progress", "purchasing", "warehouse_inspection", "inspection_review", "inventory_ready", "waiting_shipment", "wms_created"];
-    let packingJourney;
-    if (packing && packingStages.includes(request.status)) {
-      const pushed = packing.status === "pushed" && Boolean(text(packing.wms_order_no));
-      const pending = ["pushing", "needs_manual_check"].includes(packing.status);
-      const issue = text(json(packing.packing_json, {}).wmsIssue);
-      const label = pushed ? "WMS 备货单已创建" : pending ? "核对 WMS 建单结果" : "核对最终发货装箱草稿";
-      request.status = pushed ? "wms_created" : "waiting_shipment";
-      packingJourney = {
-        journeyStage: "shipment_planning",
-        ownerRole: "logistics",
-        blockers: issue ? [{ code: "packing_wms", message: issue }] : [],
-        nextAction: { key: "view_packing_wms", label, target: "logistics", objectId: request.id, enabled: false, reason: "" },
-      };
-    }
+    const packingJourney = applyPackingFlow(store, request, context);
     if (!routingEnabled) return packingJourney ? Object.assign(request, packingJourney) : request;
     const allocations = activeCurrentAllocations(request.id);
     const requestedQty = (request.lines || []).reduce((sum, line) => sum + number(line.requestedQty), 0);

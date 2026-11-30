@@ -1,3 +1,4 @@
+import { assertPackingWarehouseWorkOpen } from "./stockup-packing-progress.js";
 import { assertNoSubmittedPackingDraft } from "./stockup-packing-drafts.js";
 import { randomUUID } from "node:crypto";
 import { allocatePurchaseOrder, temporarySku, validateInspectionLine } from "./stockup-v2-domain.js";
@@ -472,6 +473,7 @@ export function createStockupV2Service({ store, inventoryGateway = {}, getReques
   function submitInspection(workOrderId, payload, context = {}) {
     const workOrder = store.first("SELECT * FROM stockup_warehouse_work_orders WHERE id=?", [text(workOrderId)]);
     if (!workOrder || number(workOrder.workflow_version) !== 2) fail("现货验货工单不存在。", "inspection_work_order_not_found", 404);
+    assertPackingWarehouseWorkOpen(store, workOrder.request_id);
     if (text(workOrder.status) === "inspection_review") return { ok: true, idempotentReplay: true, workOrderId: workOrder.id, status: "inspection_review", exceptionCount: number(workOrder.exception_count) };
     if (!["waiting_receipt", "inspecting", "warehouse_inspection"].includes(text(workOrder.status))) fail("当前工单状态不能提交验货。", "inspection_state", 409);
     const inputLines = Array.isArray(payload.lines) ? payload.lines : [];
@@ -511,6 +513,7 @@ export function createStockupV2Service({ store, inventoryGateway = {}, getReques
   function reviewInspection(workOrderId, payload, context = {}) {
     const workOrder = store.first("SELECT * FROM stockup_warehouse_work_orders WHERE id=?", [text(workOrderId)]);
     if (!workOrder || number(workOrder.workflow_version) !== 2) fail("现货验货工单不存在。", "inspection_work_order_not_found", 404);
+    assertPackingWarehouseWorkOpen(store, workOrder.request_id);
     if (text(workOrder.status) === "inventory_ready" && text(payload.action) === "approve") return { ok: true, idempotentReplay: true, workOrderId: workOrder.id, status: "inventory_ready", inventoryMovementId: json(workOrder.inventory_movement_ids_json, [])[0] || "" };
     if (text(workOrder.status) !== "inspection_review") fail("只有待审核验货单可以复核。", "inspection_review_state", 409);
     const action = text(payload.action);

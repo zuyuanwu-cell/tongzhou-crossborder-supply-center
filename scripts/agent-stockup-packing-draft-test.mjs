@@ -80,6 +80,12 @@ function makeRequest() {
 }
 const main = makeRequest();
 const ambiguous = makeRequest();
+const historicOrderId = "packing-test-warehouse-order";
+store.transaction(() => {
+  const now = new Date().toISOString();
+  store.run(`INSERT INTO stockup_warehouse_work_orders (id,request_id,work_order_no,organization_code,domestic_warehouse_id,domestic_warehouse_name,status,version,workflow_version,created_by,created_by_name,created_at,updated_at)
+    VALUES (?,?,?,'fixture','fixture-warehouse','线下已作业仓','inspecting',1,2,'fixture','测试管理员',?,?)`, [historicOrderId, main.requestId, "PACK-WORK-ORDER", now, now]);
+});
 
 const child = spawn(process.execPath, ["server/server.js"], {
   env: {
@@ -191,13 +197,65 @@ try {
   assert.equal(pushed.draft.wmsOrderNo, "SEA-FIXTURE-001");
   const createdRequest = (await call(baseRequest(main), { auth: admin })).request;
   assert.equal(createdRequest.status, "wms_created");
-  assert.equal(createdRequest.nextAction.label, "WMS 备货单已创建");
+  assert.equal(createdRequest.packingFlow.label, "WMS 草稿待提交");
+  assert.equal(createdRequest.packingFlow.nextStep, "在 WMS 提交备货单");
+  assert.deepEqual(createdRequest.packingFlow.stats, { skuCount: 2, cartonCount: 4, quantity: 109 });
+  assert.equal(createdRequest.lifecycleActions.cancel.enabled, false);
+  assert.equal(createdRequest.lifecycleActions.rollback.enabled, false);
+  assert.equal(createdRequest.events.some((event) => event.eventType === "packing_wms_created"), true);
   assert.equal(pushes.length, 1);
   assert.equal(pushes[0].isDraft, 1);
   assert.equal(pushes[0].thirdOrderSn, "TZPK-" + main.requestNo);
   assert.deepEqual(pushes[0].goodsSkuList.map(({ quantity }) => quantity), [40, 40, 9, 20]);
   assert.equal((await call(uiPath(main) + "/wms-order", { auth: admin, method: "POST", data: reviewBody })).alreadyCreated, true);
   assert.equal(pushes.length, 1);
+
+  const syncPath = uiPath(main) + "/refresh-wms";
+  await call(syncPath, { method: "POST", auth: writer, data: {}, status: 403 });
+  await call(syncPath, { method: "POST", auth: admin, data: {}, status: 503 });
+  const liveOrder = {
+    thirdOrderSn: pushes[0].thirdOrderSn, warehouseStockOrderNo: "SEA-FIXTURE-001",
+    tab: "on_way", gmtApply: "2026-11-30 15:38:14", goodsSkuList: pushes[0].goodsSkuList,
+  };
+  remoteOrders.push(liveOrder);
+  const refreshed = await call(syncPath, { method: "POST", auth: admin, data: {} });
+  assert.equal(refreshed.draft.wmsProgress.phase, "in_transit");
+  const readMain = async () => (await call(baseRequest(main), { auth: admin })).request;
+  const transit = await readMain();
+  assert.equal(transit.packingFlow.label, "WMS 在途 · 待签收");
+  assert.equal(transit.journeyStage, "in_transit");
+  assert.equal(transit.events.filter((event) => event.eventType === "packing_wms_submitted").length, 1);
+  assert.equal(transit.events.find((event) => event.eventType === "packing_wms_submitted").occurredAt, "2026-11-30T07:38:14.000Z");
+  const list = await call("/api/stockup/collaboration/requests", { auth: admin });
+  assert.deepEqual(list.items.find((item) => item.id === main.requestId).packingFlow, transit.packingFlow);
+  const cancel = await call(baseRequest(main) + "/cancel", { method: "POST", auth: admin, data: { reason: "测试校验" }, status: 409 });
+  assert.equal(cancel.code, "packing_wms_order_active");
+  const warehousePath = "/api/stockup/collaboration/warehouse-work-orders/" + historicOrderId;
+  const originalOrder = (await call(warehousePath, { auth: admin })).workOrder;
+  assert.equal(originalOrder.status, "inspecting");
+  assert.equal(originalOrder.packingHistory, true);
+  const inspection = await call(warehousePath + "/inspection", { auth: admin, method: "POST", data: { lines: [] }, status: 409 });
+  assert.equal(inspection.code, "packing_warehouse_history");
+  const rollback = await call(baseRequest(main) + "/rollback", { method: "POST", auth: admin, data: { reason: "测试校验" }, status: 409 });
+  assert.equal(rollback.code, "request_rollback_blocked");
+  assert.equal(pushes.length, 1);
+
+  liveOrder.tab = "wait_in_storage";
+  liveOrder.gmtSignEnd = "2026-11-30 16:01:00";
+  await call("/api/stockup/sync", { method: "POST", auth: admin, data: {} });
+  assert.equal((await readMain()).packingFlow.phase, "signed");
+
+  liveOrder.tab = "had_in_storage";
+  liveOrder.gmtInStorageEnd = "2026-11-30 16:20:00";
+  await call(syncPath, { method: "POST", auth: admin, data: {} });
+  liveOrder.tab = "on_way";
+  delete liveOrder.gmtSignEnd;
+  delete liveOrder.gmtInStorageEnd;
+  await call(syncPath, { method: "POST", auth: admin, data: {} });
+  const received = await readMain();
+  assert.equal(received.packingFlow.phase, "received");
+  assert.equal(received.events.filter((event) => event.eventType === "packing_wms_received").length, 1);
+  assert.equal(received.receipts.length, 0);
 
   const otherState = await call(agentPath(ambiguous), { auth: writer });
   await call(agentPath(ambiguous), { auth: writer, method: "POST", data: input(otherState), key: "uncertain", status: 201 });
@@ -217,7 +275,17 @@ try {
   assert.equal(reconciled.reconciled, true);
   assert.equal(reconciled.draft.wmsOrderNo, "974001");
   assert.equal(pushes.length, attempts);
-  assert.equal((await call(baseRequest(ambiguous), { auth: admin })).request.status, "wms_created");
+  const reconciledRequest = (await call(baseRequest(ambiguous), { auth: admin })).request;
+  assert.equal(reconciledRequest.status, "wms_created");
+  assert.equal(reconciledRequest.packingFlow.phase, "draft");
+  const recoveredOrder = remoteOrders.at(-1);
+  recoveredOrder.tab = "discard";
+  recoveredOrder.gmtDiscard = "2026-11-30 16:22:00";
+  await call(uiPath(ambiguous) + "/refresh-wms", { method: "POST", auth: admin, data: {} });
+  const cancelledWms = (await call(baseRequest(ambiguous), { auth: admin })).request;
+  assert.equal(cancelledWms.packingFlow.phase, "cancelled");
+  assert.equal(cancelledWms.lifecycleActions.cancel.enabled, true);
+  assert.equal(pushes.length, attempts);
   console.log("Agent packing draft preview, scope, WMS preflight, reconciliation and duplicate prevention passed.");
 } finally {
   releasePush?.();

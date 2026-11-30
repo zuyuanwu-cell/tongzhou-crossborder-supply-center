@@ -1,4 +1,5 @@
 import { assertNoSubmittedPackingDraft } from "./stockup-packing-drafts.js";
+import { assertPackingLifecycleCanClose, assertPackingWarehouseWorkOpen, isPackingWarehouseHistory, packingLifecycleBlocker } from "./stockup-packing-progress.js";
 import { randomUUID } from "node:crypto";
 import { assertReceiptQuantities, assertRequestTransition, deriveRequestStatus, requestProgress } from "./stockup-status-machine.js";
 import { createStockupV2Service } from "./stockup-v2-service.js";
@@ -586,8 +587,11 @@ export function createStockupCollaborationService(store, {
   function setRequestStatus(requestId, targetStatus, payload, context) {
     const request = getRequest(requestId, context);
     const requestedTargetStatus = targetStatus;
+    if (targetStatus === "cancelled") required(payload.reason, "作废原因");
+    if (targetStatus === "cancelled" || (request.workflowVersion === 2 && targetStatus === "rejected")) {
+      assertPackingLifecycleCanClose(store, request.id);
+    }
     if (targetStatus === "cancelled") {
-      required(payload.reason, "作废原因");
       const shipment = store.first(`SELECT DISTINCT s.id,s.shipment_no,s.status FROM stockup_shipments s
         LEFT JOIN stockup_shipment_request_links l ON l.shipment_id=s.id
         WHERE (s.request_id=? OR l.request_id=?) AND s.status NOT IN ('voided','cancelled')
@@ -619,6 +623,8 @@ export function createStockupCollaborationService(store, {
 
   function requestLifecycleActions(request) {
     const disabled = (reason) => ({ enabled: false, reason });
+    const packingIssue = packingLifecycleBlocker(store, request.id);
+    if (packingIssue) return { cancel: disabled(packingIssue), rollback: disabled(packingIssue) };
     const activeShipment = store.first(`SELECT DISTINCT s.id,s.shipment_no,s.status FROM stockup_shipments s
       LEFT JOIN stockup_shipment_request_links l ON l.shipment_id=s.id
       WHERE (s.request_id=? OR l.request_id=?) AND s.status NOT IN ('voided','cancelled')
@@ -1424,6 +1430,7 @@ export function createStockupCollaborationService(store, {
     if (!warehouseAllowed || !countryAllowed || !ownerAllowed) throw Object.assign(new Error("该国内仓工单不在当前账号的数据范围内。"), { statusCode: 403, code: "warehouse_work_order_scope_denied" });
     const scopedSkus = context.skus?.length ? new Set(context.skus.map((sku) => String(sku).trim().toUpperCase())) : null;
     workOrder.requestNo = request.requestNo;
+    workOrder.packingHistory = isPackingWarehouseHistory(store, request.id);
     workOrder.project = request.project;
     workOrder.destinationCountry = request.destinationCountry;
     workOrder.destinationWarehouseId = request.destinationWarehouseId;
@@ -1503,6 +1510,7 @@ export function createStockupCollaborationService(store, {
       }
     }
     const request = getRequest(required(payload.requestId, "备货需求"), context);
+    assertPackingWarehouseWorkOpen(store, request.id);
     const organizationCode = required(payload.organizationCode, "仓库伙伴组织");
     const domesticWarehouseId = required(payload.domesticWarehouseId, "国内仓库");
     const domesticWarehouseName = required(payload.domesticWarehouseName, "国内仓库名称");
@@ -1690,6 +1698,7 @@ export function createStockupCollaborationService(store, {
     const current = getWarehouseWorkOrder(safeId, context);
     if (payload.expectedVersion !== undefined && number(payload.expectedVersion) !== current.version) throw Object.assign(new Error("国内仓工单已被其他人更新，请刷新后重试。"), { statusCode: 409, code: "warehouse_work_order_version_conflict", latest: current });
     const action = String(payload.action || "");
+    if (["accept", "process", "route_status"].includes(action)) assertPackingWarehouseWorkOpen(store, current.requestId);
     const now = nowIso();
     return store.transaction(() => {
       if (action === "accept") {
@@ -1760,17 +1769,18 @@ export function createStockupCollaborationService(store, {
   function warehouseWorkOrderDashboard(filters = {}, context = {}) {
     const listed = listWarehouseWorkOrders(filters, context);
     const workOrders = listed.workOrders;
+    const currentOrders = workOrders.filter((order) => !order.packingHistory);
     const statuses = ["draft", "waiting_receipt", "inspecting", "inspection_review", "inventory_ready", "ready_to_ship", "partially_shipped", "completed", "exception", "cancelled"];
-    const counts = Object.fromEntries(statuses.map((status) => [status, workOrders.filter((item) => item.status === status).length]));
+    const counts = Object.fromEntries(statuses.map((status) => [status, currentOrders.filter((item) => item.status === status).length]));
     const receiptCompletedStatuses = new Set(["inventory_ready", "ready_to_ship", "partially_shipped", "completed", "cancelled"]);
-    counts.overdue = workOrders.filter((item) => !receiptCompletedStatuses.has(item.status) && item.expectedArrivalAt && Date.parse(item.expectedArrivalAt) < Date.now()).length;
+    counts.overdue = currentOrders.filter((item) => !receiptCompletedStatuses.has(item.status) && item.expectedArrivalAt && Date.parse(item.expectedArrivalAt) < Date.now()).length;
     const routeBreakdown = { overseas_warehouse: 0, domestic_customer: 0, hold: 0 };
     const expenseBreakdown = {};
     const waitingProducts = [];
     for (const workOrder of workOrders) {
       for (const route of workOrder.routes) for (const line of route.lines) routeBreakdown[route.routeType] = number(routeBreakdown[route.routeType]) + line.quantity;
       for (const expense of workOrder.expenses) if (expense.includedInCost) expenseBreakdown[expense.category] = money(number(expenseBreakdown[expense.category]) + expense.amountCny);
-      if (["waiting_receipt", "inspecting"].includes(workOrder.status)) for (const line of workOrder.lines) waitingProducts.push({
+      if (!workOrder.packingHistory && ["waiting_receipt", "inspecting"].includes(workOrder.status)) for (const line of workOrder.lines) waitingProducts.push({
         workOrderId: workOrder.id, workOrderNo: workOrder.workOrderNo, requestNo: workOrder.requestNo, domesticWarehouseId: workOrder.domesticWarehouseId,
         domesticWarehouseName: workOrder.domesticWarehouseName, expectedArrivalAt: workOrder.expectedArrivalAt, status: workOrder.status, priority: workOrder.priority,
         sku: line.sku, productName: line.productName, imageUrl: line.imageUrl, expectedQty: line.expectedQty, receivedQty: line.receivedQty, unit: line.unit,

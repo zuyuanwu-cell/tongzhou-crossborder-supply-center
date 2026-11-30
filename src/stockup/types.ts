@@ -311,6 +311,15 @@ export type StockupCostItem = {
   status: string;
 };
 
+export type StockupPackingFlow = {
+  phase: string;
+  label: string;
+  nextStep: string;
+  checkedAt: string;
+  orderNo: string;
+  stats: { skuCount: number; cartonCount: number; quantity: number };
+};
+
 export type StockupRequest = {
   id: string;
   requestNo: string;
@@ -355,6 +364,7 @@ export type StockupRequest = {
   fulfillmentRoutingEnabled?: boolean;
   allocations?: StockupFulfillmentAllocation[];
   routingSummary?: StockupRoutingSummary;
+  packingFlow?: StockupPackingFlow;
   ownerRole?: string;
   nextAction?: { key: string; label: string; target: string; objectId: string; enabled: boolean; reason: string } | null;
   blockers?: Array<{ code: string; message: string }>;
@@ -490,6 +500,7 @@ export type StockupWarehouseRoute = {
 };
 
 export type StockupWarehouseWorkOrder = {
+  packingHistory?: boolean;
   id: string;
   requestId: string;
   requestNo: string;

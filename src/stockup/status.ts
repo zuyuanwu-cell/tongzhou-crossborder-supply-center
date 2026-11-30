@@ -1,3 +1,20 @@
+import type { StockupRequest } from "./types";
+
+export function stockupRequestStageLabel(request: StockupRequest) {
+  return request.packingFlow?.label || stockupRequestStatusLabels[request.status] || request.status;
+}
+
+export function stockupRequestStageTone(request: StockupRequest) {
+  const phase = request.packingFlow?.phase;
+  if (phase === "cancelled" || phase === "needs_manual_check" || phase === "unknown") return "danger";
+  if (phase === "received" || phase === "signed") return "success";
+  return statusTone(request.status);
+}
+
+export function stockupPackingTotals({ skuCount, cartonCount, quantity }: NonNullable<StockupRequest["packingFlow"]>["stats"]) {
+  return `${skuCount.toLocaleString("zh-CN")} 个 SKU · ${quantity.toLocaleString("zh-CN")} 件 · ${cartonCount.toLocaleString("zh-CN")} 箱`;
+}
+
 export const stockupRequestStatusLabels: Record<string, string> = {
   draft: "草稿",
   submitted: "已提交",

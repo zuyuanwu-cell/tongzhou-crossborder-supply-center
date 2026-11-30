@@ -3,6 +3,7 @@ import { hasPermission } from "./access-control.js";
 import { buildSeaStockupItems, warehouseStockupCreateCapability } from "./wms-adapters.js";
 
 import { STOCKUP_PACKING_DRAFT_SCOPE } from "./agent-api-keys.js";
+import { updatePackingWmsProgress } from "./stockup-packing-progress.js";
 export const STOCKUP_PACKING_EDIT_PERMISSIONS = ["stockup_execution_update", "stockup_execution_manage", "stockup_workflow_manage", "stockup_shipment_update"];
 const PUSH_PERMISSIONS = ["stockup_execution_manage", "stockup_workflow_manage", "stockup_shipment_update"];
 const OPEN_STATUSES = new Set(["accepted", "in_progress", "purchasing", "warehouse_inspection", "inspection_review", "inventory_ready", "waiting_shipment"]);
@@ -108,7 +109,7 @@ function authorizeContext(auth, agent) {
   };
 }
 
-export function createStockupPackingDraftApi({ store, getRequest, listProducts, getWmsConnection, checkWmsOrder, createWmsOrder, getAuth, getAgentAuth, readBody, sendJson, appendActionLog }) {
+export function createStockupPackingDraftApi({ store, getRequest, listProducts, getWmsConnection, checkWmsOrder, lookupWmsProgress, createWmsOrder, getAuth, getAgentAuth, readBody, sendJson, appendActionLog }) {
   function assertScope(context, lines) {
     if (context.skus.length && lines.some((line) => !context.skus.includes(normalizeSku(line.sku)))) {
       fail("发货草稿包含当前账号范围外的 SKU。", "packing_sku_scope", 403);
@@ -203,10 +204,11 @@ export function createStockupPackingDraftApi({ store, getRequest, listProducts, 
     });
   }
 
-  function recordWmsStatus(request, context, status, orderNo = "", issue = "") {
+  function recordWmsStatus(request, context, status, orderNo = "", issue = "", wmsProgress = null) {
     const now = new Date().toISOString();
     const row = store.first("SELECT packing_json FROM stockup_packing_drafts WHERE request_id=?", [request.id]);
     const packing = { ...JSON.parse(row.packing_json), wmsIssue: issue };
+    if (wmsProgress) packing.wmsProgress = wmsProgress;
     store.transaction(() => {
       store.run("UPDATE stockup_packing_drafts SET status=?,wms_order_no=?,packing_json=?,updated_by=?,updated_at=? WHERE request_id=?",
         [status, orderNo, JSON.stringify(packing), context.auth.user.id, now, request.id]);
@@ -239,7 +241,7 @@ export function createStockupPackingDraftApi({ store, getRequest, listProducts, 
     checkVersion(latestRequest, latestDraft, input);
     ensureEligible(latestRequest);
     if (verified.orderNo) {
-      return { orderNo: verified.orderNo };
+      return { orderNo: verified.orderNo, wmsProgress: verified.wmsProgress };
     }
     if (verified.missingSkus.length) {
       const issue = "目的仓 WMS 缺少 " + verified.missingSkus.length + " 个商品档案，请补齐后重新核对。";
@@ -255,7 +257,7 @@ export function createStockupPackingDraftApi({ store, getRequest, listProducts, 
     if (draft.status !== "needs_manual_check") fail("当前草稿无需核对上一次建单结果。", "packing_draft_state", 409);
     const verified = await verifyWmsDraft(request, draft, context, input);
     if (verified.orderNo) {
-      return { ok: true, reconciled: true, draft: recordWmsStatus(request, context, "pushed", verified.orderNo) };
+      return { ok: true, reconciled: true, draft: recordWmsStatus(request, context, "pushed", verified.orderNo, "", verified.wmsProgress) };
     }
     const rearm = input.allowRetry === true;
     const issue = rearm ? "" : "按参考号未查到 WMS 备货单，请核对后操作。";
@@ -270,7 +272,7 @@ export function createStockupPackingDraftApi({ store, getRequest, listProducts, 
 
     const verified = await verifyWmsDraft(request, draft, context, input);
     if (verified.orderNo) {
-      return { ok: true, reconciled: true, draft: recordWmsStatus(request, context, "pushed", verified.orderNo) };
+      return { ok: true, reconciled: true, draft: recordWmsStatus(request, context, "pushed", verified.orderNo, "", verified.wmsProgress) };
     }
     recordWmsStatus(request, context, "pushing");
     let created;
@@ -287,12 +289,29 @@ export function createStockupPackingDraftApi({ store, getRequest, listProducts, 
       recordWmsStatus(request, context, "needs_manual_check", "", rejection || "WMS 尚未返回可确认的备货单号。");
       fail("请在 WMS 按参考单号 " + draft.referenceNo + " 核对订单结果，再处理该草稿。", "packing_wms_manual_check", 502);
     }
-    return { ok: true, draft: recordWmsStatus(request, context, "pushed", String(created.orderNo)) };
+    const now = new Date().toISOString();
+    const progress = { phase: "draft", providerStatus: "draft", checkedAt: now, createdAt: now };
+    return { ok: true, draft: recordWmsStatus(request, context, "pushed", String(created.orderNo), "", progress) };
+  }
+
+  async function refreshWmsProgress(request, draft, context) {
+    if (draft?.status !== "pushed" || !draft.wmsOrderNo) {
+      fail("当前装箱明细没有已关联的 WMS 备货单。", "packing_wms_order_missing", 409);
+    }
+    const connection = getWmsConnection(request);
+    let progress;
+    try {
+      progress = await lookupWmsProgress(connection, draft);
+    } catch {
+      fail("暂未从 WMS 核对到最新状态，请稍后重试。", "packing_wms_progress_unavailable", 503);
+    }
+    updatePackingWmsProgress(store, [request.destinationWarehouseId], [progress]);
+    return { ok: true, draft: currentDraft(request.id, context) };
   }
 
   return async function stockupPackingDraftApi(req, res, url) {
     const agentRoute = url.pathname.match(/^\/api\/agent\/stockup-packing-drafts\/([^/]+)$/);
-    const uiRoute = url.pathname.match(/^\/api\/stockup\/collaboration\/requests\/([^/]+)\/packing-draft(\/(?:wms-order|reconcile-wms))?$/);
+    const uiRoute = url.pathname.match(/^\/api\/stockup\/collaboration\/requests\/([^/]+)\/packing-draft(\/(?:wms-order|reconcile-wms|refresh-wms))?$/);
     if (!agentRoute && !uiRoute) return false;
     try {
       if (!(agentRoute && ["GET", "POST"].includes(req.method)) &&
@@ -316,6 +335,8 @@ export function createStockupPackingDraftApi({ store, getRequest, listProducts, 
             { requestId: request.id, apiKeyId: auth.apiKeyId, draftVersion: result.savedVersion, ...result.draft.stats });
         }
         sendJson(res, result.dryRun || result.idempotentReplay ? 200 : 201, result);
+      } else if (uiRoute[2] === "/refresh-wms") {
+        sendJson(res, 200, await refreshWmsProgress(request, draft, context));
       } else {
         const result = uiRoute[2] === "/reconcile-wms"
           ? await reconcileWms(request, draft, context, payload)

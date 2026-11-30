@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Ban, Boxes, CalendarClock, Check, ChevronRight, CircleDollarSign, ClipboardCheck, Factory, PackageCheck, PackagePlus, Plus, Route, Send, Truck, Undo2, X } from "lucide-react";
 import { changeStockupCollaborationRequest, confirmStockupTransferAllocation, createStockupCollaborationTask, recoverStockupFulfillmentReservation, syncStockupTransferAllocation, updateStockupCollaborationTask } from "../api";
 import type { StockupExecutionTask, StockupRequest } from "./types";
-import { formatStockupDate, statusTone, stockupRequestStatusLabels, stockupTaskStatusLabels } from "./status";
+import { formatStockupDate, statusTone, stockupRequestStageLabel, stockupRequestStageTone, stockupTaskStatusLabels } from "./status";
 import { ProgressTimeline } from "./ProgressTimeline";
 import { RouteConfirmationPanel } from "./RouteConfirmationPanel";
 import { OutsourcingLinkPanel } from "./OutsourcingLinkPanel";
@@ -129,6 +129,7 @@ export function RequestDetailDrawer({ request, canAccept, canExecute, canWarehou
     handleActionTarget(request.nextAction?.target || "");
   }
 
+  const packingFlow = request.packingFlow;
   const canHandleNextAction = canHandleTarget(request.nextAction?.target || "");
   const activeAllocations = (request.allocations || []).filter((allocation) => allocation.readyQty < allocation.plannedQty && !["cancelled", "superseded"].includes(allocation.status));
   const parallelActions = [
@@ -152,6 +153,21 @@ export function RequestDetailDrawer({ request, canAccept, canExecute, canWarehou
     && !(request.shipments || []).some((shipment) => !["cancelled", "voided"].includes(shipment.status))
     && !["inventory_reserved", "wms_created", "instruction_issued", "handed_over", "overseas_received", "cost_locked", "cancelled", "rejected", "completed"].includes(request.status);
 
+  const requestLines = <>
+      <div className="sc-panel-head compact"><div><span className="sc-eyebrow">PRODUCT LINES</span><h3>产品与执行任务</h3></div><div className="sc-panel-head-actions">{!packingFlow && canAddProducts ? <button type="button" className="sc-button sc-button-secondary" onClick={() => setAddProductsOpen(true)}><PackagePlus size={16} />增加产品</button> : null}{!packingFlow && request.routePlanVersion > 0 && (canAccept || canExecute) && !["inventory_reserved", "wms_created", "instruction_issued", "handed_over", "overseas_received", "cost_locked", "cancelled", "rejected"].includes(request.status) ? <button type="button" className="sc-button sc-button-secondary" onClick={() => setRouteOpen(true)}><Route size={15} />调整执行方案</button> : null}<span className="sc-count-chip">{request.lines.length} 个产品</span></div></div>
+      <div className="sc-detail-lines">
+        {request.lines.map((line) => (
+          <article key={line.id}>
+            <div className="sc-line-summary"><span className="sc-product-thumb large">{line.imageUrl ? <img src={line.imageUrl} alt="" /> : <Boxes size={22} />}</span><div><b>{line.sku}</b><span>{line.productName}</span><small>{line.method} · {line.requestedQty} {line.unit}</small>{line.inventoryCheckedAt ? <small>国内可用 {line.domesticAvailableQty || 0} · 已分配库存 {line.domesticAllocatedQty || 0} · 采购缺口 {line.procurementRequiredQty ?? line.requestedQty} {line.unit}</small> : null}{line.allocations?.length ? <div className="sc-allocation-chips">{line.allocations.map((allocation) => <em key={allocation.id} className={`is-${allocation.sourceType}`}>{({ domestic_stock: "现货", transfer: "调拨", purchase: "采购", outsourced_production: "委外", unresolved: "待判断" }[allocation.sourceType] || allocation.sourceType)} {allocation.plannedQty}</em>)}</div> : null}{line.status === "procurement_cancelled" ? <small className="sc-line-procurement-closed">采购前已终止 · {line.procurementClosedReason || "不再采购"}</small> : null}</div><div className="sc-line-fulfillment"><b>{line.allocations?.reduce((sum, item) => sum + item.readyQty, 0) || line.warehouseGoodQty || line.fulfilledQty}/{line.requestedQty}</b><small>已齐套 / 需求</small><span>采购登记 {line.purchaseReceivedQty || 0} · 已移交 {line.warehouseExpectedQty || 0}</span></div></div>
+            <div className="sc-task-list">
+              {(taskGroups[line.id] || []).map((task) => <button key={task.id} disabled={Boolean(packingFlow)} onClick={() => canExecute && openProgress(task)}><span className={`sc-status-dot sc-status-${statusTone(task.status)}`} /><div><b>{task.taskNo}</b><small>{task.supplierName || "未填写供应方"} · 计划 {task.plannedQty}</small></div><span>{stockupTaskStatusLabels[task.status] || task.status}</span><ChevronRight size={16} /></button>)}
+              {request.workflowVersion !== 2 && canExecute && ["accepted", "in_progress"].includes(request.status) ? <button className="sc-add-task" onClick={() => openTask(line.id)}><Plus size={16} />拆分采购 / 生产任务</button> : null}
+            </div>
+          </article>
+        ))}
+      </div>
+  </>;
+
   return (
     <div className="sc-drawer-backdrop" role="presentation">
       <aside className="sc-drawer" role="dialog" aria-modal="true" aria-label={`备货需求 ${request.requestNo}`}>
@@ -162,18 +178,20 @@ export function RequestDetailDrawer({ request, canAccept, canExecute, canWarehou
         {error ? <div className="sc-alert sc-alert-danger">{error}</div> : null}
         <div className="sc-drawer-scroll">
           <section className="sc-journey-hero">
-            <div><span className={`sc-status-badge sc-status-${statusTone(request.status)}`}>{stockupRequestStatusLabels[request.status] || request.status}</span><h3>{request.progress}%</h3><p>当前流程进度</p></div>
-            <div className="sc-journey-progress"><span style={{ width: `${request.progress}%` }} /></div>
+            <div><span className={`sc-status-badge sc-status-${stockupRequestStageTone(request)}`}>{stockupRequestStageLabel(request)}</span>
+              {packingFlow ? <p>{packingFlow.nextStep}</p> : <><h3>{request.progress}%</h3><p>当前流程进度</p></>}
+            </div>
+            {!packingFlow ? <div className="sc-journey-progress"><span style={{ width: `${request.progress}%` }} /></div> : null}
             <dl><div><dt><CalendarClock size={15} />期望到仓</dt><dd>{formatStockupDate(request.expectedArrivalAt)}</dd></div><div><dt><Route size={15} />目的地</dt><dd>{request.destinationCountry} · {request.destinationWarehouseName}</dd></div><div><dt><ClipboardCheck size={15} />当前负责人</dt><dd>{({ supply_chain: "供应链负责人", procurement: "采购人员", production_followup: "生产跟单", domestic_warehouse: "国内仓", logistics: "物流人员", finance: "财务人员" }[request.ownerRole || ""] || request.assigneeName || "等待受理")}</dd></div></dl>
           </section>
 
-          {request.workflowVersion === 2 && (canShip || canWorkflowManage) ? <StockupPackingDraftPanel key={request.id} requestId={request.id} requestVersion={request.version} /> : null}
+          {request.workflowVersion === 2 && (canShip || canWorkflowManage) ? <StockupPackingDraftPanel key={request.id} requestId={request.id} requestVersion={request.version} flow={packingFlow} onChanged={onChanged} /> : null}
 
           {request.workflowVersion === 2 && request.status === "draft" ? <section className="sc-action-strip"><div><b>{request.sourceType === "agent" ? "Agent 已生成需求草稿" : request.sourceType === "recommendation" ? "备货建议已生成现货草稿" : "现货备货草稿待提交"}</b><span>请人工核对目的仓、数量和商品信息；提交后系统会按国内库存、调拨、采购或委外逐行分流。</span></div><div><button className="sc-button sc-button-primary" disabled={Boolean(busy)} onClick={() => run("submit", () => changeStockupCollaborationRequest(request.id, "submit"))}><Send size={17} />审核并提交</button></div></section> : null}
 
-          {request.workflowVersion === 2 && request.status !== "draft" && request.nextAction ? <section className="sc-action-strip sc-action-strip-v3"><div><b>{request.nextAction.label}</b><span>{request.blockers?.[0]?.message || (canHandleNextAction ? "系统已根据当前库存与各分支进度确定唯一下一步。" : "当前步骤由对应负责人处理；你可以继续查看产品拆分和进度时间线。")}</span>{request.blockers && request.blockers.length > 1 ? <small>{request.blockers.slice(1).map((item) => item.message).join("；")}</small> : null}</div><div><button className="sc-button sc-button-primary" disabled={Boolean(busy) || request.nextAction.enabled === false || !canHandleNextAction} onClick={handleNextAction}><ChevronRight size={17} />{canHandleNextAction ? request.nextAction.label : "等待负责人处理"}</button></div></section> : null}
+          {!packingFlow && request.workflowVersion === 2 && request.status !== "draft" && request.nextAction ? <section className="sc-action-strip sc-action-strip-v3"><div><b>{request.nextAction.label}</b><span>{request.blockers?.[0]?.message || (canHandleNextAction ? "系统已根据当前库存与各分支进度确定唯一下一步。" : "当前步骤由对应负责人处理；你可以继续查看产品拆分和进度时间线。")}</span>{request.blockers && request.blockers.length > 1 ? <small>{request.blockers.slice(1).map((item) => item.message).join("；")}</small> : null}</div><div><button className="sc-button sc-button-primary" disabled={Boolean(busy) || request.nextAction.enabled === false || !canHandleNextAction} onClick={handleNextAction}><ChevronRight size={17} />{canHandleNextAction ? request.nextAction.label : "等待负责人处理"}</button></div></section> : null}
 
-          {parallelActions.length ? <section className="sc-parallel-actions"><div><b>并行履约分支</b><span>这些分支可同时推进，不必等待主动作完成。</span></div><div>{parallelActions.map((action) => <button key={action.target} type="button" className="sc-button sc-button-secondary" disabled={Boolean(busy)} onClick={() => handleActionTarget(action.target)}>{action.label}<ChevronRight size={15} /></button>)}</div></section> : null}
+          {!packingFlow && parallelActions.length ? <section className="sc-parallel-actions"><div><b>并行履约分支</b><span>这些分支可同时推进，不必等待主动作完成。</span></div><div>{parallelActions.map((action) => <button key={action.target} type="button" className="sc-button sc-button-secondary" disabled={Boolean(busy)} onClick={() => handleActionTarget(action.target)}>{action.label}<ChevronRight size={15} /></button>)}</div></section> : null}
 
           {request.workflowVersion === 2 && !request.nextAction && request.status === "submitted" && (canAccept || canExecute) ? <section className="sc-action-strip"><div><b>{request.assigneeName ? "先确认逐 SKU 执行方案" : "这张备货单正在等待供应链负责人认领"}</b><span>{request.fulfillmentRoutingEnabled === false ? "当前需求尚未进入多来源履约范围，请刷新或联系管理员检查 V3 配置；系统不会把它默认送去采购。" : "系统会先使用国内可用库存，只把未覆盖的数量分流到调拨、采购或委外生产。"}</span></div><div>{request.assigneeName ? <button className="sc-button sc-button-primary" disabled={Boolean(busy)} onClick={() => setRouteOpen(true)}><Route size={17} />确认执行方案</button> : <button className="sc-button sc-button-primary" disabled={Boolean(busy)} onClick={() => void claimAndOpenRoute()}><Check size={17} />认领并确认方案</button>}</div></section> : null}
 
@@ -185,29 +203,18 @@ export function RequestDetailDrawer({ request, canAccept, canExecute, canWarehou
 
           {canAccept && request.status === "pending_acceptance" ? <section className="sc-action-strip"><div><b>这张需求正在等待供应链受理</b><span>受理后可按产品创建采购或生产任务。</span></div><div><button className="sc-button sc-button-secondary" disabled={Boolean(busy)} onClick={() => run("changes", () => changeStockupCollaborationRequest(request.id, "request-changes", { note: window.prompt("请填写需要运营补充的内容") || "请补充需求资料" }))}>要求补充</button><button className="sc-button sc-button-primary" disabled={Boolean(busy)} onClick={() => run("accept", () => changeStockupCollaborationRequest(request.id, "accept"))}><Check size={17} />受理需求</button></div></section> : null}
 
-          <section className="sc-detail-section">
-            <div className="sc-panel-head compact"><div><span className="sc-eyebrow">PRODUCT LINES</span><h3>产品与执行任务</h3></div><div className="sc-panel-head-actions">{canAddProducts ? <button type="button" className="sc-button sc-button-secondary" onClick={() => setAddProductsOpen(true)}><PackagePlus size={16} />增加产品</button> : null}{request.routePlanVersion > 0 && (canAccept || canExecute) && !["inventory_reserved", "wms_created", "instruction_issued", "handed_over", "overseas_received", "cost_locked", "cancelled", "rejected"].includes(request.status) ? <button type="button" className="sc-button sc-button-secondary" onClick={() => setRouteOpen(true)}><Route size={15} />调整执行方案</button> : null}<span className="sc-count-chip">{request.lines.length} 个产品</span></div></div>
-            <div className="sc-detail-lines">
-              {request.lines.map((line) => (
-                <article key={line.id}>
-                  <div className="sc-line-summary"><span className="sc-product-thumb large">{line.imageUrl ? <img src={line.imageUrl} alt="" /> : <Boxes size={22} />}</span><div><b>{line.sku}</b><span>{line.productName}</span><small>{line.method} · {line.requestedQty} {line.unit}</small>{line.inventoryCheckedAt ? <small>国内可用 {line.domesticAvailableQty || 0} · 已分配库存 {line.domesticAllocatedQty || 0} · 采购缺口 {line.procurementRequiredQty ?? line.requestedQty} {line.unit}</small> : null}{line.allocations?.length ? <div className="sc-allocation-chips">{line.allocations.map((allocation) => <em key={allocation.id} className={`is-${allocation.sourceType}`}>{({ domestic_stock: "现货", transfer: "调拨", purchase: "采购", outsourced_production: "委外", unresolved: "待判断" }[allocation.sourceType] || allocation.sourceType)} {allocation.plannedQty}</em>)}</div> : null}{line.status === "procurement_cancelled" ? <small className="sc-line-procurement-closed">采购前已终止 · {line.procurementClosedReason || "不再采购"}</small> : null}</div><div className="sc-line-fulfillment"><b>{line.allocations?.reduce((sum, item) => sum + item.readyQty, 0) || line.warehouseGoodQty || line.fulfilledQty}/{line.requestedQty}</b><small>已齐套 / 需求</small><span>采购登记 {line.purchaseReceivedQty || 0} · 已移交 {line.warehouseExpectedQty || 0}</span></div></div>
-                  <div className="sc-task-list">
-                    {(taskGroups[line.id] || []).map((task) => <button key={task.id} onClick={() => canExecute && openProgress(task)}><span className={`sc-status-dot sc-status-${statusTone(task.status)}`} /><div><b>{task.taskNo}</b><small>{task.supplierName || "未填写供应方"} · 计划 {task.plannedQty}</small></div><span>{stockupTaskStatusLabels[task.status] || task.status}</span><ChevronRight size={16} /></button>)}
-                    {request.workflowVersion !== 2 && canExecute && ["accepted", "in_progress"].includes(request.status) ? <button className="sc-add-task" onClick={() => openTask(line.id)}><Plus size={16} />拆分采购 / 生产任务</button> : null}
-                  </div>
-                </article>
-              ))}
-            </div>
-          </section>
+          {packingFlow
+            ? <details className="sc-detail-section"><summary>原备货需求与采购记录</summary>{requestLines}</details>
+            : <section className="sc-detail-section">{requestLines}</section>}
 
           <section className="sc-detail-section">
             <div className="sc-panel-head compact"><div><span className="sc-eyebrow">TRACKING TIMELINE</span><h3>进度时间线</h3><p>像查看快递一样了解每一步。</p></div></div>
             <ProgressTimeline events={request.events} />
           </section>
 
-          <section className="sc-mini-flow">
+          {!packingFlow ? <section className="sc-mini-flow">
             {[{ icon: Factory, label: "采购/生产", active: Boolean(request.tasks?.length) }, { icon: PackageCheck, label: "打包", active: request.tasks?.some((task) => ["packing", "waiting_shipment", "shipped"].includes(task.status)) }, { icon: Truck, label: "发运", active: Boolean(request.shipments?.length) }, { icon: Boxes, label: "到仓", active: Boolean(request.receipts?.length) }, { icon: CircleDollarSign, label: "成本", active: Boolean(request.costVersions?.length) }].map(({ icon: Icon, label, active }) => <div className={active ? "is-active" : ""} key={label}><span><Icon size={18} /></span><b>{label}</b></div>)}
-          </section>
+          </section> : null}
 
           {canWorkflowManage && lifecycleActions ? <section className="sc-lifecycle-control">
             <div><span className="sc-eyebrow">CONTROLLED ACTIONS</span><h3>流程管理</h3><p>操作不会删除采购、委外、仓库、发运和审计记录；系统会先校验下游单据与库存锁定。</p></div>

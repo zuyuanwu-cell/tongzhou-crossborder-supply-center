@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { AlertTriangle, ArrowRight, Boxes, CalendarClock, CheckCircle2, Clock3, FilePenLine, PackageCheck } from "lucide-react";
 import type { StockupRequest, StockupRequestListPayload } from "./types";
-import { formatStockupDate, statusTone, stockupRequestStatusLabels } from "./status";
+import { formatStockupDate, stockupPackingTotals, stockupRequestStageLabel, stockupRequestStageTone } from "./status";
 
 type Props = {
   payload: StockupRequestListPayload | null;
@@ -51,18 +51,20 @@ export function MyRequests({ payload, loading, onOpen }: Props) {
           {visibleItems.map((request) => (
             <button className={`sc-request-card ${request.isOverdue ? "is-overdue" : ""}`} key={request.id} onClick={() => onOpen(request)}>
               <div className="sc-request-leading">
-                <span className={`sc-status-dot sc-status-${statusTone(request.status)}`} />
+                <span className={`sc-status-dot sc-status-${stockupRequestStageTone(request)}`} />
                 <div><b>{request.requestNo}</b><small>{request.project} · {request.requesterName}</small></div>
               </div>
               <div className="sc-request-products">
-                <div className="sc-product-stack">
-                  {request.lines.slice(0, 3).map((line) => <span key={line.id}>{line.imageUrl ? <img src={line.imageUrl} alt="" /> : <Boxes size={16} />}</span>)}
-                  {request.lines.length > 3 ? <span>+{request.lines.length - 3}</span> : null}
-                </div>
-                <div><b>{request.lines.length === 1 ? request.lines[0].productName : `${request.lines.length} 个产品`}</b><small>{request.lines.map((line) => line.sku).slice(0, 2).join("、")}{request.lines.length > 2 ? "…" : ""}</small></div>
+                {request.packingFlow ? <div><b>{stockupPackingTotals(request.packingFlow.stats)}</b><small>最终发货表</small></div> : <>
+                  <div className="sc-product-stack">
+                    {request.lines.slice(0, 3).map((line) => <span key={line.id}>{line.imageUrl ? <img src={line.imageUrl} alt="" /> : <Boxes size={16} />}</span>)}
+                    {request.lines.length > 3 ? <span>+{request.lines.length - 3}</span> : null}
+                  </div>
+                  <div><b>{request.lines.length === 1 ? request.lines[0].productName : `${request.lines.length} 个产品`}</b><small>{request.lines.map((line) => line.sku).slice(0, 2).join("、")}{request.lines.length > 2 ? "…" : ""}</small></div>
+                </>}
               </div>
               <div className="sc-request-route"><small>送往</small><b>{request.destinationWarehouseName}</b><span>{request.destinationCountry}</span></div>
-              <div className="sc-request-progress"><div><span style={{ width: `${request.progress}%` }} /></div><b>{stockupRequestStatusLabels[request.status] || request.status}</b><small>{request.latestEvent?.title || "等待下一步进度"}</small></div>
+              <div className="sc-request-progress">{!request.packingFlow ? <div><span style={{ width: `${request.progress}%` }} /></div> : null}<b>{stockupRequestStageLabel(request)}</b><small>{request.packingFlow?.nextStep || request.latestEvent?.title || "等待下一步进度"}</small></div>
               <div className="sc-request-date"><small>期望到仓</small><b>{formatStockupDate(request.expectedArrivalAt)}</b>{request.isOverdue ? <span><AlertTriangle size={13} />已逾期</span> : <span>更新 {formatStockupDate(request.updatedAt)}</span>}</div>
               <ArrowRight className="sc-card-arrow" size={19} />
             </button>

@@ -298,6 +298,7 @@ export function createStockupCollaborationApi({ service, getAuth, appendActionLo
       if ((match = suffix.match(/^\/warehouse-work-orders\/([^/]+)\/publish$/)) && req.method === "POST") {
         requireAny(auth, ["stockup_execution_update", "stockup_execution_manage", "stockup_workflow_manage", "collaboration_task_publish"], "当前账号没有推送国内仓工单的权限。");
         const workOrder = service.getWarehouseWorkOrder(decodeURIComponent(match[1]), context);
+        if (workOrder.packingHistory) throw Object.assign(new Error("该需求已走最终发货表流程，原国内仓工单仅供查询。"), { statusCode: 409, code: "packing_warehouse_history" });
         const result = await publishStockupWorkOrder(workOrder, context, auth, String(req.headers["idempotency-key"] || `stockup-work-order:${workOrder.id}`));
         const marked = service.markWarehouseWorkOrderPublished(workOrder.id, { ...result, deliveryMessage: result.delivery?.failed ? "任务已进入重试队列" : "伙伴门户已收到任务" }, context);
         appendActionLog(auth, "推送国内仓备货工单", "stockup_warehouse_work_order", workOrder.workOrderNo, { organizationCode: workOrder.organizationCode, eventId: result.eventId });
