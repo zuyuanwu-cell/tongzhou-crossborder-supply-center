@@ -1,3 +1,4 @@
+import { assertNoSubmittedPackingDraft } from "./stockup-packing-drafts.js";
 import { randomUUID } from "node:crypto";
 import { assertReceiptQuantities, assertRequestTransition, deriveRequestStatus, requestProgress } from "./stockup-status-machine.js";
 import { createStockupV2Service } from "./stockup-v2-service.js";
@@ -767,6 +768,7 @@ export function createStockupCollaborationService(store, {
     if (!lines.length) throw Object.assign(new Error("请至少选择一个发运产品。"), { statusCode: 400 });
     const requestIds = [...new Set([...(Array.isArray(payload.requestIds) ? payload.requestIds : []), payload.requestId, ...lines.map((line) => line.requestId)].filter((value) => value != null && String(value).trim()).map(String))];
     const requests = requestIds.map((requestId) => getRequest(requestId, { ...context, viewAll: true }));
+    for (const request of requests) assertNoSubmittedPackingDraft(store, request.id);
     if (!requests.length) throw Object.assign(new Error("请选择至少一个备货需求。"), { statusCode: 400 });
     const request = requests[0];
     if (requests.some((item) => item.destinationWarehouseId !== request.destinationWarehouseId || item.destinationCountry !== request.destinationCountry)) throw Object.assign(new Error("合并发运的备货需求必须发往同一个目的仓。"), { statusCode: 400, code: "mixed_destination" });

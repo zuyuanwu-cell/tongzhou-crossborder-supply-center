@@ -5890,6 +5890,36 @@ export function updateStockupCollaborationShipment(shipmentId: string, payload: 
   return requestJson<{ ok: boolean; shipment: StockupShipment }>(`/api/stockup/collaboration/shipments/${encodeURIComponent(shipmentId)}`, { method: "PATCH", body: JSON.stringify(payload) });
 }
 
+export type StockupPackingDraft = {
+  requestId: string;
+  requestNo: string;
+  requestVersion: number;
+  version: number;
+  status: "draft" | "pushing" | "pushed" | "needs_manual_check";
+  referenceNo: string;
+  wmsOrderNo: string;
+  updatedAt: string;
+  destinationWarehouseName: string;
+  transportMode: string;
+  carrier: string;
+  trackingNo: string;
+  source: { file: string; sheet: string; range: string };
+  stats: { skuCount: number; cartonCount: number; quantity: number };
+  lines: Array<{ sku: string; productName: string; unit: string; quantity: number; requestQty: number; change: "added" | "changed" | "same"; packagingGroups: Array<{ kind: string; cartonCount: number; unitsPerCarton: number; cartonLengthCm: number | null; cartonWidthCm: number | null; cartonHeightCm: number | null; cartonWeightKg: number | null }> }>;
+  omitted: Array<{ sku: string; productName: string; requestQty: number }>;
+};
+
+export function fetchStockupPackingDraft(requestId: string) {
+  return requestJson<{ ok: boolean; requestVersion: number; draft: StockupPackingDraft | null }>(`/api/stockup/collaboration/requests/${encodeURIComponent(requestId)}/packing-draft`);
+}
+
+export function pushStockupPackingDraft(requestId: string, expectedDraftVersion: number) {
+  return requestJson<{ ok: boolean; draft: StockupPackingDraft }>(`/api/stockup/collaboration/requests/${encodeURIComponent(requestId)}/packing-draft/wms-order`, {
+    method: "POST",
+    body: JSON.stringify({ confirmed: true, expectedDraftVersion }),
+  });
+}
+
 export type StockupWarehouseOrderPreview = {
   ok: boolean;
   shipmentId: string;

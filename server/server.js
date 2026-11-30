@@ -49,7 +49,8 @@ import { authenticateLocalUser, createLocalUser, createSessionToken, jdyUserReco
 import { hasPermission, isWithinDataScope, normalizeDataScopes, projectCatalogProduct, projectProductBase, sanitizePermissionUpdate } from "./access-control.js";
 import { BUILTIN_ROLE_IDS, createUserRole, deleteUserRole, normalizeUserRoles, projectUserRoles, replaceUserRole, resolveUserRole, updateUserRole } from "./user-roles.js";
 import { createAgentIndexLayer } from "./agent-index.js";
-import { createAgentApiKeyStore } from "./agent-api-keys.js";
+import { AGENT_API_KEY_SCOPES, createAgentApiKeyStore } from "./agent-api-keys.js";
+import { createStockupPackingDraftApi } from "./stockup-packing-drafts.js";
 import { initMiaoshouAutomation } from "./miaoshou-automation.js";
 import { directHttpsUrls, initMiaoshouListingService, localizeListingWarning, parseListingAiOutput, parseListingImagePlan, validateListingDraft } from "./miaoshou-listing.js";
 import { initTongzhouCanvasAi, TongzhouCanvasApiError } from "./tongzhou-canvas-ai.js";
@@ -598,6 +599,19 @@ const verificationCodeApi = createVerificationCodeApi({
   sendJson,
   appendActionLog,
 });
+const stockupPackingDraftApi = createStockupPackingDraftApi({
+  store: stockupCollaborationStore,
+  getRequest: (id, context) => stockupCollaborationService.getRequest(id, context),
+  listProducts: (context) => domesticInventoryProductOptions(cachedProducts, { skus: context.skus }, { limit: 10000 }).products,
+  getWmsConnection: (request) => collaborationShipmentWmsConnection(request).effectiveConnection,
+  createWmsOrder: createWarehouseStockupOrder,
+  getAuth,
+  getAgentAuth,
+  readBody: parseRequestBody,
+  sendJson,
+  appendActionLog,
+});
+
 const stockupCollaborationApi = createStockupCollaborationApi({
   service: stockupCollaborationService,
   getAuth,
@@ -9684,6 +9698,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (await stockupPackingDraftApi(req, res, url)) return;
     if (await agentIndexLayer.handle(req, res, url)) return;
 
     if (await containerLoadingApi(req, res, url)) return;
@@ -9860,7 +9875,7 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 200, {
         ok: true,
         scope: "agent:read",
-        availableScopes: ["agent:read", "stockup_request_draft_create"],
+        availableScopes: AGENT_API_KEY_SCOPES,
         maxActiveKeys: 5,
         keys: agentApiKeyStore.listForUser(auth.user.id),
       });

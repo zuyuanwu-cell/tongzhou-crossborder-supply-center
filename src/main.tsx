@@ -8079,6 +8079,9 @@ function AgentApiAccessPage({ currentUser }: { currentUser: AuthUser }) {
   const [name, setName] = React.useState("我的 Agent");
   const [expiresInDays, setExpiresInDays] = React.useState(90);
   const [allowStockupDrafts, setAllowStockupDrafts] = React.useState(false);
+  const [allowPackingDrafts, setAllowPackingDrafts] = React.useState(false);
+  const canImportPacking = (["stockup_execution_update", "stockup_execution_manage", "stockup_workflow_manage", "stockup_shipment_update"] as const)
+    .some((permission) => hasUserPermission(currentUser, permission));
   const [newApiKey, setNewApiKey] = React.useState("");
   const manifestUrl = new URL(resolveApiUrl("/api/agent/manifest"), window.location.href).toString();
   const openApiUrl = new URL(resolveApiUrl("/api/agent/openapi.json"), window.location.href).toString();
@@ -8117,7 +8120,10 @@ function AgentApiAccessPage({ currentUser }: { currentUser: AuthUser }) {
     setError("");
     setNotice("");
     try {
-      const payload = await createAgentApiKey({ name, expiresInDays, scopes: allowStockupDrafts ? ["agent:read", "stockup_request_draft_create"] : ["agent:read"] });
+      const scopes = ["agent:read"];
+      if (allowStockupDrafts) scopes.push("stockup_request_draft_create");
+      if (canImportPacking && allowPackingDrafts) scopes.push("stockup_packing_draft_write");
+      const payload = await createAgentApiKey({ name, expiresInDays, scopes });
       setNewApiKey(payload.apiKey);
       setNotice("API Key 已创建。完整密钥只显示这一次，请立即复制到 Agent 配置中。");
       await loadKeys();
@@ -8201,6 +8207,7 @@ function AgentApiAccessPage({ currentUser }: { currentUser: AuthUser }) {
               </select>
             </label>
             {hasUserPermission(currentUser, "stockup_request_create") ? <label><span>可选写入权限</span><span><input type="checkbox" checked={allowStockupDrafts} onChange={(event) => setAllowStockupDrafts(event.target.checked)} /> 仅允许创建现货备货草稿</span></label> : null}
+            {canImportPacking ? <label><span>最终发货装箱草稿</span><span><input type="checkbox" checked={allowPackingDrafts} onChange={(event) => setAllowPackingDrafts(event.target.checked)} /> 允许 Agent 保存已有备货单的装箱草稿</span></label> : null}
             <button className="sync-button" type="submit" disabled={creating || !name.trim()}>
               <KeyRound size={16} />
               {creating ? "创建中" : "创建 API Key"}
@@ -8313,6 +8320,15 @@ function AgentApiAccessPage({ currentUser }: { currentUser: AuthUser }) {
               <div className="section-title-row"><div><p className="eyebrow">Draft-only Write</p><h3>创建现货备货草稿</h3></div><button className="ghost-button compact-button" type="button" onClick={() => void handleCopy(stockupDraftCurlExample, "备货草稿 curl 示例已复制。") }><Copy size={15} />复制</button></div>
               <p className="agent-operation-note">必须使用带 stockup_request_draft_create scope 的 Key 和唯一 Idempotency-Key。服务端强制 source=agent、status=draft，Agent 无法提交、采购、锁库、调用 WMS 或确认出库。</p>
               <pre className="agent-code-block"><code>{stockupDraftCurlExample}</code></pre>
+            </section>
+          ) : null}
+
+          {canImportPacking ? (
+            <section className="panel">
+              <h3>导入最终发货表</h3>
+              <p className="agent-operation-note">给 Agent 原备货单号和 Excel。用 GET 返回的版本预检 SKU、数量和箱规差异，再用唯一幂等键保存草稿。到备货单详情核对并推送 WMS。</p>
+              <p className="agent-operation-note">授权范围 <code>stockup_packing_draft_write</code>。<a href={openApiUrl} target="_blank" rel="noreferrer">查看字段和请求示例</a></p>
+              <pre className="agent-code-block"><code>GET /api/agent/stockup-packing-drafts/{"{requestNo}"}<br />POST /api/agent/stockup-packing-drafts/{"{requestNo}"}</code></pre>
             </section>
           ) : null}
 

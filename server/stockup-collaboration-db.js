@@ -20,6 +20,17 @@ export async function initStockupCollaborationStore(dbPath) {
   db.run(`
     PRAGMA foreign_keys = ON;
     PRAGMA user_version = 1;
+    CREATE TABLE IF NOT EXISTS stockup_packing_drafts (
+      request_id TEXT PRIMARY KEY REFERENCES stockup_requests(id),
+      request_version INTEGER NOT NULL,
+      version INTEGER NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('draft','pushing','pushed','needs_manual_check')),
+      reference_no TEXT NOT NULL UNIQUE,
+      packing_json TEXT NOT NULL,
+      wms_order_no TEXT NOT NULL DEFAULT '',
+      updated_by TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS stockup_requests (
       id TEXT PRIMARY KEY,
       request_no TEXT NOT NULL UNIQUE,
@@ -903,7 +914,8 @@ export async function initStockupCollaborationStore(dbPath) {
   `);
   db.run("UPDATE stockup_shipments SET wms_push_status='not_created' WHERE COALESCE(wms_push_status,'')=''");
   db.run("UPDATE stockup_shipments SET wms_push_status='needs_manual_check',wms_push_error=COALESCE(NULLIF(wms_push_error,''),'服务重启前建单结果未知，请到仓库系统核对后再处理。') WHERE wms_push_status='pushing'");
-  db.run("PRAGMA user_version = 11");
+  db.run("UPDATE stockup_packing_drafts SET status='needs_manual_check' WHERE status='pushing'");
+  db.run("PRAGMA user_version = 12");
 
   function persist() {
     writeFileSync(dbPath, Buffer.from(db.export()));

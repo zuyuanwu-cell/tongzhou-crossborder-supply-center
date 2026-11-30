@@ -7,7 +7,9 @@ const MAX_ACTIVE_KEYS_PER_USER = 5;
 const DEFAULT_EXPIRY_DAYS = 90;
 const MAX_EXPIRY_DAYS = 365;
 const LAST_USED_WRITE_INTERVAL_MS = 60 * 1000;
-const ALLOWED_SCOPES = new Set(["agent:read", "stockup_request_draft_create"]);
+export const STOCKUP_PACKING_DRAFT_SCOPE = "stockup_packing_draft_write";
+export const AGENT_API_KEY_SCOPES = ["agent:read", "stockup_request_draft_create", STOCKUP_PACKING_DRAFT_SCOPE];
+const ALLOWED_SCOPES = new Set(AGENT_API_KEY_SCOPES);
 
 function hashKey(value) {
   return createHash("sha256").update(String(value)).digest("hex");

@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { STOCKUP_PACKING_DRAFT_SCOPE } from "./agent-api-keys.js";
+import { STOCKUP_PACKING_EDIT_PERMISSIONS } from "./stockup-packing-drafts.js";
 import {
   existsSync,
   mkdirSync,
@@ -1088,6 +1090,60 @@ function openApiDocument() {
           responses: { 201: { description: "草稿已创建" }, 400: { description: "参数或幂等键无效" }, 403: { description: "scope 或业务权限不足" } },
         },
       },
+      "/api/agent/stockup-packing-drafts/{requestNo}": {
+        parameters: [{ name: "requestNo", in: "path", required: true, schema: { type: "string" }, description: "原备货单业务编号，例如 BR-20261116-BEMWN" }],
+        get: {
+          tags: ["Drafts"],
+          operationId: "getStockupPackingDraft",
+          summary: "读取最终发货草稿及版本",
+          description: "需要 stockup_packing_draft_write。使用返回的 requestVersion 和 draftVersion 生成预检或保存请求。",
+          responses: { 200: { description: "含 requestVersion、draftVersion 和现有 draft，无草稿时 draft 为 null" }, 403: { description: "权限或数据范围不足" } },
+        },
+        post: {
+          tags: ["Drafts"],
+          operationId: "saveStockupPackingDraft",
+          summary: "预检或保存已有备货单的 Excel 最终发货数据",
+          description: "Agent 先读取 Excel，再逐 SKU 汇总成 JSON。每件实物只计一次，重复箱型可合并，尾数箱单独列。dryRun=true 返回差异且不写入；保存后到备货单详情人工核对并推送 SEA WMS。",
+          parameters: [{ name: "Idempotency-Key", in: "header", schema: { type: "string", maxLength: 180 }, description: "保存必填。重试沿用同一个键和请求体；修改数据时换新键。" }],
+          requestBody: { required: true, content: { "application/json": { schema: {
+            type: "object",
+            required: ["expectedRequestVersion","expectedDraftVersion","source","lines"],
+            properties: {
+              expectedRequestVersion: { type: "integer", minimum: 1 },
+              expectedDraftVersion: { type: "integer", minimum: 0 },
+              dryRun: { type: "boolean", default: false },
+              source: { type: "object", required: ["file"], properties: { file: { type: "string" }, sheet: { type: "string" }, range: { type: "string" } } },
+              transportMode: { type: "string" },
+              carrier: { type: "string" },
+              trackingNo: { type: "string" },
+              lines: { type: "array", minItems: 1, maxItems: 500, items: { type: "object", required: ["sku","quantity","packagingGroups"], properties: {
+                sku: { type: "string" },
+                quantity: { type: "integer", minimum: 1 },
+                packagingGroups: { type: "array", minItems: 1, items: { type: "object", required: ["cartonCount","unitsPerCarton"], properties: {
+                  kind: { type: "string", enum: ["standard","remainder"] },
+                  cartonCount: { type: "integer", minimum: 1 },
+                  unitsPerCarton: { type: "integer", minimum: 1 },
+                  cartonLengthCm: { type: "number", exclusiveMinimum: 0 },
+                  cartonWidthCm: { type: "number", exclusiveMinimum: 0 },
+                  cartonHeightCm: { type: "number", exclusiveMinimum: 0 },
+                  cartonWeightKg: { type: "number", exclusiveMinimum: 0 },
+                } } },
+              } } },
+            },
+          }, example: {
+            expectedRequestVersion: 16,
+            expectedDraftVersion: 0,
+            dryRun: true,
+            source: { file: "最终发货表.xlsx", sheet: "Sheet1", range: "C3:I5" },
+            transportMode: "海运",
+            lines: [{ sku: "SKU-001", quantity: 105, packagingGroups: [
+              { kind: "standard", cartonCount: 2, unitsPerCarton: 50 },
+              { kind: "remainder", cartonCount: 1, unitsPerCarton: 5 },
+            ] }],
+          } } } },
+          responses: { 200: { description: "预检或幂等重放成功" }, 201: { description: "装箱草稿已保存" }, 400: { description: "SKU、数量、箱规或请求参数无效" }, 403: { description: "权限或数据范围不足" }, 409: { description: "版本变化、状态冲突或已有发运单" } },
+        },
+      },
       "/api/ai/agent/context": {
         get: {
           tags: ["Analytics"],
@@ -1418,6 +1474,7 @@ export function createAgentIndexLayer({
         deleted_since: "/api/agent/deleted_since?since={iso8601}&types={type1,type2}",
         coverage: "/api/agent/coverage",
         create_stockup_draft: "/api/agent/stockup-request-drafts",
+        stockup_packing_draft: "/api/agent/stockup-packing-drafts/{requestNo}",
       },
       operations: [
         {
@@ -1433,6 +1490,20 @@ export function createAgentIndexLayer({
           draft_only: true,
           description: "仅创建待人工审核的 V2 现货备货草稿，不能提交、采购、锁库或调用 WMS。",
           openapi_operation_id: "createStockupRequestDraft",
+        },
+        {
+          id: "save_stockup_packing_draft",
+          label: "预检并保存最终发货装箱草稿",
+          method: "GET / POST",
+          endpoint: "/api/agent/stockup-packing-drafts/{requestNo}",
+          accessible: Boolean(auth?.agentScopes?.includes(STOCKUP_PACKING_DRAFT_SCOPE) &&
+            STOCKUP_PACKING_EDIT_PERMISSIONS.some((permission) => auth?.user?.permissions?.includes(permission))),
+          required_any_permissions: STOCKUP_PACKING_EDIT_PERMISSIONS,
+          required_scopes: [STOCKUP_PACKING_DRAFT_SCOPE],
+          read_only: false,
+          draft_only: true,
+          description: "读取已有备货单版本，把 Excel 按 SKU 和箱规汇总成 JSON，预检差异并保存。由中台用户确认推送 WMS。",
+          openapi_operation_id: "saveStockupPackingDraft",
         },
         {
           id: "current_page_ai_assistant",

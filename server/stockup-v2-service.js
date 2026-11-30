@@ -1,3 +1,4 @@
+import { assertNoSubmittedPackingDraft } from "./stockup-packing-drafts.js";
 import { randomUUID } from "node:crypto";
 import { allocatePurchaseOrder, temporarySku, validateInspectionLine } from "./stockup-v2-domain.js";
 
@@ -638,6 +639,7 @@ export function createStockupV2Service({ store, inventoryGateway = {}, getReques
       return { ...lot, quantity, shipment_carton_count: shipmentCartonCount, shipment_units_per_carton: shipmentUnitsPerCarton };
     });
     const first = lots[0];
+    for (const requestId of new Set(lots.map((lot) => text(lot.request_id)))) assertNoSubmittedPackingDraft(store, requestId);
     if (lots.some((lot) => text(lot.destination_warehouse_id) !== text(first.destination_warehouse_id) || text(lot.domestic_warehouse_id) !== text(first.domestic_warehouse_id))) fail("合并出运必须来自同一国内仓并发往同一海外仓。", "mixed_destination", 409);
     const transportMode = required(payload.transportMode, "运输方式");
     const billingMethod = ["volume", "weight", "flat"].includes(text(payload.billingMethod)) ? text(payload.billingMethod) : "weight";
@@ -693,6 +695,7 @@ export function createStockupV2Service({ store, inventoryGateway = {}, getReques
 
   function createRouteShipment(payload, context = {}) {
     const request = getRequest(required(payload.requestId, "备货需求"), { ...context, viewAll: true });
+    assertNoSubmittedPackingDraft(store, request.id);
     if (number(request.routePlanVersion) <= 0) fail("请先确认多来源履约方案。", "route_plan_required", 409);
     const location = store.first(`SELECT l.*,f.name AS forwarder_name,f.code AS forwarder_code FROM stockup_forwarder_locations l JOIN stockup_forwarders f ON f.id=l.forwarder_id WHERE l.id=? AND l.status='active' AND f.status='active'`, [text(payload.forwarderLocationId)]);
     if (!location) fail("请选择有效的货代收货点。", "forwarder_location_required");

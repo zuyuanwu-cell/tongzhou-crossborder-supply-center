@@ -7,6 +7,7 @@ import { ProgressTimeline } from "./ProgressTimeline";
 import { RouteConfirmationPanel } from "./RouteConfirmationPanel";
 import { OutsourcingLinkPanel } from "./OutsourcingLinkPanel";
 import { AddRequestProductsPanel } from "./AddRequestProductsPanel";
+import { StockupPackingDraftPanel } from "./StockupPackingDraftPanel";
 
 type Props = {
   request: StockupRequest;
@@ -165,6 +166,8 @@ export function RequestDetailDrawer({ request, canAccept, canExecute, canWarehou
             <div className="sc-journey-progress"><span style={{ width: `${request.progress}%` }} /></div>
             <dl><div><dt><CalendarClock size={15} />期望到仓</dt><dd>{formatStockupDate(request.expectedArrivalAt)}</dd></div><div><dt><Route size={15} />目的地</dt><dd>{request.destinationCountry} · {request.destinationWarehouseName}</dd></div><div><dt><ClipboardCheck size={15} />当前负责人</dt><dd>{({ supply_chain: "供应链负责人", procurement: "采购人员", production_followup: "生产跟单", domestic_warehouse: "国内仓", logistics: "物流人员", finance: "财务人员" }[request.ownerRole || ""] || request.assigneeName || "等待受理")}</dd></div></dl>
           </section>
+
+          {request.workflowVersion === 2 && (canShip || canWorkflowManage) ? <StockupPackingDraftPanel key={request.id} requestId={request.id} requestVersion={request.version} /> : null}
 
           {request.workflowVersion === 2 && request.status === "draft" ? <section className="sc-action-strip"><div><b>{request.sourceType === "agent" ? "Agent 已生成需求草稿" : request.sourceType === "recommendation" ? "备货建议已生成现货草稿" : "现货备货草稿待提交"}</b><span>请人工核对目的仓、数量和商品信息；提交后系统会按国内库存、调拨、采购或委外逐行分流。</span></div><div><button className="sc-button sc-button-primary" disabled={Boolean(busy)} onClick={() => run("submit", () => changeStockupCollaborationRequest(request.id, "submit"))}><Send size={17} />审核并提交</button></div></section> : null}
 
