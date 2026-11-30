@@ -4927,6 +4927,47 @@ export function updateUserPermissions(id: string, input: { permissionOverrides: 
   });
 }
 
+export type UserShopRole = "none" | "viewer" | "owner";
+export type UserShopGroupRole = "none" | "member" | "leader";
+
+export type UserShopAccess = {
+  version: string;
+  canAssign: boolean;
+  canJoin: boolean;
+  allShops: boolean;
+  groups: Array<{ name: string; role: UserShopGroupRole; inheritUnassignedShops: boolean; legacyConflict: boolean }>;
+  shops: Array<{
+    key: string;
+    name: string;
+    rawName: string;
+    platform: string;
+    country: string;
+    projectGroup: string;
+    ownerRef: string;
+    ownerName: string;
+    owned: boolean;
+    shared: boolean;
+    inherited: boolean;
+    ownerConflict: boolean;
+    viewerConflict: boolean;
+  }>;
+};
+
+type UserShopAccessChange =
+  | { section: "groups"; changes: Array<{ name: string; role: UserShopGroupRole }> }
+  | { section: "shops"; changes: Array<{ key: string; role: UserShopRole; expectedOwnerRef?: string }> };
+
+export function fetchUserShopAccess(id: string, signal?: AbortSignal) {
+  return requestJson<UserShopAccess>(`/api/users/${encodeURIComponent(id)}/shop-access`, { signal });
+}
+
+export function updateUserShopAccess(id: string, version: string, change: UserShopAccessChange) {
+  return requestJson<UserShopAccess>(`/api/users/${encodeURIComponent(id)}/shop-access`, {
+    method: "PATCH",
+    body: JSON.stringify({ version, ...change }),
+  });
+}
+
 export function updateUserStatus(id: string, status: UserStatus) {
   return requestJson<UserManagementPayload & { user: AuthUser }>(`/api/users/${encodeURIComponent(id)}/status`, {
     method: "PATCH",
@@ -7723,7 +7764,7 @@ export function fetchShopDailyReport(input: { dateFrom?: string; dateTo?: string
   // 默认不带逐日明细（几十倍体积），需要时由页面单独取。
   if (options.rows === false) params.set("rows", "0");
   const query = params.toString() ? `?${params.toString()}` : "";
-  return requestJson<ShopDailyReportPayload>(`/api/shop-daily-report${query}`, { signal });
+  return requestJson<ShopDailyReportPayload>(`/api/shop-daily-report${query}`, { signal, cache: "no-store" });
 }
 
 export function fetchShopDailyOrders(input: { dateFrom: string; dateTo: string; shopKey: string; platform?: string; search?: string; page?: number; pageSize?: number }, signal?: AbortSignal) {
@@ -7731,7 +7772,7 @@ export function fetchShopDailyOrders(input: { dateFrom: string; dateTo: string; 
   Object.entries(input).forEach(([key, value]) => {
     if (value !== undefined && value !== null && value !== "") params.set(key, String(value));
   });
-  return requestJson<ShopDailyOrderDrilldownPayload>(`/api/shop-daily-report/orders?${params.toString()}`, { signal });
+  return requestJson<ShopDailyOrderDrilldownPayload>(`/api/shop-daily-report/orders?${params.toString()}`, { signal, cache: "no-store" });
 }
 
 export function importShopDailyReport(input: { content: string; dryRun: boolean; defaultYear?: number; defaultCountry?: string; defaultPlatform?: string }) {

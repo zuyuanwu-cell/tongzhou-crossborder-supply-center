@@ -1,6 +1,6 @@
 import http from "node:http";
 import { Worker } from "node:worker_threads";
-import { createReadStream, mkdirSync, readFileSync, existsSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, mkdirSync, readFileSync, existsSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { basename, extname, relative, resolve } from "node:path";
@@ -100,6 +100,7 @@ import { createCollectorReleases } from "./collector-releases.js";
 import { createAnalyticsSummaryStore, SUMMARY_GROUPS } from "./analytics-summary-store.js";
 import { createExchangeRateSyncService } from "./exchange-rate-sync.js";
 import { applyShopDirectoryProfile, buildShopDirectory, normalizeShopDirectorySettings, normalizeShopUrl, resolveShopScope } from "./shop-directory.js";
+import { changeUserShopAccess, describeUserShopAccess } from "./user-shop-access.js";
 import { containsQuestionMarkEncodingDamage, decodeShopDirectoryCsv, parseShopDirectoryCsv } from "./shop-directory-file.js";
 import { buildDashboardMarketSnapshot, buildWarehouseDataState, summarizeDataHealth, summarizeOrderAmounts } from "./dashboard-summary.js";
 import { replaceWarehouseOrderRows, selectWarehouseOrderSnapshot } from "./order-cache-policy.js";
@@ -1104,12 +1105,18 @@ function normalizeOrderAnalysisSettings(input = {}) {
   return normalizeShopDirectorySettings(input);
 }
 
-function saveOrderAnalysisSettings() {
-  cachedOrderAnalysisSettings = normalizeOrderAnalysisSettings({
-    ...cachedOrderAnalysisSettings,
-    updatedAt: new Date().toISOString(),
-  });
-  saveJsonCache(orderAnalysisSettingsPath, cachedOrderAnalysisSettings);
+function saveOrderAnalysisSettings(settings = cachedOrderAnalysisSettings) {
+  const next = normalizeOrderAnalysisSettings({ ...settings, updatedAt: new Date().toISOString() });
+  mkdirSync(cacheDir, { recursive: true });
+  const temporaryPath = orderAnalysisSettingsPath + "." + randomBytes(8).toString("hex") + ".tmp";
+  try {
+    writeFileSync(temporaryPath, JSON.stringify(next, null, 2), { encoding: "utf8", mode: 0o600, flag: "wx" });
+    renameSync(temporaryPath, orderAnalysisSettingsPath);
+  } catch (error) {
+    rmSync(temporaryPath, { force: true });
+    throw error;
+  }
+  cachedOrderAnalysisSettings = next;
   clearPerformanceAnalyticsResponseCache();
 }
 
@@ -5836,10 +5843,32 @@ function shopDirectoryForOrders(orders = []) {
   };
 }
 
+function resolveAccountShopScope({ user, directory, canManageAll }) {
+  // The facts may still use a previous materialization while a refresh is running.
+  const settings = cachedOrderAnalysisSettings;
+  const shops = (directory?.shops || []).map((shop) => {
+    const assignment = settings.shopAssignments[shop.key];
+    return {
+      key: shop.key,
+      projectGroup: assignment?.projectGroup || (shop.inferredProjectGroup ?? (shop.projectGroupSource === "manual" ? "" : shop.projectGroup)),
+      ownerId: assignment?.ownerId || "",
+      ownerName: assignment?.ownerName || "",
+      viewerIds: assignment?.viewerIds || [],
+      viewerNames: assignment?.viewerNames || [],
+    };
+  });
+  return resolveShopScope({
+    user,
+    directory: { shops, projectGroupTeams: settings.projectGroupTeams },
+    canManageAll,
+    accounts: cachedUsers.users || [],
+  });
+}
+
 function publicShopDirectory(directory, auth = directAuth) {
   const user = auth?.user || directAuth.user;
   const canManageAll = hasPermission(auth, "performance_manage");
-  const shopScope = resolveShopScope({ user, directory, canManageAll });
+  const shopScope = resolveAccountShopScope({ user, directory, canManageAll });
   const visibleShops = shopScope.visibleShopKeys === null
     ? directory.shops || []
     : (directory.shops || []).filter((shop) => shopScope.visibleShopKeys.has(shop.key));
@@ -6221,7 +6250,7 @@ async function shopDailyContext(auth, { dateFrom = "", dateTo = "", orderNos = [
   const miaoshouShopState = miaoshouAutomation.publicPayload({ taskLimit: 1, eventLimit: 1 });
   const materialization = await performanceMaterialization(exchangeRates, packagingFeeRules, miaoshouShopState, performanceSettings);
   const canManageAll = hasPermission(auth, "performance_manage");
-  const shopScope = resolveShopScope({ user, directory: materialization.shopDirectory, canManageAll });
+  const shopScope = resolveAccountShopScope({ user, directory: materialization.shopDirectory, canManageAll });
   const scopesWithShops = {
     ...scopes,
     shopScopeApplied: shopScope.visibleShopKeys !== null,
@@ -6502,7 +6531,7 @@ async function buildPerformanceAnalyticsResponse(params = {}, auth = directAuth)
   const miaoshouShopState = miaoshouAutomation.publicPayload({ taskLimit: 1, eventLimit: 1 });
   const materialization = await performanceMaterialization(exchangeRates, packagingFeeRules, miaoshouShopState, performanceSettings);
   const canManageAll = hasPermission(auth, "performance_manage");
-  const shopScope = resolveShopScope({ user, directory: materialization.shopDirectory, canManageAll });
+  const shopScope = resolveAccountShopScope({ user, directory: materialization.shopDirectory, canManageAll });
   const scopesWithShops = {
     ...scopes,
     shopScopeApplied: shopScope.visibleShopKeys !== null,
@@ -7160,7 +7189,7 @@ async function buildOrderAnalysisResponse(params = {}, auth = directAuth) {
   const miaoshouShopState = miaoshouAutomation.publicPayload({ taskLimit: 1, eventLimit: 1 });
   const materialization = await performanceMaterialization(exchangeRates, packagingFeeRules, miaoshouShopState, settings);
   const canManageAll = hasPermission(auth, "performance_manage");
-  const shopScope = resolveShopScope({ user, directory: materialization.shopDirectory, canManageAll });
+  const shopScope = resolveAccountShopScope({ user, directory: materialization.shopDirectory, canManageAll });
   const scopesWithShops = {
     ...scopes,
     shopScopeApplied: shopScope.visibleShopKeys !== null,
@@ -7516,7 +7545,7 @@ async function buildShopDailyOrdersResponse(params = {}, auth = directAuth) {
   const miaoshouShopState = miaoshouAutomation.publicPayload({ taskLimit: 1, eventLimit: 1 });
   const materialization = await performanceMaterialization(exchangeRates, packagingFeeRules, miaoshouShopState, performanceSettings);
   const canManageAll = hasPermission(auth, "performance_manage");
-  const shopScope = resolveShopScope({ user, directory: materialization.shopDirectory, canManageAll });
+  const shopScope = resolveAccountShopScope({ user, directory: materialization.shopDirectory, canManageAll });
   const scopesWithShops = {
     ...scopes,
     shopScopeApplied: shopScope.visibleShopKeys !== null,
@@ -12770,6 +12799,51 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    const userShopAccessMatch = url.pathname.match(/^\/api\/users\/([^/]+)\/shop-access$/);
+    if (userShopAccessMatch && (req.method === "GET" || req.method === "PATCH")) {
+      const auth = getAuth(req);
+      if (!hasPermission(auth, "users") || !hasPermission(auth, "performance_manage")) {
+        sendJson(res, 403, { ok: false, message: "配置账号店铺权限需要用户管理和经营贡献管理权限。" });
+        return;
+      }
+      let id;
+      try {
+        id = decodeURIComponent(userShopAccessMatch[1]);
+      } catch {
+        sendJson(res, 400, { ok: false, message: "账号标识无效。" });
+        return;
+      }
+      const input = req.method === "PATCH" ? await parseRequestBody(req) : null;
+      const accounts = cachedUsers.users || [];
+      const account = accounts.find((item) => item.id === id);
+      if (!account) {
+        sendJson(res, 404, { ok: false, message: "账号不存在，请刷新用户列表。" });
+        return;
+      }
+      const user = publicAccessUser(account);
+      let directory = shopDirectoryForOrders(cachedOrdersSync.orders || []);
+      if (req.method === "PATCH") {
+        const actor = auth.user?.displayName || auth.user?.username || "管理员";
+        const next = changeUserShopAccess({
+          settings: cachedOrderAnalysisSettings, directory, user, accounts, input, actor, now: new Date().toISOString(),
+        });
+        saveOrderAnalysisSettings(next);
+        const before = directory;
+        directory = shopDirectoryForOrders(cachedOrdersSync.orders || []);
+        refreshPerformanceAnalyticsShopDirectoryCache(directory);
+        appendActionLog(auth, input.section === "groups" ? "配置账号项目组" : "配置账号店铺权限",
+          "user", user.displayName || user.username || id, {
+            userId: id,
+            changes: input.changes.map(({ name, key, role }) => input.section === "groups"
+              ? { name, role }
+              : { key, role, previousOwner: before.byKey.get(key)?.ownerId || before.byKey.get(key)?.ownerName || "" }),
+          });
+      }
+      res.setHeader("Cache-Control", "no-store");
+      sendJson(res, 200, { ok: true, ...describeUserShopAccess({ settings: cachedOrderAnalysisSettings, directory, user, accounts }) });
+      return;
+    }
+
     const userRoleMatch = url.pathname.match(/^\/api\/users\/([^/]+)\/role$/);
     if (userRoleMatch && req.method === "PATCH") {
       const auth = getAuth(req);
@@ -14465,7 +14539,7 @@ const server = http.createServer(async (req, res) => {
       const canManageAll = hasPermission(auth, "performance_manage");
       const directory = shopDirectoryForOrders(cachedOrdersSync.orders || []);
       const user = auth?.user || directAuth.user;
-      const shopScope = resolveShopScope({ user, directory, canManageAll });
+      const shopScope = resolveAccountShopScope({ user, directory, canManageAll });
       if (!canManageAll && !shopScope.leaderGroups.length) {
         sendJson(res, 403, { ok: false, message: "设置店铺归属需要经营贡献管理权限或项目组组长身份。" });
         return;
@@ -14633,7 +14707,7 @@ const server = http.createServer(async (req, res) => {
       const auth = getAuth(req);
       const directory = shopDirectoryForOrders(cachedOrdersSync.orders || []);
       const canManageAll = hasPermission(auth, "performance_manage");
-      const shopScope = resolveShopScope({ user: auth?.user || directAuth.user, directory, canManageAll });
+      const shopScope = resolveAccountShopScope({ user: auth?.user || directAuth.user, directory, canManageAll });
       if (!canManageAll && !shopScope.leaderGroups.length) {
         sendJson(res, 403, { ok: false, message: "导出店铺归属需要经营贡献管理权限或项目组组长身份。" });
         return;
@@ -14672,7 +14746,7 @@ const server = http.createServer(async (req, res) => {
       const auth = getAuth(req);
       const canManageAll = hasPermission(auth, "performance_manage");
       const directory = shopDirectoryForOrders(cachedOrdersSync.orders || []);
-      const shopScope = resolveShopScope({ user: auth?.user || directAuth.user, directory, canManageAll });
+      const shopScope = resolveAccountShopScope({ user: auth?.user || directAuth.user, directory, canManageAll });
       if (!canManageAll && !shopScope.leaderGroups.length) {
         sendJson(res, 403, { ok: false, message: "导入店铺归属需要经营贡献管理权限或项目组组长身份。" });
         return;

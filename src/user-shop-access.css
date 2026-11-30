@@ -1,0 +1,110 @@
+.user-account-link {
+  justify-self: start;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #2458a3;
+  font: inherit;
+  font-weight: 650;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.user-account-link:hover {
+  text-decoration: underline;
+}
+
+.user-shop-access {
+  min-width: 0;
+  margin: 12px 0 16px;
+  padding: 14px;
+  border: 1px solid #d6e2f1;
+  border-radius: 10px;
+  background: #fff;
+  color: #17345d;
+}
+
+.user-shop-access-header, .user-shop-access-header nav, .user-shop-access-bulk,
+.user-shop-access-footer, .user-shop-access-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.user-shop-access-header, .user-shop-access-footer {
+  justify-content: space-between;
+}
+
+.user-shop-access-filters {
+  display: grid;
+  grid-template-columns: minmax(12rem, 1.6fr) repeat(3, minmax(7rem, 1fr));
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.user-shop-access-filters label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.user-shop-access select, .user-shop-access input[type="search"] {
+  min-height: 32px;
+  max-width: 100%;
+  padding: 4px 8px;
+  border: 1px solid #cbd9ea;
+  border-radius: 6px;
+  color: inherit;
+  background: #fff;
+  font: inherit;
+}
+
+.user-shop-access-bulk {
+  margin-top: 10px;
+  font-size: 12px;
+}
+
+.user-shop-table {
+  margin: 12px 0;
+  overflow: auto;
+}
+
+.user-shop-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.user-shop-table td, .user-shop-table th {
+  padding: 8px;
+  border-bottom: 1px solid #e2eaf5;
+  text-align: left;
+  vertical-align: middle;
+}
+
+.user-shop-table thead th {
+  background: #edf3fc;
+  white-space: nowrap;
+}
+
+.user-shop-table small {
+  display: block;
+  margin-top: 3px;
+  font-weight: 400;
+}
+
+.user-shop-access-error { color: #a33120; }
+.user-shop-access-success { color: #196445; }
+
+@media (max-width: 760px) {
+  .user-shop-access-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .user-shop-table table {
+    min-width: 38rem;
+  }
+}

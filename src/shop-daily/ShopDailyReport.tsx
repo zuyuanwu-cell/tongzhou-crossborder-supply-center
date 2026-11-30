@@ -513,6 +513,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
   const [dateDraft, setDateDraft] = React.useState(initialRange);
   const [payload, setPayload] = React.useState<ShopDailyReportPayload | null>(null);
   const [loading, setLoading] = React.useState(false);
+  const [csvExporting, setCsvExporting] = React.useState(false);
   const [error, setError] = React.useState("");
   const [section, setSection] = React.useState<Section>("report");
   const [view, setView] = React.useState<View>("shops");
@@ -722,21 +723,33 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
   }, [dayRows, shopDetail]);
 
   async function exportCsv() {
-    const allRows = inlineRows && payload?.rowCount === undefined ? inlineRows : await loadDetail();
-    if (!allRows) return;
-    const selectedRows = allRows.filter((row) => (row.dataStatus || "complete") === dataStatus);
-    const header = ["日期", "店铺", "国家", "平台", "销售渠道", "购买渠道", "统计时区", "口径版本", "来源完整度", "缺失模块", "项目组", "数据状态", "币种", "汇率(本币/人民币)", "支付金额(本币)", "支付金额(人民币)", "展示数", "访客数", "订单数", "加购人数", "测评数量", "测评金额(人民币)", "实际收款(人民币)",
-      ...(permissions.cost ? ["测评成本"] : []), "真实成交(人民币)", "真实订单数", "站内推广费(人民币)", "站外推广费(人民币)", "总推广费(人民币)", "ROI", "点击率", "加购率", "转化率", "客单价(人民币)",
-      "TikTok买家数", "卖家自营GMV(人民币)", "联盟达人GMV(人民币)", "商品卡GMV(人民币)", "短视频GMV(人民币)", "直播GMV(人民币)", "未归因GMV(人民币)", "广告花费(人民币)", "广告归因成交额(人民币)", "退款金额(人民币)", "取消金额(人民币)", "期末库存",
-      ...(permissions.cost ? ["产品成本", "操作费", "平台扣费"] : []), ...(permissions.profit ? ["利润预估", "利润率"] : []), "支付金额来源", "提示"];
-    const lines = selectedRows.map((row) => [
-      row.date, row.shopName, row.country, row.platform, (row.salesChannels?.length ? row.salesChannels : [row.salesChannel]).filter(Boolean).map((value) => salesChannelLabel(String(value))).join(" / "), row.purchaseChannel || "", row.timezone || "", row.definitionVersion || "", row.sourceDataStatus || "", (row.missingModules || []).join(" / "), row.projectGroup, row.dataStatus === "incomplete" ? "待补数据" : "完整数据", row.currency, row.localPerCny, row.payLocal ?? "", row.payCny, row.impressions, row.visitors, row.orderCount, row.addToCart, row.reviewCount, row.reviewAmountCny, row.reviewReceivedCny,
-      ...(permissions.cost ? [row.reviewCostCny] : []), row.realSalesCny, row.realOrders, row.adOnsiteCny, row.adOffsiteCny, row.adTotalCny, row.roi ?? "", row.visitRate ?? "", row.addToCartRate ?? "", row.conversionRate ?? "", row.aovCny ?? "",
-      row.buyerCount ?? "", row.sellerGmvCny ?? "", row.affiliateGmvCny ?? "", row.productCardGmvCny ?? "", row.videoGmvCny ?? "", row.liveGmvCny ?? "", row.unattributedGmvCny ?? "", row.adsCostCny ?? "", row.adsGrossRevenueCny ?? "", row.refundAmountCny ?? "", row.cancelAmountCny ?? "", row.stockOnHand ?? "",
-      ...(permissions.cost ? [row.productCostCny, row.operationFeeCny, row.platformFeeCny] : []), ...(permissions.profit ? [row.profitCny, row.profitMargin ?? ""] : []),
-      SOURCE_LABEL[row.sources.revenue] || row.sources.revenue, row.flags.map((flag) => FLAG_LABEL[flag] || flag).join(" / "),
-    ]);
-    downloadCsv(`店铺日报-${dataStatus === "complete" ? "完整数据" : "待补数据"}-${payload?.filters.dateFrom || ""}-${payload?.filters.dateTo || ""}.csv`, header, lines);
+    if (csvExporting) return;
+    setCsvExporting(true);
+    setError("");
+    try {
+      const { rows, permissions, filters } = await fetchShopDailyReport(reportFilters);
+      const selectedRows = (rows || []).filter((row) => (row.dataStatus || "complete") === dataStatus);
+      if (!selectedRows.length) {
+        setError("当前范围没有可导出的店铺日报。");
+        return;
+      }
+      const header = ["日期", "店铺", "国家", "平台", "销售渠道", "购买渠道", "统计时区", "口径版本", "来源完整度", "缺失模块", "项目组", "数据状态", "币种", "汇率(本币/人民币)", "支付金额(本币)", "支付金额(人民币)", "展示数", "访客数", "订单数", "加购人数", "测评数量", "测评金额(人民币)", "实际收款(人民币)",
+        ...(permissions.cost ? ["测评成本"] : []), "真实成交(人民币)", "真实订单数", "站内推广费(人民币)", "站外推广费(人民币)", "总推广费(人民币)", "ROI", "点击率", "加购率", "转化率", "客单价(人民币)",
+        "TikTok买家数", "卖家自营GMV(人民币)", "联盟达人GMV(人民币)", "商品卡GMV(人民币)", "短视频GMV(人民币)", "直播GMV(人民币)", "未归因GMV(人民币)", "广告花费(人民币)", "广告归因成交额(人民币)", "退款金额(人民币)", "取消金额(人民币)", "期末库存",
+        ...(permissions.cost ? ["产品成本", "操作费", "平台扣费"] : []), ...(permissions.profit ? ["利润预估", "利润率"] : []), "支付金额来源", "提示"];
+      const lines = selectedRows.map((row) => [
+        row.date, row.shopName, row.country, row.platform, (row.salesChannels?.length ? row.salesChannels : [row.salesChannel]).filter(Boolean).map((value) => salesChannelLabel(String(value))).join(" / "), row.purchaseChannel || "", row.timezone || "", row.definitionVersion || "", row.sourceDataStatus || "", (row.missingModules || []).join(" / "), row.projectGroup, row.dataStatus === "incomplete" ? "待补数据" : "完整数据", row.currency, row.localPerCny, row.payLocal ?? "", row.payCny, row.impressions, row.visitors, row.orderCount, row.addToCart, row.reviewCount, row.reviewAmountCny, row.reviewReceivedCny,
+        ...(permissions.cost ? [row.reviewCostCny] : []), row.realSalesCny, row.realOrders, row.adOnsiteCny, row.adOffsiteCny, row.adTotalCny, row.roi ?? "", row.visitRate ?? "", row.addToCartRate ?? "", row.conversionRate ?? "", row.aovCny ?? "",
+        row.buyerCount ?? "", row.sellerGmvCny ?? "", row.affiliateGmvCny ?? "", row.productCardGmvCny ?? "", row.videoGmvCny ?? "", row.liveGmvCny ?? "", row.unattributedGmvCny ?? "", row.adsCostCny ?? "", row.adsGrossRevenueCny ?? "", row.refundAmountCny ?? "", row.cancelAmountCny ?? "", row.stockOnHand ?? "",
+        ...(permissions.cost ? [row.productCostCny, row.operationFeeCny, row.platformFeeCny] : []), ...(permissions.profit ? [row.profitCny, row.profitMargin ?? ""] : []),
+        SOURCE_LABEL[row.sources.revenue] || row.sources.revenue, row.flags.map((flag) => FLAG_LABEL[flag] || flag).join(" / "),
+      ]);
+      downloadCsv(`店铺日报-${dataStatus === "complete" ? "完整数据" : "待补数据"}-${filters.dateFrom || ""}-${filters.dateTo || ""}.csv`, header, lines);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "店铺日报导出失败。");
+    } finally {
+      setCsvExporting(false);
+    }
   }
 
   function openOrderDrilldown(target: OrderDrilldownTarget) {
@@ -881,7 +894,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
         </div>
         <div className="shop-daily-actions">
           <button className="ghost-button" type="button" onClick={() => void load()} disabled={loading}><RefreshCw size={15} />{loading ? "计算中" : "刷新"}</button>
-          <button className="ghost-button" type="button" onClick={() => void exportCsv()} disabled={!dayRowCount || detailLoading === "all"}><Download size={15} />{detailLoading === "all" ? "准备中…" : "下载 CSV"}</button>
+          <button className="ghost-button" type="button" onClick={() => void exportCsv()} disabled={!dayRowCount || detailLoading === "all" || csvExporting}><Download size={15} />{csvExporting || detailLoading === "all" ? "准备中…" : "下载 CSV"}</button>
         </div>
       </div>
 

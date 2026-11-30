@@ -201,6 +201,7 @@ export function buildShopDirectory({ orders = [], miaoshouShops = [], settings =
       orderLines: profile.orderLines,
       latestOrderAt: profile.latestOrderAt,
       projectGroup,
+      inferredProjectGroup,
       projectGroupSource: assignment?.projectGroup ? "manual" : inferredProjectGroup ? "inferred" : "unassigned",
       ownerId: text(assignment?.ownerId),
       ownerName: text(assignment?.ownerName),
@@ -270,18 +271,49 @@ function identityTokens(user = {}) {
     .filter(Boolean);
 }
 
-export function resolveShopScope({ user = {}, directory, canManageAll = false } = {}) {
-  const teams = normalizeProjectGroupTeams(directory?.projectGroupTeams);
+export function shopProjectGroupMembership(user, team, knownAccountIds = new Set()) {
   const tokens = new Set(identityTokens(user));
-  const teamsOfUser = tokens.size
-    ? teams.filter((team) => [...team.leaderIds, ...team.memberIds].some((id) => tokens.has(text(id).toLowerCase())))
-    : [];
+  const matches = (value) => {
+    const ref = text(value).toLowerCase();
+    return Boolean(ref) && (ref === text(user.id).toLowerCase() || (!knownAccountIds.has(ref) && tokens.has(ref)));
+  };
+  if ((team.leaderIds || []).some(matches)) return "leader";
+  if ((team.memberIds || []).some(matches)) return "member";
+  return "none";
+}
+
+export function directShopAccess(user, shop) {
+  const userId = text(user.id).toLowerCase();
+  const tokens = new Set(identityTokens(user));
+  const hasId = (value) => Boolean(userId) && text(value).toLowerCase() === userId;
+  return {
+    owner: shop.ownerId ? hasId(shop.ownerId) : tokens.has(text(shop.ownerName).toLowerCase()),
+    viewer: (shop.viewerIds || []).length
+      ? shop.viewerIds.some(hasId)
+      : (shop.viewerNames || []).some((name) => tokens.has(text(name).toLowerCase())),
+  };
+}
+
+export function inheritsShopAccess(shop, team, membership) {
+  return team.name === text(shop.projectGroup)
+    && (membership === "leader" || (membership === "member" && team.inheritUnassignedShops
+      && !text(shop.ownerId || shop.ownerName)
+      && !(shop.viewerIds || []).length
+      && !(shop.viewerNames || []).length));
+}
+
+export function resolveShopScope({ user = {}, directory, canManageAll = false, accounts = [] } = {}) {
+  const teams = normalizeProjectGroupTeams(directory?.projectGroupTeams);
+  const knownAccountIds = new Set(accounts.map((account) => text(account.id).toLowerCase()).filter(Boolean));
+  const memberships = teams.map((team) => ({ team, membership: shopProjectGroupMembership(user, team, knownAccountIds) }))
+    .filter(({ membership }) => membership !== "none");
+  const teamsOfUser = memberships.map(({ team }) => team.name);
 
   if (canManageAll) {
     return {
       mode: "all",
       visibleShopKeys: null,
-      teams: teamsOfUser.map((team) => team.name),
+      teams: teamsOfUser,
       leaderGroups: [],
       ownedShopCount: 0,
       sharedShopCount: 0,
@@ -289,33 +321,21 @@ export function resolveShopScope({ user = {}, directory, canManageAll = false } 
     };
   }
 
-  const leaderGroups = teamsOfUser
-    .filter((team) => team.leaderIds.some((id) => tokens.has(text(id).toLowerCase())))
-    .map((team) => team.name);
+  const leaderGroups = memberships.filter(({ membership }) => membership === "leader").map(({ team }) => team.name);
   const visible = new Set();
   let ownedShopCount = 0;
   let sharedShopCount = 0;
   for (const shop of Array.isArray(directory?.shops) ? directory.shops : []) {
-    const ownerTokens = [shop.ownerId, shop.ownerName].map((value) => text(value).toLowerCase()).filter(Boolean);
-    const viewerTokens = [...(shop.viewerIds || []), ...(shop.viewerNames || [])]
-      .map((value) => text(value).toLowerCase())
-      .filter(Boolean);
-    const ownedByUser = ownerTokens.some((token) => tokens.has(token));
-    const sharedWithUser = viewerTokens.some((token) => tokens.has(token));
-    const inheritedByTeam = teamsOfUser.some((team) => team.inheritUnassignedShops
-      && team.name === text(shop.projectGroup)
-      && !text(shop.ownerId)
-      && !(shop.viewerIds || []).length
-      && !(shop.viewerNames || []).length);
-    if (ownedByUser) ownedShopCount += 1;
-    if (sharedWithUser) sharedShopCount += 1;
-    if (ownedByUser || sharedWithUser || inheritedByTeam || leaderGroups.includes(text(shop.projectGroup))) visible.add(shop.key);
+    const { owner, viewer } = directShopAccess(user, shop);
+    if (owner) ownedShopCount += 1;
+    if (viewer) sharedShopCount += 1;
+    if (owner || viewer || memberships.some(({ team, membership }) => inheritsShopAccess(shop, team, membership))) visible.add(shop.key);
   }
 
   return {
     mode: leaderGroups.length ? "leader" : visible.size ? "assigned" : "unassigned",
     visibleShopKeys: visible,
-    teams: teamsOfUser.map((team) => team.name),
+    teams: teamsOfUser,
     leaderGroups,
     ownedShopCount,
     sharedShopCount,
