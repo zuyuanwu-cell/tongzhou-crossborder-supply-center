@@ -17,6 +17,8 @@ const project = "装箱导入测试";
 const product = (sku) => ({ id: sku, sku, name: "商品 " + sku, unit: "盒" });
 const products = ["PACK-A","PACK-B","PACK-C"].map(product);
 const pushes = [];
+const remoteOrders = [];
+let missingSku = "";
 let releasePush;
 let pushStarted;
 let wmsMode = "success";
@@ -24,7 +26,17 @@ const wms = createServer(async (req, res) => {
   const body = [];
   for await (const chunk of req) body.push(chunk);
   res.setHeader("Content-Type", "application/json");
-  if (new URL(req.url, "http://localhost").pathname.endsWith("/warehouse_stock_order/add")) {
+  const path = new URL(req.url, "http://localhost").pathname;
+  if (path.endsWith("/goods/search_goods_sku_page")) {
+    const data = products.filter(({ sku }) => sku !== missingSku).map(({ sku }) => ({ goodsSkuOuterId: sku, goodsSkuId: sku }));
+    res.end(JSON.stringify({ code: 0, success: true, data }));
+    return;
+  }
+  if (path.endsWith("/warehouse_stock_order/search_page")) {
+    res.end(JSON.stringify({ code: 0, success: true, data: remoteOrders }));
+    return;
+  }
+  if (path.endsWith("/warehouse_stock_order/add")) {
     pushes.push(JSON.parse(Buffer.concat(body).toString("utf8")));
     pushStarted?.();
     if (wmsMode === "blocked") await new Promise((resolve) => { releasePush = resolve; });
@@ -146,6 +158,7 @@ try {
   assert.equal(pushes.length, 0);
   const original = (await call(baseRequest(main), { auth: admin })).request;
   assert.equal(original.version, state.requestVersion);
+  assert.equal(original.status, "waiting_shipment");
   assert.deepEqual(original.lines.map((line) => line.sku).sort(), ["PACK-A","PACK-C"]);
   assert.deepEqual(original.shipments, []);
   assert.equal((await call(agentPath(main), { auth: writer, method: "POST", data: packing, key: "first" })).idempotentReplay, true);
@@ -156,6 +169,13 @@ try {
   await call(uiPath(main) + "/wms-order", { auth: admin, method: "POST", data: { ...reviewBody, confirmed: false }, status: 400 });
   await call(uiPath(main) + "/wms-order", { auth: admin, method: "POST", data: { ...reviewBody, expectedDraftVersion: 3 }, status: 409 });
   assert.equal(pushes.length, 0);
+
+  missingSku = "PACK-B";
+  const preflight = await call(uiPath(main) + "/wms-order", { auth: admin, method: "POST", data: reviewBody, status: 409 });
+  assert.equal(preflight.code, "packing_wms_product_missing");
+  assert.match(preflight.message, /PACK-B/);
+  assert.equal(pushes.length, 0);
+  missingSku = "";
 
   wmsMode = "blocked";
   const started = new Promise((resolve) => { pushStarted = resolve; });
@@ -169,6 +189,9 @@ try {
   const pushed = await first;
   assert.equal(pushed.draft.status, "pushed");
   assert.equal(pushed.draft.wmsOrderNo, "SEA-FIXTURE-001");
+  const createdRequest = (await call(baseRequest(main), { auth: admin })).request;
+  assert.equal(createdRequest.status, "wms_created");
+  assert.equal(createdRequest.nextAction.label, "WMS 备货单已创建");
   assert.equal(pushes.length, 1);
   assert.equal(pushes[0].isDraft, 1);
   assert.equal(pushes[0].thirdOrderSn, "TZPK-" + main.requestNo);
@@ -184,7 +207,18 @@ try {
   const attempts = pushes.length;
   await call(uiPath(ambiguous) + "/wms-order", { auth: admin, method: "POST", data: reviewBody, status: 409 });
   assert.equal(pushes.length, attempts);
-  console.log("Agent packing draft preview, scope, WMS review, retry and duplicate prevention passed.");
+  const missing = await call(uiPath(ambiguous) + "/reconcile-wms", { auth: admin, method: "POST", data: reviewBody });
+  assert.equal(missing.draft.status, "needs_manual_check");
+  const rearmed = await call(uiPath(ambiguous) + "/reconcile-wms", { auth: admin, method: "POST", data: { ...reviewBody, allowRetry: true } });
+  assert.equal(rearmed.draft.status, "draft");
+  const lastPush = pushes.at(-1);
+  remoteOrders.push({ warehouseStockOrderId: 974001, thirdOrderSn: lastPush.thirdOrderSn, tab: "draft", goodsSkuList: lastPush.goodsSkuList });
+  const reconciled = await call(uiPath(ambiguous) + "/wms-order", { auth: admin, method: "POST", data: reviewBody });
+  assert.equal(reconciled.reconciled, true);
+  assert.equal(reconciled.draft.wmsOrderNo, "974001");
+  assert.equal(pushes.length, attempts);
+  assert.equal((await call(baseRequest(ambiguous), { auth: admin })).request.status, "wms_created");
+  console.log("Agent packing draft preview, scope, WMS preflight, reconciliation and duplicate prevention passed.");
 } finally {
   releasePush?.();
   if (child.exitCode === null && child.signalCode === null) {

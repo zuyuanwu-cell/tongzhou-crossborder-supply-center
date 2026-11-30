@@ -940,7 +940,7 @@ async function fetchSeaPageListWithMeta(credentials, endpoint, body, maxPages = 
   let reachedPageLimit = false;
   for (let page = 0; page < maxPages; page += 1) {
     const payload = await postSea(credentials, endpoint, cursor ? { ...body, cursor } : body);
-    if (!isSuccessfulPayload(payload)) {
+    if (!isSuccessfulPayload(payload) || payload?.success === false) {
       throw new Error(`SEA WMS 接口返回异常：${payloadMessage(payload)}`);
     }
     const rows = listFromPayload(payload);
@@ -1515,6 +1515,49 @@ export async function cancelWarehouseStockupOrder(connection, input) {
   return { ok: true, alreadyCancelled: false, before: yunAsnSummary(before), after: yunAsnSummary(after) };
 }
 
+
+export async function checkSeaPackingStockup(connection, { referenceNo, lines = [] }) {
+  const credentials = seaCredentials(connection);
+  if (connection.providerId !== "sea_wms" || !hasSeaCredentials(credentials)) throw new Error("SEA WMS 建单连接未配置。");
+  const warehouseId = await resolveSeaWarehouseId(credentials, connection);
+  if (!configuredText(warehouseId)) throw new Error("未解析到 SEA WMS 仓库 ID。");
+
+  const query = { warehouseId, pageSize: 100 };
+  const exact = await fetchSeaPageListWithMeta(credentials, "/warehouse_stock_order/search_page", { ...query, thirdOrderSn: referenceNo }, 3);
+  const matchReference = (row) => firstText(row.thirdOrderSn, row.referenceNo) === referenceNo
+    && !/cancel|discard|void|invalid|作废|取消/i.test(firstText(row.status, row.tab, row.orderStatus));
+  let matches = exact.items.filter(matchReference);
+  let complete = !exact.reachedPageLimit;
+  if (!matches.length || !complete) {
+    const broad = await fetchSeaPageListWithMeta(credentials, "/warehouse_stock_order/search_page", query, 35);
+    matches = broad.items.filter(matchReference);
+    complete = !broad.reachedPageLimit;
+  }
+  if (!complete || matches.length > 1) throw new Error("WMS 编号查询未完整返回唯一结果，请按中台参考单号核对。");
+
+  const products = await fetchSeaPageListWithMeta(credentials, "/goods/search_goods_sku_page", { pageSize: 100 }, 35);
+  const productCodes = new Map(products.items.map((row) => [String(row.goodsSkuId ?? row.id ?? ""), firstText(row.goodsSkuOuterId, row.sku, row.skuCode, row.goodsSkuCode, row.goodsCode, row.customSku).toUpperCase()]));
+  const available = new Set(productCodes.values());
+  const missingSkus = [...new Set(lines.map((line) => firstText(line.sku).toUpperCase()))].filter((sku) => !available.has(sku));
+  if (products.reachedPageLimit && missingSkus.length) throw new Error("WMS 商品目录未完整返回，无法确认全部 SKU。");
+
+  const row = matches[0];
+  if (!row) return { orderNo: "", missingSkus };
+  const orderNo = firstText(row.warehouseStockOrderNo, row.stockOrderNo, String(row.warehouseStockOrderId ?? ""), row.orderNo);
+  const actual = Array.isArray(row.goodsSkuList) ? row.goodsSkuList : [];
+  const expected = buildSeaStockupItems({ lines });
+  const normalize = ({ goodsSkuOuterId, sku, goodsSkuId, boxSn, quantity }) => [
+    firstText(goodsSkuOuterId, sku, productCodes.get(String(goodsSkuId ?? ""))).toUpperCase(),
+    Number(boxSn),
+    Number(quantity),
+  ];
+  const sorted = (items) => items.map(normalize).map((item) => JSON.stringify(item)).sort();
+  if (!orderNo || JSON.stringify(sorted(actual)) !== JSON.stringify(sorted(expected))) {
+    throw new Error("WMS 已出现相同参考单号，逐箱数据尚未核对一致，请检查后处理。");
+  }
+  return { orderNo, missingSkus: [] };
+}
+
 async function createSeaStockupOrder(connection, input) {
   const credentials = seaCredentials(connection);
   if (!hasSeaCredentials(credentials)) throw new Error("缺少 SEA WMS baseUrl / AppKey / AppSecret，不能创建备货单。");
@@ -1536,9 +1579,9 @@ async function createSeaStockupOrder(connection, input) {
   }
   const orderNo = firstText(
     payload?.data?.warehouseStockOrderNo,
-    payload?.data?.warehouseStockOrderId,
+    configuredText(payload?.data?.warehouseStockOrderId),
     payload?.warehouseStockOrderNo,
-    payload?.warehouseStockOrderId,
+    configuredText(payload?.warehouseStockOrderId),
   );
   if (!orderNo) throw new Error("SEA WMS 返回成功但缺少备货单 ID，请在 WMS 核实后再重试，避免重复建单。");
   return {

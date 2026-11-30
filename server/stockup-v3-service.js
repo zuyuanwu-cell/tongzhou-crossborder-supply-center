@@ -957,7 +957,23 @@ export function createStockupV3Service({
   function decorateRequest(request, context = {}) {
     const routingEnabled = isEnabledForRequest(request, context);
     request.fulfillmentRoutingEnabled = routingEnabled;
-    if (!routingEnabled) return request;
+    const packing = store.first("SELECT status,wms_order_no,packing_json FROM stockup_packing_drafts WHERE request_id=?", [request.id]);
+    const packingStages = ["accepted", "in_progress", "purchasing", "warehouse_inspection", "inspection_review", "inventory_ready", "waiting_shipment", "wms_created"];
+    let packingJourney;
+    if (packing && packingStages.includes(request.status)) {
+      const pushed = packing.status === "pushed" && Boolean(text(packing.wms_order_no));
+      const pending = ["pushing", "needs_manual_check"].includes(packing.status);
+      const issue = text(json(packing.packing_json, {}).wmsIssue);
+      const label = pushed ? "WMS 备货单已创建" : pending ? "核对 WMS 建单结果" : "核对最终发货装箱草稿";
+      request.status = pushed ? "wms_created" : "waiting_shipment";
+      packingJourney = {
+        journeyStage: "shipment_planning",
+        ownerRole: "logistics",
+        blockers: issue ? [{ code: "packing_wms", message: issue }] : [],
+        nextAction: { key: "view_packing_wms", label, target: "logistics", objectId: request.id, enabled: false, reason: "" },
+      };
+    }
+    if (!routingEnabled) return packingJourney ? Object.assign(request, packingJourney) : request;
     const allocations = activeCurrentAllocations(request.id);
     const requestedQty = (request.lines || []).reduce((sum, line) => sum + number(line.requestedQty), 0);
     const plannedQty = allocations.reduce((sum, allocation) => sum + number(allocation.plannedQty), 0);
@@ -973,7 +989,7 @@ export function createStockupV3Service({
       // is incomplete and must be recovered instead of opening procurement for
       // just a subset of the request.
       && !(text(currentPlan?.plan_status) === "rolled_back" && allocations.length === 0);
-    const journey = routeNeedsRecovery ? {
+    const journey = packingJourney || (routeNeedsRecovery ? {
       journeyStage: "route_recovery",
       ownerRole: "supply_chain",
       blockers: [{
@@ -988,7 +1004,7 @@ export function createStockupV3Service({
         enabled: true,
         reason: "现有履约分配不完整，禁止继续登记采购或发运。",
       },
-    } : deriveJourney(allocations, request);
+    } : deriveJourney(allocations, request));
     const byLine = new Map();
     for (const allocation of allocations) {
       const values = byLine.get(allocation.requestLineId) || [];

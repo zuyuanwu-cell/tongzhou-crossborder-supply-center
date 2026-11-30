@@ -108,7 +108,7 @@ function authorizeContext(auth, agent) {
   };
 }
 
-export function createStockupPackingDraftApi({ store, getRequest, listProducts, getWmsConnection, createWmsOrder, getAuth, getAgentAuth, readBody, sendJson, appendActionLog }) {
+export function createStockupPackingDraftApi({ store, getRequest, listProducts, getWmsConnection, checkWmsOrder, createWmsOrder, getAuth, getAgentAuth, readBody, sendJson, appendActionLog }) {
   function assertScope(context, lines) {
     if (context.skus.length && lines.some((line) => !context.skus.includes(normalizeSku(line.sku)))) {
       fail("发货草稿包含当前账号范围外的 SKU。", "packing_sku_scope", 403);
@@ -203,39 +203,96 @@ export function createStockupPackingDraftApi({ store, getRequest, listProducts, 
     });
   }
 
-  async function push(request, draft, context, input) {
+  function recordWmsStatus(request, context, status, orderNo = "", issue = "") {
+    const now = new Date().toISOString();
+    const row = store.first("SELECT packing_json FROM stockup_packing_drafts WHERE request_id=?", [request.id]);
+    const packing = { ...JSON.parse(row.packing_json), wmsIssue: issue };
+    store.transaction(() => {
+      store.run("UPDATE stockup_packing_drafts SET status=?,wms_order_no=?,packing_json=?,updated_by=?,updated_at=? WHERE request_id=?",
+        [status, orderNo, JSON.stringify(packing), context.auth.user.id, now, request.id]);
+      if (status === "pushed" && OPEN_STATUSES.has(request.status)) {
+        store.run("UPDATE stockup_requests SET status='wms_created',journey_stage='shipment_planning',version=version+1,updated_at=? WHERE id=? AND version=?",
+          [now, request.id, request.version]);
+      }
+    });
+    return currentDraft(request.id, context);
+  }
+
+  function checkVersion(request, draft, input) {
     if (!draft) fail("请先保存装箱草稿。", "packing_not_found", 404);
-    if (draft.status === "pushed") return { ok: true, alreadyCreated: true, draft };
-    if (draft.status !== "draft") fail("已有 WMS 建单请求，请按中台参考单号核对。", "packing_draft_state", 409);
-    if (input?.confirmed !== true) fail("请核对装箱明细后确认推送。", "packing_review_required");
-    if (input.expectedDraftVersion !== draft.version || draft.requestVersion !== request.version) {
+    if (input?.expectedDraftVersion !== draft.version || draft.requestVersion !== request.version) {
       fail("备货单或装箱草稿已变更，请重新导入核对。", "packing_stale_version", 409);
     }
+  }
+
+  async function verifyWmsDraft(request, draft, context, input) {
     const connection = ensureEligible(request);
-    function updateStatus(status, orderNo = "") {
-      store.transaction(() => store.run("UPDATE stockup_packing_drafts SET status=?,wms_order_no=?,updated_by=?,updated_at=? WHERE request_id=?",
-        [status, orderNo, context.auth.user.id, new Date().toISOString(), request.id]));
+    let verified;
+    try {
+      verified = await checkWmsOrder(connection, draft);
+    } catch (error) {
+      fail(error.message || "无法完成 WMS 建单预检。", "packing_wms_lookup_failed", 503);
     }
-    updateStatus("pushing");
+    const latestRequest = loadRequest(request.id, context);
+    const latestDraft = currentDraft(request.id, context);
+    if (latestDraft?.status !== draft.status) fail("WMS 建单状态已更新，请刷新核对。", "packing_draft_state", 409);
+    checkVersion(latestRequest, latestDraft, input);
+    ensureEligible(latestRequest);
+    if (verified.orderNo) {
+      return { orderNo: verified.orderNo };
+    }
+    if (verified.missingSkus.length) {
+      const issue = "目的仓 WMS 缺少 " + verified.missingSkus.length + " 个商品档案，请补齐后重新核对。";
+      recordWmsStatus(latestRequest, context, latestDraft.status, "", issue);
+      fail(issue + " 涉及 SKU：" + verified.missingSkus.join("、"), "packing_wms_product_missing", 409);
+    }
+    return { connection };
+  }
+
+  async function reconcileWms(request, draft, context, input) {
+    if (draft?.status === "pushed") return { ok: true, alreadyCreated: true, draft };
+    checkVersion(request, draft, input);
+    if (draft.status !== "needs_manual_check") fail("当前草稿无需核对上一次建单结果。", "packing_draft_state", 409);
+    const verified = await verifyWmsDraft(request, draft, context, input);
+    if (verified.orderNo) {
+      return { ok: true, reconciled: true, draft: recordWmsStatus(request, context, "pushed", verified.orderNo) };
+    }
+    const rearm = input.allowRetry === true;
+    const issue = rearm ? "" : "按参考号未查到 WMS 备货单，请核对后操作。";
+    return { ok: true, reconciled: false, draft: recordWmsStatus(request, context, rearm ? "draft" : draft.status, "", issue) };
+  }
+
+  async function push(request, draft, context, input) {
+    if (draft?.status === "pushed") return { ok: true, alreadyCreated: true, draft };
+    checkVersion(request, draft, input);
+    if (draft.status !== "draft") fail("已有 WMS 建单请求，请按中台参考单号核对。", "packing_draft_state", 409);
+    if (input?.confirmed !== true) fail("请核对装箱明细后确认推送。", "packing_review_required");
+
+    const verified = await verifyWmsDraft(request, draft, context, input);
+    if (verified.orderNo) {
+      return { ok: true, reconciled: true, draft: recordWmsStatus(request, context, "pushed", verified.orderNo) };
+    }
+    recordWmsStatus(request, context, "pushing");
     let created;
     try {
-      created = await createWmsOrder(connection, {
+      created = await createWmsOrder(verified.connection, {
         referenceNo: draft.referenceNo,
         customerNote: "同舟中台最终发货表 " + request.requestNo,
         transportMode: draft.transportMode, carrier: draft.carrier, trackingNo: draft.trackingNo, lines: draft.lines,
       });
       if (!created?.orderNo) throw new Error("Missing WMS order number");
-    } catch {
-      updateStatus("needs_manual_check");
+    } catch (error) {
+      const reason = String(error?.message || "").split(/[\r\n]/, 1)[0].slice(0, 180);
+      const rejection = reason.startsWith("SEA WMS 创建草稿备货单失败：") ? reason : "";
+      recordWmsStatus(request, context, "needs_manual_check", "", rejection || "WMS 尚未返回可确认的备货单号。");
       fail("请在 WMS 按参考单号 " + draft.referenceNo + " 核对订单结果，再处理该草稿。", "packing_wms_manual_check", 502);
     }
-    updateStatus("pushed", String(created.orderNo));
-    return { ok: true, draft: currentDraft(request.id, context) };
+    return { ok: true, draft: recordWmsStatus(request, context, "pushed", String(created.orderNo)) };
   }
 
   return async function stockupPackingDraftApi(req, res, url) {
     const agentRoute = url.pathname.match(/^\/api\/agent\/stockup-packing-drafts\/([^/]+)$/);
-    const uiRoute = url.pathname.match(/^\/api\/stockup\/collaboration\/requests\/([^/]+)\/packing-draft(\/wms-order)?$/);
+    const uiRoute = url.pathname.match(/^\/api\/stockup\/collaboration\/requests\/([^/]+)\/packing-draft(\/(?:wms-order|reconcile-wms))?$/);
     if (!agentRoute && !uiRoute) return false;
     try {
       if (!(agentRoute && ["GET", "POST"].includes(req.method)) &&
@@ -260,8 +317,10 @@ export function createStockupPackingDraftApi({ store, getRequest, listProducts, 
         }
         sendJson(res, result.dryRun || result.idempotentReplay ? 200 : 201, result);
       } else {
-        const result = await push(request, draft, context, payload);
-        if (!result.alreadyCreated) appendActionLog(auth, "推送最终发货表备货单", "stockup_collaboration_request", request.requestNo, { requestId: request.id, referenceNo: result.draft.referenceNo, wmsOrderNo: result.draft.wmsOrderNo });
+        const result = uiRoute[2] === "/reconcile-wms"
+          ? await reconcileWms(request, draft, context, payload)
+          : await push(request, draft, context, payload);
+        if (!result.alreadyCreated && result.draft.wmsOrderNo) appendActionLog(auth, "推送最终发货表备货单", "stockup_collaboration_request", request.requestNo, { requestId: request.id, referenceNo: result.draft.referenceNo, wmsOrderNo: result.draft.wmsOrderNo });
         sendJson(res, 200, result);
       }
     } catch (error) {

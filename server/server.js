@@ -38,7 +38,7 @@ import { renderStockupWarningReport } from "./stockup-warning-renderer.js";
 import { shouldRunStockupDailySchedule } from "./wecom-stockup-schedule.js";
 import { canPreviewStockupShipmentWmsOrder } from "./stockup-v2-domain.js";
 import { buildStockupWorkflowPayload, calculateShipmentCosts, cancelStockupExecution, completeProductCoding, createShipmentFee, createStockupDemand, createStockupExecution, createWorkflowShipment, loadStockupWorkflow, lockShipmentCostVersion, persistShipmentCostBatches, rollbackStockupExecutionLine, updateStockupExecutionLine, voidWorkflowShipment } from "./stockup-workflow.js";
-import { cancelWarehouseStockupOrder, createWarehouseProduct, createWarehouseStockupOrder, findWarehouseOutboundOrder, mergeWarehouseDataIntoProducts, previewWarehouseStockupOrder, syncWarehouseConnection, syncWarehouseOrders, syncWarehouseOrdersRange, syncWarehouseStockupOrders, updateAndVerifyWarehouseOutboundOrder, updateWarehouseProductPurchasePrice, warehouseProductPriceSyncCapability, warehouseStockupCreateCapability } from "./wms-adapters.js";
+import { cancelWarehouseStockupOrder, checkSeaPackingStockup, createWarehouseProduct, createWarehouseStockupOrder, findWarehouseOutboundOrder, mergeWarehouseDataIntoProducts, previewWarehouseStockupOrder, syncWarehouseConnection, syncWarehouseOrders, syncWarehouseOrdersRange, syncWarehouseStockupOrders, updateAndVerifyWarehouseOutboundOrder, updateWarehouseProductPurchasePrice, warehouseProductPriceSyncCapability, warehouseStockupCreateCapability } from "./wms-adapters.js";
 import { createWmsProductPriceSyncService } from "./wms-product-price-sync.js";
 import { createSkuCodingRegistry } from "./sku-coding-registry.js";
 import { createSkuCodingService } from "./sku-coding-service.js";
@@ -604,6 +604,7 @@ const stockupPackingDraftApi = createStockupPackingDraftApi({
   getRequest: (id, context) => stockupCollaborationService.getRequest(id, context),
   listProducts: (context) => domesticInventoryProductOptions(cachedProducts, { skus: context.skus }, { limit: 10000 }).products,
   getWmsConnection: (request) => collaborationShipmentWmsConnection(request).effectiveConnection,
+  checkWmsOrder: checkSeaPackingStockup,
   createWmsOrder: createWarehouseStockupOrder,
   getAuth,
   getAgentAuth,
