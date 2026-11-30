@@ -99,7 +99,7 @@ import { createMiaoshouReviewSync } from "./miaoshou-review-sync.js";
 import { createCollectorReleases } from "./collector-releases.js";
 import { createAnalyticsSummaryStore, SUMMARY_GROUPS } from "./analytics-summary-store.js";
 import { createExchangeRateSyncService } from "./exchange-rate-sync.js";
-import { applyShopDirectoryProfile, buildShopDirectory, normalizeShopDirectorySettings, normalizeShopUrl, resolveShopScope } from "./shop-directory.js";
+import { applyShopDirectoryProfile, buildShopDirectory, normalizeShopDirectorySettings, normalizeShopUrl, resolveShopScope, summarizeShopOrders } from "./shop-directory.js";
 import { changeUserShopAccess, describeUserShopAccess } from "./user-shop-access.js";
 import { containsQuestionMarkEncodingDamage, decodeShopDirectoryCsv, parseShopDirectoryCsv } from "./shop-directory-file.js";
 import { buildDashboardMarketSnapshot, buildWarehouseDataState, summarizeDataHealth, summarizeOrderAmounts } from "./dashboard-summary.js";
@@ -5831,15 +5831,27 @@ function buildOrderProductLookup() {
   return lookup;
 }
 
+const liveShopOrderProfiles = new WeakMap();
+
 function shopDirectoryForOrders(orders = []) {
-  const miaoshouPayload = miaoshouAutomation.publicPayload({ taskLimit: 1, eventLimit: 1 });
+  // Order sync replaces the array. Permission and alias edits can reuse the order profiles.
+  let orderProfiles;
+  if (Array.isArray(orders) && orders === cachedOrdersSync.orders) {
+    orderProfiles = liveShopOrderProfiles.get(orders);
+    if (!orderProfiles) {
+      orderProfiles = summarizeShopOrders(orders);
+      liveShopOrderProfiles.set(orders, orderProfiles);
+    }
+  }
+  const { shops, shopsSyncedAt } = miaoshouAutomation.shopDirectoryContext();
   return {
     ...buildShopDirectory({
       orders,
-      miaoshouShops: miaoshouPayload.shops || [],
+      orderProfiles,
+      miaoshouShops: shops,
       settings: cachedOrderAnalysisSettings,
     }),
-    miaoshouSyncedAt: miaoshouPayload.shopsSyncedAt || "",
+    miaoshouSyncedAt: shopsSyncedAt || "",
   };
 }
 

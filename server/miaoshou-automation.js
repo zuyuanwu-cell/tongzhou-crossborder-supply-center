@@ -402,9 +402,14 @@ export async function initMiaoshouAutomation({
     return shop;
   }
 
+  function shopDirectoryContext() {
+    const shops = [...shopState.shops].sort((left, right) => Number(right.connectionStatus === "invalid") - Number(left.connectionStatus === "invalid") || Number(right.autoApplyTrackingNo) - Number(left.autoApplyTrackingNo) || shopDisplayName(left).localeCompare(shopDisplayName(right), "zh-CN"));
+    return { shops, shopsSyncedAt: shopState.syncedAt };
+  }
+
   function publicPayload({ taskLimit = 100, eventLimit = 80 } = {}) {
     const current = effectiveConfig();
-    const shops = [...shopState.shops].sort((left, right) => Number(right.connectionStatus === "invalid") - Number(left.connectionStatus === "invalid") || Number(right.autoApplyTrackingNo) - Number(left.autoApplyTrackingNo) || shopDisplayName(left).localeCompare(shopDisplayName(right), "zh-CN"));
+    const { shops, shopsSyncedAt } = shopDirectoryContext();
     return {
       ok: true,
       provider: "miaoshou",
@@ -428,7 +433,7 @@ export async function initMiaoshouAutomation({
       },
       platformOptions: PLATFORM_OPTIONS,
       siteOptions: SITE_OPTIONS,
-      shopsSyncedAt: shopState.syncedAt,
+      shopsSyncedAt,
       counts: {
         shops: shops.length,
         enabledShops: shops.filter((shop) => shop.autoApplyTrackingNo).length,
@@ -891,6 +896,7 @@ export async function initMiaoshouAutomation({
     searchPerformanceCancellations,
     searchPerformancePackages,
     searchPerformanceReturns,
+    shopDirectoryContext,
     invalidatePerformanceShop: markShopInvalid,
     syncShops,
     testConnection,
