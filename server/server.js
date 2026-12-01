@@ -10260,10 +10260,13 @@ const server = http.createServer(async (req, res) => {
           const filename = "海外仓月报_" + entry.data.period.month + "_" + (entry.data.mode === "shipment" ? "发货追踪" : "仓库动作") + ".xlsx";
           res.writeHead(200, {
             "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "Content-Length": bytes.byteLength,
+            "Cache-Control": "private, no-store, no-transform",
+            "X-Content-Type-Options": "nosniff",
             "Content-Disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(filename),
             "Access-Control-Allow-Origin": corsAllowedOrigin,
           });
-          res.end(bytes);
+          res.end(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
           return;
         }
         const kind = input.kind || "returns";
