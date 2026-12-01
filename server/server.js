@@ -45,7 +45,7 @@ import { createSkuCodingService } from "./sku-coding-service.js";
 import { normalizeWarehouseConnectionBindings, resolveWarehouseBinding, warehouseBindingChanged } from "./warehouse-binding.js";
 import { collectWarehouseInventorySync } from "./warehouse-inventory-sync.js";
 import { addOpeningWarehouse, openingCaptureDate, openingSnapshotTimezone } from "./opening-inventory-snapshot.js";
-import { exportMonthlyConsumption } from "./monthly-consumption-export.js";
+import { exportMonthlyConsumption, monthlyConsumptionExportPart } from "./monthly-consumption-export.js";
 import { buildMonthlyConsumption, mergeMonthlyCoverage, monthlyPeriod, recordMonthlyReturns, returnOrderKey } from "./overseas-monthly-consumption.js";
 import { buildWmsPushTask, buildWmsWarehouseOptions, normalizeWmsPushStore, publicWmsPushTasks, recoverInterruptedWmsPushes, upsertWmsPushTask } from "./wms-stockup-push.js";
 import { authenticateLocalUser, createLocalUser, createSessionToken, jdyUserRecordData, jdyUserStatusData, normalizeRole, normalizeStoredUser, normalizeUiLocale, publicUser, userPermissionConfiguration, verifySessionToken } from "./user-auth.js";
@@ -10256,7 +10256,16 @@ const server = http.createServer(async (req, res) => {
           return;
         }
         if (url.pathname.endsWith("/export")) {
-          const bytes = await exportMonthlyConsumption(entry.data);
+          if (input.part !== undefined && !/^(0|[1-9][0-9]{0,5})$/.test(input.part)) throw new Error("无效的 Excel 文件分段。");
+          entry.exportBytes ??= exportMonthlyConsumption(entry.data).catch((error) => {
+            entry.exportBytes = null;
+            throw error;
+          });
+          const bytes = await entry.exportBytes;
+          if (input.part !== undefined) {
+            sendJson(res, 200, { ok: true, ...monthlyConsumptionExportPart(bytes, Number(input.part)) });
+            return;
+          }
           const filename = "海外仓月报_" + entry.data.period.month + "_" + (entry.data.mode === "shipment" ? "发货追踪" : "仓库动作") + ".xlsx";
           res.writeHead(200, {
             "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

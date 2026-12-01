@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { strFromU8, unzipSync } from "fflate";
 import { addOpeningWarehouse, openingCaptureDate } from "../server/opening-inventory-snapshot.js";
 import { buildMonthlyConsumption, mergeMonthlyCoverage, recordMonthlyReturns } from "../server/overseas-monthly-consumption.js";
-import { exportMonthlyConsumption } from "../server/monthly-consumption-export.js";
+import { exportMonthlyConsumption, monthlyConsumptionExportPart } from "../server/monthly-consumption-export.js";
 import { normalizeSeaReturnOrder, normalizeYunReturnOrder } from "../server/warehouse-return-query.js";
 import { normalizeYunOrderRows } from "../server/wms-adapters.js";
 
@@ -106,7 +106,19 @@ const missing = buildMonthlyConsumption({ ...world, month: "2026-11", mode: "shi
 assert.equal(missing.openingComplete, false);
 assert.equal(missing.rows[0].openingQty, null);
 
-const files = unzipSync(await exportMonthlyConsumption(tracked));
+const workbook = await exportMonthlyConsumption(tracked);
+const sample = Buffer.concat(Array.from({ length: 128 }, () => Buffer.from(workbook)));
+const firstPart = monthlyConsumptionExportPart(sample, 0);
+assert.ok(firstPart.totalParts > 1);
+const reconstructed = Buffer.concat(Array.from({ length: firstPart.totalParts }, (_, part) => {
+  const result = monthlyConsumptionExportPart(sample, part);
+  assert.equal(result.part, part);
+  assert.equal(result.byteLength, sample.length);
+  return Buffer.from(result.data, "base64");
+}));
+assert.deepEqual(reconstructed, sample);
+assert.throws(() => monthlyConsumptionExportPart(sample, firstPart.totalParts), /分段/);
+const files = unzipSync(workbook);
 assert.match(strFromU8(files["xl/workbook.xml"]), /SKU 月汇总.*出库明细.*退货明细.*数据覆盖与异常/);
 assert.match(strFromU8(files["xl/worksheets/sheet2.xml"]), /000ABC/);
 assert.match(strFromU8(files["xl/worksheets/sheet1.xml"]), /<v>80<\/v>/);

@@ -5062,13 +5062,32 @@ export function fetchOverseasMonthlyDetails(input: { snapshot: string; kind: Ove
   return requestJson<OverseasMonthlyDetailPage>(monthlyReportPath + "/details?" + new URLSearchParams(input), { signal });
 }
 
+type OverseasMonthlyExportPart = { part: number; totalParts: number; byteLength: number; data: string };
+
 export async function downloadOverseasMonthlyReport(snapshot: string) {
-  const response = await fetch(API_BASE + monthlyReportPath + "/export?" + new URLSearchParams({ snapshot }), { headers: authHeaders() });
-  if (!response.ok) {
-    const payload = await response.json().catch(() => null);
-    throw new Error(payload?.message || "海外仓月报导出失败。");
+  const fetchPart = (part: number) => requestJson<OverseasMonthlyExportPart>(
+    monthlyReportPath + "/export?" + new URLSearchParams({ snapshot, part: String(part) }),
+    { signal: AbortSignal.timeout(30_000) },
+  );
+  const first = await fetchPart(0);
+  const parts: BlobPart[] = [];
+  let bytesRead = 0;
+  function appendPart(part: OverseasMonthlyExportPart) {
+    if (part.part !== parts.length || part.totalParts !== first.totalParts || part.byteLength !== first.byteLength) {
+      throw new Error("Excel 文件分段不完整，请重新导出。");
+    }
+    const decoded = atob(part.data);
+    const bytes = Uint8Array.from(decoded, (value) => value.charCodeAt(0));
+    bytesRead += bytes.byteLength;
+    parts.push(bytes);
   }
-  return response.blob();
+  appendPart(first);
+  for (let start = 1; start < first.totalParts; start += 4) {
+    const indexes = Array.from({ length: Math.min(4, first.totalParts - start) }, (_, offset) => start + offset);
+    (await Promise.all(indexes.map(fetchPart))).forEach(appendPart);
+  }
+  if (bytesRead !== first.byteLength) throw new Error("Excel 文件长度校验失败，请重新导出。");
+  return new Blob(parts, { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
 }
 
 export function fetchInventorySnapshots(date?: string, kind?: "opening" | "reference") {

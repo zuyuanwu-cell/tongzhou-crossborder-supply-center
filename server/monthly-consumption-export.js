@@ -14,6 +14,16 @@ function sheet(rows) {
     + "</sheetData></worksheet>";
 }
 
+const exportPartSize = 64 * 1024;
+
+export function monthlyConsumptionExportPart(bytes, part) {
+  const totalParts = Math.ceil(bytes.byteLength / exportPartSize);
+  if (!Number.isInteger(part) || part < 0 || part >= totalParts) throw new Error("无效的 Excel 文件分段。");
+  const offset = part * exportPartSize;
+  const chunk = bytes.subarray(offset, offset + exportPartSize);
+  return { part, totalParts, byteLength: bytes.byteLength, data: Buffer.from(chunk).toString("base64") };
+}
+
 export function exportMonthlyConsumption(data) {
   const identity = (row) => [row.warehouseName, row.sku, row.productName];
   const metrics = (row) => [row.shipped, row.otherOutbound, row.received, row.restocked, row.awaitingReceipt, row.awaitingDisposition, row.scrapped];
