@@ -1,0 +1,113 @@
+import assert from "node:assert/strict";
+import { strFromU8, unzipSync } from "fflate";
+import { addOpeningWarehouse, openingCaptureDate } from "../server/opening-inventory-snapshot.js";
+import { buildMonthlyConsumption, mergeMonthlyCoverage, recordMonthlyReturns } from "../server/overseas-monthly-consumption.js";
+import { exportMonthlyConsumption } from "../server/monthly-consumption-export.js";
+import { normalizeSeaReturnOrder, normalizeYunReturnOrder } from "../server/warehouse-return-query.js";
+import { normalizeYunOrderRows } from "../server/wms-adapters.js";
+
+const pickup = { id: "sea", providerId: "sea_wms", country: "印尼", name: "印尼仓" };
+const other = { id: "ru", providerId: "yunwms_ru", country: "俄罗斯", name: "俄罗斯仓" };
+const after = new Date("2026-12-05T06:00:00Z");
+const ship = { warehouseId: pickup.id, providerId: pickup.providerId, orderId: "packet-a", lineId: "one",
+  platformOrderSn: "000ABC", orderNo: "WMS-1", platform: "Shopee", verifiedShippedAt: "2026-11-30T16:00:00Z",
+  sku: "SKU-A", productName: "商品一", quantity: 10 };
+const orderRow = {
+  warehouseReturnOrderId: "11", returnSn: "R-1", platformOrderSn: "000ABC", gmtSubmit: "2026-11-30 23:00:00", tab: "on_way",
+  goodsSkuList: [{ id: "item-1", goodsSkuOuterId: "SKU-A", quantity: 5, signQuantity: 0, inStorageQuantity: 0, discardQuantity: 0 }],
+};
+const pending = normalizeSeaReturnOrder(orderRow, pickup, true);
+const processed = normalizeSeaReturnOrder({ ...orderRow, tab: "finish", gmtSign: "2026-12-02 10:00:00", gmtFinish: "2026-12-03 15:00:00",
+  goodsSkuList: [{ ...orderRow.goodsSkuList[0], signQuantity: 3, inStorageQuantity: 3, inStorageGoodQuantity: 2, inStorageBadQuantity: 1, discardQuantity: 1 }] }, pickup, true);
+let history = recordMonthlyReturns({}, [pending], "2026-11-30T16:15:00Z");
+history = recordMonthlyReturns(history, [processed], "2026-12-03T12:00:00Z");
+const unchanged = recordMonthlyReturns(history, [processed], "2026-12-04T12:00:00Z");
+assert.deepEqual(unchanged, history);
+assert.deepEqual(recordMonthlyReturns(history, [pending], "2026-11-30T17:00:00Z"), history, "an out-of-order sync cannot rewind a current return");
+const windows = mergeMonthlyCoverage([{ from: "2026-10-01", to: "2026-11-30" }], { from: "2026-12-01", to: "2026-12-05" });
+assert.deepEqual(windows, [{ from: "2026-10-01", to: "2026-12-05" }]);
+
+const world = {
+  warehouses: [pickup],
+  orders: [ship, ship, { ...ship, orderId: "other", lineId: "other", outboundType: "replacement", quantity: 3 },
+    { ...ship, orderId: "invalid", lineId: "invalid", verifiedShippedAt: "", createdAt: "2026-11-01" }],
+  returnOrders: [processed, processed],
+  returnHistory: history,
+  tickets: [
+    { warehouseId: pickup.id, originalOrderNumber: "000ABC", secondaryReason: "客户退全款且退货", status: "pending_warehouse", createdAt: "2026-11-30", originalItems: [{ sku: "SKU-A", affectedQty: 5 }] },
+    { warehouseId: pickup.id, originalOrderNumber: "000ABC", secondaryReason: "仅退款", status: "pending_warehouse", createdAt: "2026-11-30", originalItems: [{ sku: "SKU-A", affectedQty: 10 }] },
+  ],
+  sources: { sea: { shipments: { windows }, returns: { windows, syncedAt: "2026-12-05T06:00:00Z" }, openingCapturedAt: "2026-10-31T19:03:00Z" } },
+  openingRows: [{ warehouseId: "sea", sku: "SKU-A", totalQty: 80 }],
+  now: after,
+};
+
+const tracked = buildMonthlyConsumption({ ...world, month: "2026-11", mode: "shipment" });
+assert.deepEqual(tracked.summary, { shipped: 10, otherOutbound: 3, received: 3, restocked: 2, scrapped: 1, awaitingReceipt: 2, awaitingDisposition: 0 });
+assert.equal(tracked.openingTotal, 80);
+assert.equal(tracked.rows[0].openingQty, 80);
+assert.equal(tracked.shipments.length, 2);
+assert.equal(tracked.returns.length, 1);
+assert.equal(tracked.exceptions.length, 1);
+const november = buildMonthlyConsumption({ ...world, month: "2026-11", mode: "warehouse" });
+assert.equal(november.summary.awaitingReceipt, 5);
+assert.equal(november.summary.received, 0);
+assert.equal(november.summary.restocked, 0);
+const december = buildMonthlyConsumption({ ...world, month: "2026-12", mode: "warehouse" });
+assert.equal(december.summary.received, 3);
+assert.equal(december.summary.restocked, 2);
+assert.equal(december.summary.scrapped, 1);
+assert.equal(december.summary.awaitingReceipt, 2);
+assert.equal(december.summary.shipped, 0);
+
+const across = normalizeSeaReturnOrder({ ...orderRow, returnSn: "R-OTHER" }, { ...pickup, id: other.id, name: other.name }, true);
+const crossWarehouse = buildMonthlyConsumption({ ...world, warehouses: [pickup, other], month: "2026-11", mode: "shipment", warehouseId: "sea",
+  returnHistory: {}, returnOrders: [across], tickets: [] });
+assert.equal(crossWarehouse.returns[0].shippingWarehouse, pickup.name);
+assert.equal(crossWarehouse.returns[0].receivingWarehouse, other.name);
+assert.equal(crossWarehouse.returns[0].warehouseId, pickup.id);
+const scoped = buildMonthlyConsumption({ ...world, allowedSkus: ["SKU-B"], month: "2026-11", mode: "shipment" });
+assert.equal(scoped.returns.length, 0);
+assert.equal(scoped.shipments.length, 0);
+assert.equal(scoped.exceptions.length, 0);
+assert.equal(scoped.rows.length, 0);
+assert.throws(() => buildMonthlyConsumption({ ...world, month: "2026-11", mode: "shipment", warehouseId: "unauthorized" }), /权限/);
+
+const cancelled = normalizeSeaReturnOrder({ ...orderRow, tab: "canceled", gmtCancel: "2026-12-02 11:00:00", goodsSkuList: [] }, pickup, true);
+const cancelledHistory = recordMonthlyReturns(history, [cancelled], "2026-12-04T12:00:00Z");
+assert.equal(buildMonthlyConsumption({ ...world, tickets: [], returnHistory: cancelledHistory, month: "2026-11", mode: "shipment" }).summary.awaitingReceipt, 0);
+const incomplete = buildMonthlyConsumption({ ...world, tickets: [], returnHistory: {}, returnOrders: [{
+  ...processed, items: processed.items.map((item) => ({ ...item, monthly: { ...item.monthly, restockedAt: "", scrappedAt: "" } })),
+}], month: "2026-12", mode: "warehouse" });
+assert.equal(incomplete.summary.restocked, 0);
+assert.equal(incomplete.summary.scrapped, 0);
+assert.equal(incomplete.completeness.returns, false);
+
+const yun = normalizeYunReturnOrder({ return_code: "RU1", spo_status: "5", spo_complete_time: "2026-12-03",
+  items: [{ product_sku: "SKU-A", back_quantity: 5, received_qty: 5, sop_unsellable_qty: 3, exception_process_instruction: 4 }] }, other, true);
+assert.equal(yun.items[0].monthly.scrapped, null, "a disposal instruction does not prove a confirmed scrap amount");
+const yunShipment = normalizeYunOrderRows({ order_code: "R-123", date_create: "2026-11-01", items: [{ product_sku: "SKU-A", quantity: 1 }] }, other)[0];
+assert.ok(yunShipment.shippedAt);
+assert.equal(yunShipment.verifiedShippedAt, "");
+
+const day = "2026-12-01";
+assert.equal(openingCaptureDate(new Date("2026-11-30T18:59:59Z")), "");
+assert.equal(openingCaptureDate(new Date("2026-11-30T19:00:00Z")), day);
+assert.equal(openingCaptureDate(new Date("2026-11-30T19:15:00Z")), "");
+const capture = { date: day, warehouseId: "sea", startedAt: "2026-11-30T19:00:10Z", capturedAt: "2026-11-30T19:00:40Z",
+  rows: [{ warehouseId: "sea", sku: "SKU-A", totalQty: 80 }] };
+const opening = addOpeningWarehouse([], capture);
+assert.equal(opening[0].reason, "daily_opening");
+assert.equal(opening[0].scheduledAt, "2026-12-01T03:00:00+08:00");
+assert.strictEqual(addOpeningWarehouse(opening, { ...capture, rows: [] }), opening, "a retry cannot overwrite an accepted warehouse snapshot");
+assert.strictEqual(addOpeningWarehouse(opening, { ...capture, warehouseId: "ru", capturedAt: "2026-11-30T19:16:00Z" }), opening);
+assert.equal(addOpeningWarehouse(opening, { ...capture, warehouseId: "ru", rows: [] })[0].warehouseCaptures.length, 2);
+const missing = buildMonthlyConsumption({ ...world, month: "2026-11", mode: "shipment", sources: {}, openingRows: [] });
+assert.equal(missing.openingComplete, false);
+assert.equal(missing.rows[0].openingQty, null);
+
+const files = unzipSync(await exportMonthlyConsumption(tracked));
+assert.match(strFromU8(files["xl/workbook.xml"]), /SKU 月汇总.*出库明细.*退货明细.*数据覆盖与异常/);
+assert.match(strFromU8(files["xl/worksheets/sheet2.xml"]), /000ABC/);
+assert.match(strFromU8(files["xl/worksheets/sheet1.xml"]), /<v>80<\/v>/);
+console.log("monthly consumption, workbook and 03:00 opening snapshot tests passed");

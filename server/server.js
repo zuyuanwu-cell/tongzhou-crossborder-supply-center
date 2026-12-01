@@ -44,6 +44,9 @@ import { createSkuCodingRegistry } from "./sku-coding-registry.js";
 import { createSkuCodingService } from "./sku-coding-service.js";
 import { normalizeWarehouseConnectionBindings, resolveWarehouseBinding, warehouseBindingChanged } from "./warehouse-binding.js";
 import { collectWarehouseInventorySync } from "./warehouse-inventory-sync.js";
+import { addOpeningWarehouse, openingCaptureDate, openingSnapshotTimezone } from "./opening-inventory-snapshot.js";
+import { exportMonthlyConsumption } from "./monthly-consumption-export.js";
+import { buildMonthlyConsumption, mergeMonthlyCoverage, monthlyPeriod, recordMonthlyReturns, returnOrderKey } from "./overseas-monthly-consumption.js";
 import { buildWmsPushTask, buildWmsWarehouseOptions, normalizeWmsPushStore, publicWmsPushTasks, recoverInterruptedWmsPushes, upsertWmsPushTask } from "./wms-stockup-push.js";
 import { authenticateLocalUser, createLocalUser, createSessionToken, jdyUserRecordData, jdyUserStatusData, normalizeRole, normalizeStoredUser, normalizeUiLocale, publicUser, userPermissionConfiguration, verifySessionToken } from "./user-auth.js";
 import { hasPermission, isWithinDataScope, normalizeDataScopes, projectCatalogProduct, projectProductBase, sanitizePermissionUpdate } from "./access-control.js";
@@ -761,11 +764,12 @@ let outsourcingRefreshError = "";
 let lastAutoSyncAt = "";
 let lastScheduledInventorySnapshotDate = "";
 let scheduledInventorySnapshotRunning = false;
+let scheduledOpeningSnapshotRunning = false;
 let wecomScheduleRunning = false;
 const activeWarehouseReturnQueries = new Map();
 const syncScheduler = createSyncScheduler({
   heartbeatMs: syncSchedulerHeartbeatMs,
-  laneLimits: { light: 4, jdy: 1, wms: 1, miaoshou: 1, compute: 1, publicApi: 1 },
+  laneLimits: { light: 4, jdy: 1, wms: 1, openingSnapshot: 1, miaoshou: 1, compute: 1, publicApi: 1 },
   restoredState: loadJsonCache(syncSchedulerCachePath) || {},
   persist: (payload) => saveJsonCache(syncSchedulerCachePath, payload, 0),
 });
@@ -991,7 +995,9 @@ function saveWarehouseCache(payload) {
 }
 
 function saveInventorySnapshotCache(payload) {
-  saveJsonCache(inventorySnapshotCachePath, payload);
+  const temporaryPath = inventorySnapshotCachePath + ".tmp";
+  saveJsonCache(temporaryPath, payload, 0);
+  renameSync(temporaryPath, inventorySnapshotCachePath);
   invalidateDerivedResponses();
 }
 
@@ -4158,7 +4164,7 @@ function reauthenticateHermesAction(auth, password) {
 async function waitForSystemBackupApplicationIdle() {
   if (activeOrderSyncJobPromise) await Promise.resolve(activeOrderSyncJobPromise).catch(() => {});
   if (performanceAnalyticsMaterializationJob?.promise) await Promise.resolve(performanceAnalyticsMaterializationJob.promise).catch(() => {});
-  while (scheduledInventorySnapshotRunning || activeWarehouseReturnQueries.size) {
+  while (scheduledInventorySnapshotRunning || scheduledOpeningSnapshotRunning || activeWarehouseReturnQueries.size) {
     await new Promise((resolveWait) => setTimeout(resolveWait, 50));
   }
   // 合并写盘的库：备份前把内存里未写的改动写完，备份文件才是最新的。
@@ -4273,6 +4279,7 @@ function warehouseReturnOptions(auth) {
       country: String(connection.country || "").trim(),
       providerId: String(connection.providerId || "").trim(),
       providerName: String(connection.providerName || "").trim(),
+      timezone: String(connection.timezone || "").trim(),
     }))
     .filter((connection) => connection.id && connection.name);
 }
@@ -4388,16 +4395,13 @@ function overseasReconciliationWarehouses(auth) {
       country: String(connection.country || "").trim(),
       providerId: String(connection.providerId || "").trim(),
       providerName: String(connection.providerName || "").trim(),
+      timezone: String(connection.timezone || "").trim(),
     }))
     .filter((connection) => connection.id && connection.name);
 }
 
 function reconciliationDateKey(value) {
   return String(value || "").match(/^(\d{4}-\d{2}-\d{2})/)?.[1] || "";
-}
-
-function reconciliationOrderActivityDate(order) {
-  return reconciliationDateKey(order?.createdAt || order?.submittedAt || order?.signedAt || order?.updatedAt || order?.completedAt);
 }
 
 function splitReconciliationDateRange(from, to, maxDays = 90) {
@@ -4605,6 +4609,68 @@ function overseasReconciliationPayload(auth, input = {}) {
   return cacheDerivedResponse(cacheKey, payload);
 }
 
+const monthlyConsumptionSnapshots = new Map();
+const monthlyConsumptionSnapshotTtl = 10 * 60_000;
+
+function monthlyConsumptionAccess(auth) {
+  return JSON.stringify([auth.user?.id || auth.user?.username, auth.role,
+    auth.user?.permissions, normalizeDataScopes(auth.user?.dataScopes)]);
+}
+
+function monthlyConsumptionPayload(auth, input) {
+  const now = new Date();
+  const today = dateKeyInTimezone(now, openingSnapshotTimezone);
+  const month = String(input.month || addBusinessDays(today.slice(0, 7) + "-01", -1).slice(0, 7));
+  const range = monthlyPeriod(month);
+  if (month > today.slice(0, 7)) throw new Error("请选择本月或更早的月份。");
+  const mode = String(input.mode || "shipment");
+  const filters = { month, mode, warehouseId: String(input.warehouseId || "").trim(), sku: String(input.sku || "").trim().slice(0, 150) };
+  const access = monthlyConsumptionAccess(auth);
+  const cacheKey = derivedResponseKey("monthly-consumption:" + access + JSON.stringify(filters), auth);
+  for (const [id, entry] of monthlyConsumptionSnapshots) {
+    if (now.getTime() - entry.createdAt > monthlyConsumptionSnapshotTtl) monthlyConsumptionSnapshots.delete(id);
+    else if (entry.cacheKey === cacheKey) return entry;
+  }
+  const scopes = normalizeDataScopes(auth.user?.dataScopes);
+  const warehouses = overseasReconciliationWarehouses(auth);
+  const allowed = new Set(warehouses.map((warehouse) => warehouse.id));
+  const opening = (cachedInventorySnapshots.openingSnapshots || []).find((snapshot) => snapshot.date === range.from);
+  const openingRows = (opening?.rows || []).filter((item) => reconciliationWarehouseAllowed(item, allowed) && reconciliationSkuAllowed(item, scopes));
+  const shipmentWindows = {};
+  for (const job of cachedOrderSyncJobs.jobs || []) {
+    for (const result of job.results || []) {
+      if (!result.published || result.ok === false || !allowed.has(result.warehouseId)) continue;
+      for (const chunk of job.chunks || []) {
+        if (chunk.status !== "completed" || chunk.warehouseId !== result.warehouseId || !chunk.from || !chunk.to) continue;
+        shipmentWindows[result.warehouseId] = mergeMonthlyCoverage(shipmentWindows[result.warehouseId], { from: chunk.from, to: chunk.to });
+      }
+    }
+  }
+  const sources = Object.fromEntries(warehouses.map((warehouse) => {
+    const orders = (cachedOrdersSync.results || []).find((item) => item.warehouseId === warehouse.id);
+    const returns = cachedOverseasInventoryReconciliation.warehouseStates?.[warehouse.id];
+    return [warehouse.id, {
+      shipments: { windows: shipmentWindows[warehouse.id], syncedAt: orders?.lastSuccessfulAt || orders?.backgroundCompletedAt || "",
+        error: orders?.ok === false || orders?.orderApiComplete === false || orders?.orderApiReachedPageLimit ? "最近一次出库同步未完整完成" : "" },
+      returns: { windows: returns?.windows, syncedAt: returns?.syncedAt || "",
+        error: returns?.error ? "最近一次退货同步未完整完成" : returns?.olderOpenIncomplete ? "部分较早的未结退货未更新" : "" },
+      openingCapturedAt: opening?.warehouseCaptures?.find((item) => item.warehouseId === warehouse.id)?.capturedAt || "",
+    }];
+  }));
+  const data = buildMonthlyConsumption({
+    ...filters, now, warehouses, sources, openingRows, allowedSkus: scopes.skus,
+    orders: (cachedOrdersSync.orders || []).filter((item) => reconciliationWarehouseAllowed(item, allowed) && reconciliationSkuAllowed(item, scopes)),
+    returnOrders: (cachedOverseasInventoryReconciliation.orders || []).filter((item) => allowed.has(item.warehouseId)),
+    returnHistory: cachedOverseasInventoryReconciliation.monthlyHistory || {},
+    tickets: afterSalesService.list({ dataScopes: warehouseCollaborationDataScopes(auth) }).tickets,
+  });
+  const snapshot = randomBytes(18).toString("hex");
+  const entry = { data, snapshot, access, cacheKey, createdAt: now.getTime(), warehouses: warehouses.map(({ id, name }) => ({ id, name })) };
+  monthlyConsumptionSnapshots.set(snapshot, entry);
+  while (monthlyConsumptionSnapshots.size > 8) monthlyConsumptionSnapshots.delete(monthlyConsumptionSnapshots.keys().next().value);
+  return entry;
+}
+
 async function refreshOverseasReconciliationReturns(auth, input = {}, { buildPayload = true } = {}) {
   const period = ["week", "month", "quarter", "year", "custom"].includes(String(input.period)) ? String(input.period) : "month";
   const ranges = resolveOverseasReconciliationRanges({
@@ -4619,8 +4685,7 @@ async function refreshOverseasReconciliationReturns(auth, input = {}, { buildPay
   const options = warehouseReturnOptions(auth);
   const optionIds = new Set(options.map((item) => item.id));
   const targetConnections = warehouseConnections.filter((connection) => optionIds.has(String(connection.id || "")));
-  const nextStates = { ...(cachedOverseasInventoryReconciliation.warehouseStates || {}) };
-  let nextOrders = [...(cachedOverseasInventoryReconciliation.orders || [])];
+  const updates = new Map();
   let succeeded = 0;
   let failed = 0;
   let retryableFailed = 0;
@@ -4642,14 +4707,33 @@ async function refreshOverseasReconciliationReturns(auth, input = {}, { buildPay
         complete &&= result.complete !== false;
         pagesRead += Number(result.pagesRead || 0);
       }
-      const uniqueOrders = [...new Map(orders.map((order) => [String(order.id || `${order.warehouseId}:${order.returnOrderNumber}`), order])).values()];
-      nextOrders = nextOrders.filter((order) => {
-        if (String(order.warehouseId || "") !== String(connection.id || "")) return true;
-        const activityDate = reconciliationOrderActivityDate(order);
-        return activityDate && (activityDate < dateFrom || activityDate > dateTo);
-      });
-      nextOrders.push(...uniqueOrders);
-      nextStates[connection.id] = {
+      let olderOpenIncomplete = false;
+      if (complete && connection.providerId === "sea_wms") {
+        const older = (cachedOverseasInventoryReconciliation.orders || []).filter((order) =>
+          order.warehouseId === connection.id && !["draft", "cancelled"].includes(order.status) &&
+          reconciliationDateKey(order.createdAt || order.submittedAt) < dateFrom &&
+          (order.items || []).some((item) => item.expectedQty > item.receivedQty ||
+            item.receivedQty > item.restockedQty + item.scrappedQty));
+        const idByNumber = new Map(older.map((order) => [order.warehouseReturnId || order.id?.split(":").at(-1), order]));
+        const ids = [...idByNumber.keys()].filter((id) => /^\d+$/.test(id || ""));
+        olderOpenIncomplete = ids.length !== idByNumber.size || ids.length > 200;
+        for (let index = 0; index < Math.min(200, ids.length); index += 50) {
+          const requested = ids.slice(index, index + 50);
+          try {
+            const targeted = await listWarehouseReturns(effectiveWarehouseReturnConnection(connection), {
+              warehouseId: connection.id, warehouseReturnIds: requested,
+            }, { timeoutMs: Math.min(25_000, warehouseReturnQueryTimeoutMs), maxPages: warehouseReturnQueryMaxPages });
+            const returned = new Set(targeted.orders.map((order) => order.warehouseReturnId));
+            if (!targeted.complete || requested.some((id) => !returned.has(id))) olderOpenIncomplete = true;
+            if (targeted.complete) orders.push(...targeted.orders);
+            pagesRead += targeted.pagesRead;
+          } catch {
+            olderOpenIncomplete = true;
+          }
+        }
+      }
+      const uniqueOrders = [...new Map(orders.map((order) => [returnOrderKey(order), order]).filter(([key]) => key)).values()];
+      updates.set(connection.id, { orders: complete ? uniqueOrders : [], state: {
         warehouseId: connection.id,
         warehouseName: connection.name,
         country: connection.country,
@@ -4660,8 +4744,9 @@ async function refreshOverseasReconciliationReturns(auth, input = {}, { buildPay
         count: uniqueOrders.length,
         pagesRead,
         complete,
-        error: "",
-      };
+        olderOpenIncomplete,
+        error: complete ? "" : "退货列表或明细未完整读取，保留上次成功数据",
+      } });
       if (complete) succeeded += 1;
       else {
         failed += 1;
@@ -4669,8 +4754,7 @@ async function refreshOverseasReconciliationReturns(auth, input = {}, { buildPay
       }
     } catch (error) {
       const errorMessage = error?.message || "WMS 退货事实同步失败。";
-      nextStates[connection.id] = {
-        ...(nextStates[connection.id] || {}),
+      updates.set(connection.id, { orders: [], state: {
         warehouseId: connection.id,
         warehouseName: connection.name,
         country: connection.country,
@@ -4679,19 +4763,42 @@ async function refreshOverseasReconciliationReturns(auth, input = {}, { buildPay
         attemptedTo: dateTo,
         complete: false,
         error: errorMessage,
-      };
+      } });
       failed += 1;
       if (!/requires an explicit warehouse_code/i.test(errorMessage)) retryableFailed += 1;
     }
   }
+  const previous = cachedOverseasInventoryReconciliation;
+  const nextStates = { ...previous.warehouseStates };
+  const byId = new Map((previous.orders || []).map((order) => [returnOrderKey(order), order]).filter(([key]) => key));
+  let monthlyHistory = previous.monthlyHistory || {};
+  for (const [id, { orders, state }] of updates) {
+    const last = nextStates[id];
+    if (last?.attemptedAt > state.attemptedAt) continue;
+    if (state.complete) {
+      const observedAt = state.syncedAt;
+      if (!last?.windows) {
+        monthlyHistory = recordMonthlyReturns(monthlyHistory,
+          (previous.orders || []).filter((order) => order.warehouseId === id && order.items?.some((item) => item.monthly)),
+          last?.syncedAt || observedAt);
+      }
+      for (const order of orders) {
+        const key = returnOrderKey(order);
+        const saved = byId.get(key);
+        if (!saved?.updatedAt || !order.updatedAt || order.updatedAt >= saved.updatedAt) byId.set(key, order);
+      }
+      monthlyHistory = recordMonthlyReturns(monthlyHistory, orders.map((order) => byId.get(returnOrderKey(order))), observedAt);
+      nextStates[id] = { ...state, windows: mergeMonthlyCoverage(last?.windows, { from: dateFrom, to: dateTo }) };
+    } else {
+      const { syncedAt, from, to, ...failure } = state;
+      nextStates[id] = { ...last, ...failure, attemptedFrom: dateFrom, attemptedTo: dateTo };
+    }
+  }
+  const nextOrders = [...byId.values()];
   cachedOverseasInventoryReconciliation = {
-    ...cachedOverseasInventoryReconciliation,
-    updatedAt: new Date().toISOString(),
-    orders: nextOrders,
-    warehouseStates: nextStates,
-    claims: cachedOverseasInventoryReconciliation.claims || {},
+    ...previous, updatedAt: new Date().toISOString(), orders: nextOrders, warehouseStates: nextStates, monthlyHistory,
   };
-  saveJsonCache(overseasInventoryReconciliationCachePath, cachedOverseasInventoryReconciliation);
+  saveJsonCache(overseasInventoryReconciliationCachePath, cachedOverseasInventoryReconciliation, 0);
   invalidateDerivedResponses();
   const refresh = {
     targets: targetConnections.length,
@@ -4828,9 +4935,9 @@ function productNameBySku() {
   return names;
 }
 
-function buildInventorySnapshotRows() {
+function buildInventorySnapshotRows(inventory = cachedWarehouseSync.inventory, syncedAt = cachedWarehouseSync.syncedAt) {
   const names = productNameBySku();
-  return (cachedWarehouseSync.inventory || []).map((item) => ({
+  return (inventory || []).map((item) => ({
     warehouseId: item.warehouseId || "",
     warehouseName: item.warehouseName || warehouseConnections.find((warehouse) => warehouse.id === item.warehouseId)?.name || item.warehouseId || "",
     providerWarehouseCode: item.providerWarehouseCode || warehouseConnections.find((warehouse) => warehouse.id === item.warehouseId)?.resolvedWarehouseId || "",
@@ -4845,7 +4952,7 @@ function buildInventorySnapshotRows() {
     faultyQty: Number(item.faultyQty || 0),
     temporaryQty: Number(item.temporaryQty || 0),
     totalQty: Number(item.totalQty || 0),
-    sourceSyncedAt: item.syncedAt || cachedWarehouseSync.syncedAt || "",
+    sourceSyncedAt: item.syncedAt || syncedAt || "",
   }));
 }
 
@@ -4974,6 +5081,7 @@ function upsertInventorySnapshot(date = dateKeyInTimezone(), reason = "manual", 
     .sort((a, b) => String(b.capturedAt || "").localeCompare(String(a.capturedAt || "")))
     .slice(0, 120);
   cachedInventorySnapshots = {
+    ...cachedInventorySnapshots,
     updatedAt: new Date().toISOString(),
     lastSnapshotAt: snapshot.capturedAt,
     snapshots: snapshots.slice(0, 370),
@@ -4991,23 +5099,31 @@ function upsertInventorySnapshot(date = dateKeyInTimezone(), reason = "manual", 
   return snapshot;
 }
 
-function inventorySnapshotPayload(date, auth = directAuth) {
-  const snapshots = scopedInventorySnapshots(auth);
+function inventorySnapshotPayload(date, auth = directAuth, kind = "") {
+  const reference = scopedInventorySnapshots(auth);
+  const opening = scopedInventorySnapshots(auth, new Set(warehouseConnections.map((item) => item.id)), cachedInventorySnapshots.openingSnapshots || [])
+    .filter((item) => item.warehouseCaptures?.length);
+  const snapshots = [...new Map([...reference, ...opening].map((item) => [item.date, item])).values()]
+    .sort((a, b) => b.date.localeCompare(a.date));
   const snapshotVersions = scopedInventorySnapshots(
     auth,
     null,
     cachedInventorySnapshots.versions || [],
   );
   const selectedDate = date || snapshots[0]?.date || "";
-  const selectedSnapshot = snapshots.find((item) => item.date === selectedDate) || null;
+  const source = kind === "reference" ? reference : kind === "opening" ? opening : snapshots;
+  const selectedSnapshot = source.find((item) => item.date === selectedDate) || null;
 
   return {
     ok: true,
     updatedAt: cachedInventorySnapshots.updatedAt || "",
-    lastSnapshotAt: cachedInventorySnapshots.lastSnapshotAt || "",
+    lastSnapshotAt: selectedSnapshot?.capturedAt || "",
+    hasOpening: opening.some((item) => item.date === selectedDate),
+    hasReference: reference.some((item) => item.date === selectedDate),
     dates: snapshots.map((item) => ({
       date: item.date,
       capturedAt: item.capturedAt,
+      reason: item.reason,
       rowCount: item.rowCount || 0,
       warehouseCount: item.warehouseCount || 0,
       skuCount: item.skuCount || 0,
@@ -5015,7 +5131,7 @@ function inventorySnapshotPayload(date, auth = directAuth) {
     })),
     selectedDate,
     snapshot: selectedSnapshot,
-    versions: [selectedSnapshot, ...snapshotVersions.filter((item) => item.date === selectedDate)]
+    versions: [selectedSnapshot, ...snapshotVersions.filter((item) => item.date === selectedDate && selectedSnapshot?.reason !== "daily_opening")]
       .filter(Boolean)
       .map((item) => ({
         date: item.date,
@@ -5082,6 +5198,8 @@ function scopedInventorySnapshots(auth = directAuth, activeWarehouseIds = null, 
     return {
       ...snapshot,
       rows,
+      warehouseCaptures: snapshot.warehouseCaptures?.filter(({ warehouseId }) => activeIds.has(warehouseId) && (!scopes.warehouseIds.length || scopes.warehouseIds.includes(warehouseId)) &&
+        (!scopes.countries.length || scopes.countries.map(normalizedCountryKey).includes(normalizedCountryKey(warehouseConnections.find((item) => item.id === warehouseId)?.country)))),
       rowCount: rows.length,
       warehouseCount: new Set(rows.map((item) => item.warehouseId).filter(Boolean)).size,
       skuCount: new Set(rows.map((item) => item.sku).filter(Boolean)).size,
@@ -5152,7 +5270,7 @@ function csvCell(value) {
 }
 
 function inventorySnapshotCsv(snapshot) {
-  const headers = ["日期", "仓库", "国家/地区", "SKU", "国家SKU", "产品名称", "可售", "锁定", "待入库", "在途", "不良", "暂存", "总库存", "库存同步时间", "快照时间"];
+  const headers = ["日期", "仓库", "国家/地区", "SKU", "国家SKU", "产品名称", "可售", "锁定", "待入库", "在途", "不良", "暂存", "总库存", "库存同步时间", "快照时间", "快照类型"];
   const lines = [headers.map(csvCell).join(",")];
   for (const row of snapshot?.rows || []) {
     lines.push([
@@ -5170,7 +5288,8 @@ function inventorySnapshotCsv(snapshot) {
       row.temporaryQty,
       row.totalQty,
       row.sourceSyncedAt,
-      snapshot.capturedAt,
+      snapshot.warehouseCaptures?.find((item) => item.warehouseId === row.warehouseId)?.capturedAt || snapshot.capturedAt,
+      snapshot.reason === "daily_opening" ? "03:00 正式快照" : "参考快照",
     ].map(csvCell).join(","));
   }
   return `\uFEFF${lines.join("\r\n")}`;
@@ -6937,7 +7056,6 @@ async function handleWarehouseSync(req, res) {
     results,
   };
   saveWarehouseCache(cachedWarehouseSync);
-  upsertInventorySnapshot(dateKeyInTimezone(), "warehouse_sync");
   upsertMovementSnapshot(dateKeyInTimezone(new Date(), movementHistoryTimezone), "warehouse_sync", movementHistoryTimezone);
   queueHermesPatrol("manual-warehouse-inventory");
   sendJson(res, 200, { ok: true, ...cachedWarehouseSync, products: undefined, inventory: undefined });
@@ -8685,9 +8803,18 @@ function registerBackgroundSyncTasks() {
     initialDelayMs: 2 * minute,
     run: () => businessChainSyncService.sync({ reason: "scheduled" }),
   });
+  external("openingSnapshot", {
+    id: "opening-inventory-snapshot",
+    label: "北京时间 03:00 正式库存快照",
+    priority: 110,
+    intervalMs: 30_000,
+    initialDelayMs: 5_000,
+    jitterMs: 0,
+    run: runScheduledOpeningSnapshot,
+  });
   external("wms", {
     id: "daily-inventory-snapshot",
-    label: "每日库存快照检查",
+    label: "日结台账参考库存检查",
     priority: 95,
     intervalMs: minute,
     initialDelayMs: 40_000,
@@ -8787,12 +8914,63 @@ function registerBackgroundSyncTasks() {
   console.log(`[sync-scheduler] registered ${syncScheduler.status().counts.tasks} staggered tasks; heartbeat ${Math.round(syncSchedulerHeartbeatMs / 1000)}s`);
 }
 
+async function runScheduledOpeningSnapshot() {
+  const date = openingCaptureDate(new Date());
+  if (!date || scheduledOpeningSnapshotRunning) return { skipped: true };
+  const target = warehouseConnections.filter((item) => item.status !== "已停用" && hasWarehouseCredentials(item));
+  const savedIds = new Set((cachedInventorySnapshots.openingSnapshots || []).find((item) => item.date === date)?.warehouseCaptures.map((item) => item.warehouseId));
+  const remaining = target.filter((item) => !savedIds.has(item.id));
+  if (!remaining.length) return { skipped: true };
+  scheduledOpeningSnapshotRunning = true;
+  const failed = [];
+  try {
+    for (const connection of remaining) {
+      const startedAt = new Date();
+      if (openingCaptureDate(startedAt) !== date) break;
+      try {
+        const result = await withTimeout(syncWarehouseSingleFlight(connection, "opening-inventory:" + date,
+          (item) => syncWarehouseConnection(item)), 45_000, "仓库正式快照读取超时");
+        const capturedAt = new Date();
+        if (result?.ok !== true || result.skipped || !Array.isArray(result.inventory)) {
+          failed.push(connection.id);
+          continue;
+        }
+        const previous = cachedInventorySnapshots.openingSnapshots || [];
+        const rows = buildInventorySnapshotRows(result.inventory, capturedAt.toISOString());
+        if (rows.some((row) => row.warehouseId !== connection.id)) {
+          failed.push(connection.id);
+          continue;
+        }
+        const openingSnapshots = addOpeningWarehouse(previous, {
+          date, warehouseId: connection.id, startedAt: startedAt.toISOString(), capturedAt: capturedAt.toISOString(), rows,
+        });
+        if (openingSnapshots === previous) {
+          failed.push(connection.id);
+          continue;
+        }
+        const next = { ...cachedInventorySnapshots, openingSnapshots, updatedAt: capturedAt.toISOString() };
+        saveInventorySnapshotCache(next);
+        cachedInventorySnapshots = next;
+        console.log("[inventory-opening] " + date + " " + connection.id + " at " + capturedAt.toISOString());
+      } catch (error) {
+        failed.push(connection.id);
+        console.warn("[inventory-opening] " + connection.id + " " + String(error?.message || error));
+      }
+    }
+    return { date, failed };
+  } finally {
+    scheduledOpeningSnapshotRunning = false;
+  }
+}
+
 async function runScheduledInventorySnapshot() {
   if (scheduledInventorySnapshotRunning) return;
   const now = new Date();
   const date = dateKeyInTimezone(now);
   const minutes = minutesInTimezone(now);
-  if (minutes < 23 * 60 + 50 || minutes >= 24 * 60 || lastScheduledInventorySnapshotDate === date) {
+  const alreadyCaptured = (cachedInventorySnapshots.snapshots || []).some((item) => item.date === date && item.reason === "daily_eod") ||
+    (cachedInventorySnapshots.versions || []).some((item) => item.date === date && item.reason === "daily_eod");
+  if (minutes < 23 * 60 + 50 || minutes >= 24 * 60 || lastScheduledInventorySnapshotDate === date || alreadyCaptured) {
     return { skipped: true, message: "Outside the daily inventory snapshot window" };
   }
   scheduledInventorySnapshotRunning = true;
@@ -10053,6 +10231,54 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 200, detail);
       } catch (error) {
         sendJson(res, 400, { ok: false, message: error?.message || "读取订单店铺别名任务失败。" });
+      }
+      return;
+    }
+
+    if (req.method === "GET" && ["/api/overseas-inventory-reconciliation/monthly", "/api/overseas-inventory-reconciliation/monthly/details", "/api/overseas-inventory-reconciliation/monthly/export"].includes(url.pathname)) {
+      res.setHeader("Cache-Control", "no-store, max-age=0");
+      const auth = getAuth(req);
+      if (!hasPermission(auth, "inventory_reconciliation")) {
+        sendJson(res, 403, { ok: false, message: "当前账号没有海外仓库存对账查看权限。" });
+        return;
+      }
+      const input = Object.fromEntries(url.searchParams);
+      try {
+        if (url.pathname.endsWith("/monthly")) {
+          const { data, snapshot, warehouses } = monthlyConsumptionPayload(auth, input);
+          const { shipments, returns, exceptions, ...summary } = data;
+          sendJson(res, 200, { ok: true, ...summary, snapshot, warehouses, detailCounts: { shipments: shipments.length, returns: returns.length, exceptions: exceptions.length } });
+          return;
+        }
+        const entry = monthlyConsumptionSnapshots.get(input.snapshot);
+        if (!entry || entry.access !== monthlyConsumptionAccess(auth) || Date.now() - entry.createdAt > monthlyConsumptionSnapshotTtl) {
+          sendJson(res, 409, { ok: false, message: "月报已过期，请刷新后查看明细或导出。" });
+          return;
+        }
+        if (url.pathname.endsWith("/export")) {
+          const bytes = await exportMonthlyConsumption(entry.data);
+          const filename = "海外仓月报_" + entry.data.period.month + "_" + (entry.data.mode === "shipment" ? "发货追踪" : "仓库动作") + ".xlsx";
+          res.writeHead(200, {
+            "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "Content-Disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(filename),
+            "Access-Control-Allow-Origin": corsAllowedOrigin,
+          });
+          res.end(bytes);
+          return;
+        }
+        const kind = input.kind || "returns";
+        if (!["shipments", "returns", "exceptions"].includes(kind)) throw new Error("请选择有效的明细类型。");
+        const metric = String(input.metric || "");
+        const validMetrics = ["shipped", "otherOutbound", "received", "restocked", "scrapped", "awaitingReceipt", "awaitingDisposition"];
+        if (metric && !validMetrics.includes(metric)) throw new Error("请选择有效的统计指标。");
+        const page = Math.max(1, Math.trunc(Number(input.page)) || 1);
+        const pageSize = 50;
+        const rows = entry.data[kind].filter((row) =>
+          (!input.warehouseId || row.warehouseId === input.warehouseId) && (!input.sku || row.sku === input.sku) &&
+          (!metric || (kind === "shipments" ? row.kind === metric : Number(row[metric]) > 0)));
+        sendJson(res, 200, { ok: true, rows: rows.slice((page - 1) * pageSize, page * pageSize), total: rows.length, page, pageSize });
+      } catch (error) {
+        sendJson(res, 400, { ok: false, message: error?.message || "海外仓月报读取失败。" });
       }
       return;
     }
@@ -13314,7 +13540,7 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 403, { ok: false, message: "当前账号没有库存快照权限。" });
         return;
       }
-      sendJson(res, 200, inventorySnapshotPayload(url.searchParams.get("date") || "", auth));
+      sendJson(res, 200, inventorySnapshotPayload(url.searchParams.get("date") || "", auth, url.searchParams.get("kind") || ""));
       return;
     }
 
@@ -13446,7 +13672,7 @@ const server = http.createServer(async (req, res) => {
       const idempotencyKeyHash = snapshotIdempotencyHash(idempotencyKey);
       const replay = findInventorySnapshotReplay(date, idempotencyKeyHash);
       if (replay) {
-        sendJson(res, 200, { ok: true, idempotentReplay: true, snapshot: replay, ...inventorySnapshotPayload(date, auth) });
+        sendJson(res, 200, { ok: true, idempotentReplay: true, snapshot: replay, ...inventorySnapshotPayload(date, auth, "reference") });
         return;
       }
       if (inventorySnapshotCapturesInFlight.has(date)) {
@@ -13462,7 +13688,7 @@ const server = http.createServer(async (req, res) => {
           status: snapshot.status,
           rowCount: snapshot.rowCount,
         });
-        sendJson(res, 200, { ok: true, idempotentReplay: false, snapshot, ...inventorySnapshotPayload(snapshot.date, auth) });
+        sendJson(res, 200, { ok: true, idempotentReplay: false, snapshot, ...inventorySnapshotPayload(snapshot.date, auth, "reference") });
       } finally {
         inventorySnapshotCapturesInFlight.delete(date);
       }
@@ -13475,7 +13701,7 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 403, { ok: false, message: "当前账号没有库存快照操作权限。" });
         return;
       }
-      const payload = inventorySnapshotPayload(url.searchParams.get("date") || "", auth);
+      const payload = inventorySnapshotPayload(url.searchParams.get("date") || "", auth, url.searchParams.get("kind") || "");
       if (!payload.snapshot) {
         sendJson(res, 404, { ok: false, message: "没有找到该日期的库存快照。" });
         return;

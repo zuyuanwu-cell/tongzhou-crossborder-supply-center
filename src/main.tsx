@@ -1295,9 +1295,9 @@ function App() {
     }
   }
 
-  async function loadInventorySnapshots(date?: string) {
+  async function loadInventorySnapshots(date?: string, kind?: "opening" | "reference") {
     try {
-      const data = await fetchInventorySnapshots(date);
+      const data = await fetchInventorySnapshots(date, kind);
       setInventorySnapshotPayload(data);
       setModuleLoadError(["#inventory-snapshots"]);
     } catch (requestError) {
@@ -9924,7 +9924,7 @@ function InventorySnapshotPage({
   canManageActions,
 }: {
   inventorySnapshotPayload: InventorySnapshotPayload | null;
-  onLoadInventorySnapshots: (date?: string) => Promise<void>;
+  onLoadInventorySnapshots: (date?: string, kind?: "opening" | "reference") => Promise<void>;
   onCaptureInventorySnapshot: () => Promise<InventorySnapshotPayload>;
   canManageActions: boolean;
 }) {
@@ -9934,6 +9934,10 @@ function InventorySnapshotPage({
   const [pageSize, setPageSize] = React.useState(50);
   const [page, setPage] = React.useState(1);
   const snapshot = inventorySnapshotPayload?.snapshot || null;
+  const snapshotKind = snapshot?.reason === "daily_opening" ? "opening" : "reference";
+  const snapshotDateTime = (value?: string) => value ? new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "medium", hourCycle: "h23",
+  }).format(new Date(value)) : "—";
   const snapshotDates = inventorySnapshotPayload?.dates ?? [];
   const selectedSnapshotDate = inventorySnapshotPayload?.selectedDate || snapshotDates[0]?.date || "";
   const snapshotRows = snapshot?.rows ?? [];
@@ -9969,6 +9973,7 @@ function InventorySnapshotPage({
     setSnapshotBusy(true);
     try {
       await onCaptureInventorySnapshot();
+      setSnapshotMessage("已保存今日参考快照。");
       setWarehouseId("全部");
     } finally {
       setSnapshotBusy(false);
@@ -9981,7 +9986,7 @@ function InventorySnapshotPage({
     setSnapshotMessage("");
     try {
       const selectedWarehouseId = warehouseId === "全部" ? "" : warehouseId;
-      const blob = await downloadInventorySnapshotCsv(selectedSnapshotDate, selectedWarehouseId);
+      const blob = await downloadInventorySnapshotCsv(selectedSnapshotDate, selectedWarehouseId, snapshotKind);
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
@@ -10004,16 +10009,17 @@ function InventorySnapshotPage({
         <div>
           <p className="eyebrow">Inventory Snapshot</p>
           <h2>库存快照</h2>
-          <p>每天凌晨 3 点自动同步仓库库存并保存当天快照；也可以手动生成今日快照，按日期和仓库筛选后导出 CSV。</p>
+          <p>北京时间每天 03:00 开始逐仓采集正式库存快照。月初期初取 1 日正式快照。手工记录作为参考快照单独查看。</p>
           <div className="source-row">
-            <span className={`status-pill ${snapshot ? "good" : "warning"}`}>{snapshot ? "快照已生成" : "暂无快照"}</span>
-            <span>{snapshot?.capturedAt ? new Date(snapshot.capturedAt).toLocaleString("zh-CN") : "等待生成库存快照"}</span>
+            <span className={`status-pill ${snapshotKind === "opening" ? "good" : "warning"}`}>{snapshotKind === "opening" ? "03:00 正式快照" : snapshot ? "参考快照" : "暂无快照"}</span>
+            <span>{snapshot?.capturedAt ? "北京时间 " + snapshotDateTime(warehouseId === "全部" ? snapshot.capturedAt : snapshot.warehouseCaptures?.find((item) => item.warehouseId === warehouseId)?.capturedAt || snapshot.capturedAt) : "等待采集库存快照"}</span>
+            {snapshotKind === "opening" ? <span>{snapshot?.warehouseCaptures?.length || 0} 个仓库已采集</span> : <span>该记录仅供参考。月初期初以正式快照为准。</span>}
             {(inventorySnapshotPayload?.versions?.length || 0) > 1 ? <span>同日保留 {formatNumber(inventorySnapshotPayload?.versions?.length || 0)} 个审计版本</span> : null}
           </div>
         </div>
         {canManageActions ? <button className="sync-button" type="button" onClick={captureSnapshot} disabled={snapshotBusy}>
           <DatabaseZap size={16} />
-          {snapshotBusy ? "处理中" : "生成今日快照"}
+          {snapshotBusy ? "处理中" : "保存参考快照"}
         </button> : <span className="status-pill muted">只读</span>}
       </section>
 
@@ -10027,6 +10033,10 @@ function InventorySnapshotPage({
             <span>当前显示 {formatNumber(visibleRows.length)} / {formatNumber(filteredRows.length)} 条记录。</span>
           </div>
           <div className="snapshot-actions">
+            {inventorySnapshotPayload?.hasOpening && inventorySnapshotPayload?.hasReference ? <select aria-label="库存快照类型" value={snapshotKind}
+              disabled={snapshotBusy} onChange={(event) => { setWarehouseId("全部"); void onLoadInventorySnapshots(selectedSnapshotDate, event.target.value as "opening" | "reference"); }}>
+              <option value="opening">03:00 正式快照</option><option value="reference">参考快照</option>
+            </select> : null}
             <select aria-label="选择库存快照日期" value={selectedSnapshotDate} onChange={(event) => changeSnapshotDate(event.target.value)} disabled={snapshotBusy || !snapshotDates.length}>
               {snapshotDates.length ? snapshotDates.map((item) => (
                 <option key={item.date} value={item.date}>{item.date}</option>
@@ -10077,7 +10087,7 @@ function InventorySnapshotPage({
               <strong>{formatNumber(item.totalQty)}</strong>
             </article>
           )) : (
-            <div className="stockup-empty">暂无库存快照。请先同步仓库，或点击“生成今日快照”。</div>
+            <div className="stockup-empty">所选范围暂无快照。</div>
           )}
         </div>
 

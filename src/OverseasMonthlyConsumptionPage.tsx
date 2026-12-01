@@ -1,0 +1,219 @@
+import React from "react";
+import { Download, RefreshCw, Search } from "lucide-react";
+import {
+  downloadOverseasMonthlyReport, fetchOverseasMonthlyDetails, fetchOverseasMonthlyReport,
+  type OverseasMonthlyDetailPage, type OverseasMonthlyIdentity, type OverseasMonthlyKind,
+  type OverseasMonthlyMetric, type OverseasMonthlyMode, type OverseasMonthlyReport,
+} from "./api";
+const beijingDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" });
+
+const labels: Record<OverseasMonthlyMetric, string> = {
+  shipped: "订单实际发货", received: "退货实收", restocked: "重新上架", awaitingReceipt: "退货未到仓",
+  awaitingDisposition: "已到仓待处置", scrapped: "确认报废", otherOutbound: "其他出库",
+};
+const metrics = Object.keys(labels) as OverseasMonthlyMetric[];
+const ranges: Record<OverseasMonthlyMode, string> = { shipment: "按发货月追踪", warehouse: "按仓库动作月对账" };
+const kinds: Record<OverseasMonthlyKind, string> = { shipments: "出库明细", returns: "退货明细", exceptions: "异常明细" };
+const count = new Intl.NumberFormat("zh-CN");
+const dateTime = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "short", hourCycle: "h23" });
+const displayDate = (value: string) => value && Number.isFinite(Date.parse(value)) ? dateTime.format(new Date(value)) : "—";
+const formatQty = (value: number | null | undefined) => value == null ? "—" : count.format(value);
+const defaultMonth = () => {
+  const today = beijingDate.format(new Date());
+  const date = new Date(today.slice(0, 7) + "-01T00:00:00Z");
+  date.setUTCMonth(date.getUTCMonth() - 1);
+  return date.toISOString().slice(0, 7);
+};
+const emptySelection = { kind: "returns" as OverseasMonthlyKind, warehouseId: "", sku: "", metric: "" };
+const resultPageSize = 50;
+
+export function OverseasMonthlyConsumptionPage() {
+  const [month, setMonth] = React.useState(defaultMonth);
+  const [mode, setMode] = React.useState<OverseasMonthlyMode>("shipment");
+  const [warehouseId, setWarehouseId] = React.useState("");
+  const [keyword, setKeyword] = React.useState("");
+  const [sku, setSku] = React.useState("");
+  const [reload, setReload] = React.useState(0);
+  const [report, setReport] = React.useState<OverseasMonthlyReport>();
+  const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState("");
+  const [exporting, setExporting] = React.useState(false);
+  const [selection, setSelection] = React.useState(emptySelection);
+  const [details, setDetails] = React.useState<OverseasMonthlyDetailPage>();
+  const [detailLoading, setDetailLoading] = React.useState(false);
+  const [detailError, setDetailError] = React.useState("");
+  const [detailPage, setDetailPage] = React.useState(1);
+  const [summaryPage, setSummaryPage] = React.useState(1);
+  const detailHeading = React.useRef<HTMLHeadingElement>(null);
+
+  React.useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setError("");
+    setReport(undefined);
+    setSelection(emptySelection);
+    setDetailPage(1);
+    setSummaryPage(1);
+    fetchOverseasMonthlyReport({ month, mode, warehouseId, sku }, controller.signal)
+      .then(setReport).catch((failure: Error) => { if (!controller.signal.aborted) setError(failure.message); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [month, mode, warehouseId, sku, reload]);
+
+  const snapshot = report?.snapshot;
+  React.useEffect(() => {
+    if (!snapshot) return;
+    const controller = new AbortController();
+    setDetails(undefined);
+    setDetailError("");
+    setDetailLoading(true);
+    fetchOverseasMonthlyDetails({ ...selection, snapshot, page: String(detailPage) }, controller.signal)
+      .then(setDetails).catch((failure: Error) => { if (!controller.signal.aborted) setDetailError(failure.message); })
+      .finally(() => { if (!controller.signal.aborted) setDetailLoading(false); });
+    return () => controller.abort();
+  }, [snapshot, selection, detailPage]);
+
+  function showDetail(kind: OverseasMonthlyKind, row?: OverseasMonthlyIdentity, metric?: OverseasMonthlyMetric) {
+    setSelection({ kind, warehouseId: row?.warehouseId || "", sku: row?.sku || "", metric: metric || "" });
+    setDetailPage(1);
+    detailHeading.current?.scrollIntoView({ block: "start" });
+    detailHeading.current?.focus({ preventScroll: true });
+  }
+
+  async function exportReport() {
+    if (!report) return;
+    setExporting(true);
+    setError("");
+    try {
+      const blob = await downloadOverseasMonthlyReport(report.snapshot);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "海外仓月报_" + report.period.month + "_" + ranges[report.mode] + ".xlsx";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "导出失败");
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  const coverageWarning = report && (!report.completeness.shipments || !report.completeness.returns ||
+    (report.mode === "warehouse" && !report.completeness.monthEnd));
+  const getKind = (metric: OverseasMonthlyMetric) => metric === "shipped" || metric === "otherOutbound" ? "shipments" as const : "returns" as const;
+  const metricValue = (metric: OverseasMonthlyMetric, value: number) => {
+    const complete = getKind(metric) === "shipments" ? report?.completeness.shipments
+      : mode === "warehouse" && (metric === "awaitingReceipt" || metric === "awaitingDisposition") ? report?.completeness.monthEnd : report?.completeness.returns;
+    return value || complete ? formatQty(value) : "数据不足";
+  };
+  const detailRows = details?.rows || [];
+  const totalDetails = details?.total || 0;
+
+  return <section className="oir-page oir-monthly" data-testid="overseas-monthly-consumption">
+    <header className="oir-hero oir-monthly-header"><div className="oir-hero-copy">
+      <h2>产品消耗月报</h2>
+      <p>{mode === "shipment" ? "追踪当月实际发货的订单及后续退货结果。" : "按仓库业务日期统计实收、上架和报废，未到仓与待处置显示期末余额。"}</p>
+    </div></header>
+
+    <form className="oir-control-bar oir-monthly-controls" onSubmit={(event) => { event.preventDefault(); setSku(keyword.trim()); }}>
+      <div className="oir-period-tabs" aria-label="统计口径">
+        {(Object.keys(ranges) as OverseasMonthlyMode[]).map((item) => <button key={item} type="button" aria-pressed={mode === item} className={mode === item ? "active" : ""} onClick={() => setMode(item)}>{ranges[item]}</button>)}
+      </div>
+      <label>月份 <input required aria-label="月份" className="oir-anchor-date" type="month" value={month}
+        max={beijingDate.format(new Date()).slice(0, 7)}
+        onChange={(event) => { if (event.target.value) setMonth(event.target.value); }} /></label>
+      <label>仓库 <select className="oir-anchor-date" aria-label="仓库" value={warehouseId} onChange={(event) => setWarehouseId(event.target.value)}>
+        <option value="">全部仓库</option>
+        {(report?.warehouses || []).map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}
+      </select></label>
+      <label className="oir-monthly-search"><span className="visually-hidden">SKU 或商品</span>
+        <input className="oir-anchor-date" value={keyword} maxLength={150} placeholder="SKU 或商品" onChange={(event) => setKeyword(event.target.value)} />
+      </label>
+      <button type="submit" className="oir-button"><Search size={16} />查询</button>
+      <button type="button" className="oir-button" onClick={() => setReload((value) => value + 1)} disabled={loading}><RefreshCw size={16} />刷新</button>
+      <button type="button" className="oir-button primary" onClick={() => void exportReport()} disabled={!report || exporting}><Download size={16} />{exporting ? "导出中…" : "导出 Excel"}</button>
+    </form>
+
+    {loading ? <p role="status" className="oir-monthly-notice">正在读取月报…</p> : null}
+    {error ? <p role="alert" className="oir-monthly-notice warning">{error}</p> : null}
+    {report ? <>
+      <p className="oir-monthly-asof">{report.period.from} 至 {report.period.to} · 报表生成 {displayDate(report.generatedAt)}（北京时间）</p>
+      {coverageWarning ? <p className="oir-monthly-notice warning">部分数据覆盖不足。数量为已确认小计，可展开数据覆盖查看各仓情况。</p> : null}
+      <div className="oir-monthly-metrics">
+        <article><span>月初期初库存</span><strong>{report.openingComplete ? formatQty(report.openingTotal) : "数据不足"}</strong><small>月初 1 日北京时间 03:00</small></article>
+        {metrics.filter((metric) => metric !== "otherOutbound").map((metric) => <button key={metric} type="button" onClick={() => showDetail(getKind(metric), undefined, metric)}>
+          <span>{labels[metric]}</span><strong>{metricValue(metric, report.summary[metric])}</strong><small>{mode === "warehouse" && (metric === "awaitingReceipt" || metric === "awaitingDisposition") ? "期末余额" : "件"}</small>
+        </button>)}
+      </div>
+
+      <details className="oir-monthly-coverage">
+        <summary>数据覆盖 · {formatQty(report.detailCounts.exceptions)} 条异常</summary>
+        <div className="oir-table-shell"><table className="oir-monthly-table">
+          <thead><tr>{["仓库", "业务时区", "订单同步（北京时间）", "退货同步（北京时间）", "期初采集（北京时间）", "说明"].map((text) => <th key={text}>{text}</th>)}</tr></thead>
+          <tbody>{report.coverage.map((row) => <tr key={row.warehouseId}><td>{row.warehouseName}</td><td>{row.timezone}</td><td>{displayDate(row.orderSync)}</td>
+            <td>{displayDate(row.returnSync)}</td><td>{displayDate(row.openingCapturedAt)}</td><td>{row.notes || "已覆盖"}</td></tr>)}</tbody>
+        </table></div>
+      </details>
+
+      <section className="oir-monthly-panel">
+        <h3>仓库与 SKU 汇总</h3>
+        <div className="oir-table-shell"><table className="oir-monthly-table">
+          <thead><tr><th>仓库</th><th>SKU / 商品</th><th>月初期初</th>{metrics.map((metric) => <th key={metric}>{labels[metric]}</th>)}</tr></thead>
+          <tbody>{report.rows.slice((summaryPage - 1) * resultPageSize, summaryPage * resultPageSize).map((row) => <tr key={row.warehouseId + ":" + row.sku}>
+            <td>{row.warehouseName}</td><td><b>{row.sku}</b><small>{row.productName}</small></td>
+            <td title={row.openingCapturedAt ? displayDate(row.openingCapturedAt) : "缺少正式快照"}>{row.openingQty == null ? "数据不足" : formatQty(row.openingQty)}</td>
+            {metrics.map((metric) => <td key={metric}>{row[metric] > 0 ? <button type="button" className="oir-monthly-number" aria-label={row.sku + " " + labels[metric] + "明细"}
+              onClick={() => showDetail(getKind(metric), row, metric)}>{metricValue(metric, row[metric])}</button> : metricValue(metric, row[metric])}</td>)}
+          </tr>)}</tbody>
+        </table></div>
+        {!report.rows.length ? <p className="oir-monthly-asof">当前筛选范围没有可显示的记录。</p> : null}
+        <Pager page={summaryPage} total={report.rows.length} onPage={setSummaryPage} />
+      </section>
+
+      <section className="oir-monthly-panel">
+        <h3 ref={detailHeading} tabIndex={-1}>单据明细</h3>
+        <div className="oir-period-tabs" aria-label="单据明细类型">
+          {(Object.keys(kinds) as OverseasMonthlyKind[]).map((kind) => <button type="button" key={kind} aria-pressed={selection.kind === kind && !selection.metric}
+            className={selection.kind === kind ? "active" : ""} onClick={() => showDetail(kind)}>{kinds[kind]} {formatQty(report.detailCounts[kind])}</button>)}
+        </div>
+        {selection.metric || selection.sku ? <p className="oir-monthly-asof">{selection.sku || "全部 SKU"} · {labels[selection.metric as OverseasMonthlyMetric] || kinds[selection.kind]}
+          <button type="button" className="oir-monthly-number" onClick={() => showDetail(selection.kind)}>清除明细筛选</button></p> : null}
+        {detailLoading ? <p role="status" className="oir-monthly-asof">正在读取明细…</p> : null}
+        {detailError ? <p role="alert" className="oir-monthly-notice warning">{detailError}</p> : null}
+        {details && detailRows.length ? <div className="oir-table-shell"><table className="oir-monthly-table">
+          <thead><tr>{(selection.kind === "shipments" ? ["仓库", "SKU", "发货日期", "原订单号", "出库单号", "出库类型", "件数"]
+            : selection.kind === "exceptions" ? ["仓库", "SKU", "原订单号", "退货单号", "原因"]
+            : ["发货仓 / 退回仓", "SKU", "原订单号 / 退货单", "退货发起", "实收时间 / 件数", "上架时间 / 件数", "报废时间 / 件数", "未到仓", "已到仓待处置", "来源"]).map((label) => <th key={label}>{label}</th>)}</tr></thead>
+          <tbody>{detailRows.map((row, index) => <tr key={row.warehouseId + ":" + row.sku + ":" + index}>
+            {selection.kind === "shipments" ? <>
+              <td>{row.warehouseName}</td><td>{row.sku}</td><td>{row.date}</td><td>{row.orderNo}</td><td>{row.wmsOrderNo}</td>
+              <td>{row.kind === "shipped" ? "订单发货" : "其他出库"}</td><td>{formatQty(row.quantity)}</td>
+            </> : selection.kind === "exceptions" ? <>
+              <td>{row.warehouseName}</td><td>{row.sku}</td><td>{row.orderNo}</td><td>{row.returnNo}</td><td>{row.reason}</td>
+            </> : <>
+              <td>{row.shippingWarehouse || "—"}<small>{row.receivingWarehouse}</small></td><td>{row.sku}</td><td>{row.orderNo}<small>{row.returnNo}</small></td>
+              <td>{row.initiatedAt || "—"}</td><td>{formatQty(row.received)}<small>{row.receivedAt}</small></td>
+              <td>{formatQty(row.restocked)}<small>{row.restockedAt}</small></td><td>{formatQty(row.scrapped)}<small>{row.scrappedAt}</small></td>
+              <td>{formatQty(row.awaitingReceipt)}</td><td>{formatQty(row.awaitingDisposition)}</td><td>{row.source}<small>{row.notes}</small></td>
+            </>}
+          </tr>)}</tbody>
+        </table></div> : null}
+        {details && !detailRows.length ? <p className="oir-monthly-asof">当前筛选范围没有明细。</p> : null}
+        <Pager page={detailPage} total={totalDetails} onPage={setDetailPage} />
+      </section>
+    </> : null}
+  </section>;
+}
+
+function Pager({ page, total, onPage }: { page: number; total: number; onPage: (page: number) => void }) {
+  const pages = Math.ceil(total / resultPageSize);
+  if (pages <= 1) return null;
+  return <div className="oir-monthly-pager">
+    <button className="oir-button" type="button" disabled={page === 1} onClick={() => onPage(page - 1)}>上一页</button>
+    <span>{page} / {pages} 页 · {count.format(total)} 条</span>
+    <button className="oir-button" type="button" disabled={page === pages} onClick={() => onPage(page + 1)}>下一页</button>
+  </div>;
+}

@@ -14,6 +14,7 @@
     "test:movement-comparison": "node scripts/movement-comparison-test.mjs",
     "test:product-packaging-fields": "node scripts/product-packaging-fields-test.mjs",
     "test:overseas-reconciliation": "node scripts/overseas-inventory-reconciliation-test.mjs",
+    "test:overseas-monthly-consumption": "node scripts/overseas-monthly-consumption-test.mjs",
     "test:business-date": "node scripts/business-date-test.mjs",
     "test:inventory-ledger-db": "node scripts/inventory-ledger-db-test.mjs",
     "test:inventory-daily-ledger": "node scripts/inventory-daily-ledger-test.mjs",

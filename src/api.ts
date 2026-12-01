@@ -1362,6 +1362,8 @@ export type InventorySnapshot = {
   capturedAt: string;
   sourceSyncedAt: string;
   reason: string;
+  scheduledAt?: string;
+  warehouseCaptures?: Array<{ warehouseId: string; capturedAt: string }>;
   rowCount: number;
   warehouseCount: number;
   skuCount: number;
@@ -1381,9 +1383,12 @@ export type InventorySnapshotPayload = {
   updatedAt: string;
   lastSnapshotAt: string;
   selectedDate: string;
+  hasOpening?: boolean;
+  hasReference?: boolean;
   dates: Array<{
     date: string;
     capturedAt: string;
+    reason?: string;
     rowCount: number;
     warehouseCount: number;
     skuCount: number;
@@ -5021,8 +5026,56 @@ export function syncWarehouses() {
   return requestJson<WarehousePayload["lastSync"] & { ok: boolean }>("/api/warehouses/sync", { method: "POST" });
 }
 
-export function fetchInventorySnapshots(date?: string) {
-  const query = date ? `?date=${encodeURIComponent(date)}` : "";
+export type OverseasMonthlyMode = "shipment" | "warehouse";
+export type OverseasMonthlyMetric = "shipped" | "otherOutbound" | "received" | "restocked" | "scrapped" | "awaitingReceipt" | "awaitingDisposition";
+export type OverseasMonthlyKind = "shipments" | "returns" | "exceptions";
+type MonthlyQuantities = Record<OverseasMonthlyMetric, number>;
+export type OverseasMonthlyIdentity = { warehouseId: string; warehouseName: string; sku: string; productName: string };
+export type OverseasMonthlyRow = OverseasMonthlyIdentity & MonthlyQuantities & { openingQty: number | null; openingCapturedAt: string };
+export type OverseasMonthlyReport = {
+  snapshot: string;
+  period: { month: string; from: string; to: string };
+  mode: OverseasMonthlyMode;
+  generatedAt: string;
+  openingComplete: boolean;
+  openingTotal: number;
+  summary: MonthlyQuantities;
+  rows: OverseasMonthlyRow[];
+  warehouses: { id: string; name: string }[];
+  coverage: { warehouseId: string; warehouseName: string; timezone: string; orderSync: string; returnSync: string; openingCapturedAt: string; notes: string }[];
+  completeness: { shipments: boolean; returns: boolean; monthEnd: boolean };
+  detailCounts: Record<OverseasMonthlyKind, number>;
+};
+type OverseasMonthlyDetail = OverseasMonthlyIdentity & Partial<MonthlyQuantities> & {
+  orderNo?: string; wmsOrderNo?: string; returnNo?: string; trackingNumber?: string; date?: string; quantity?: number; kind?: string;
+  expected?: number | null; initiatedAt?: string; receivedAt?: string; restockedAt?: string; scrappedAt?: string;
+  shippingWarehouse?: string; receivingWarehouse?: string; shippingDate?: string; source?: string; reason?: string; notes?: string;
+};
+export type OverseasMonthlyDetailPage = { rows: OverseasMonthlyDetail[]; total: number; page: number; pageSize: number };
+const monthlyReportPath = "/api/overseas-inventory-reconciliation/monthly";
+
+export function fetchOverseasMonthlyReport(input: { month: string; mode: OverseasMonthlyMode; warehouseId: string; sku: string }, signal?: AbortSignal) {
+  return requestJson<OverseasMonthlyReport>(monthlyReportPath + "?" + new URLSearchParams(input), { signal });
+}
+
+export function fetchOverseasMonthlyDetails(input: { snapshot: string; kind: OverseasMonthlyKind; warehouseId: string; sku: string; metric: string; page: string }, signal?: AbortSignal) {
+  return requestJson<OverseasMonthlyDetailPage>(monthlyReportPath + "/details?" + new URLSearchParams(input), { signal });
+}
+
+export async function downloadOverseasMonthlyReport(snapshot: string) {
+  const response = await fetch(API_BASE + monthlyReportPath + "/export?" + new URLSearchParams({ snapshot }), { headers: authHeaders() });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(payload?.message || "海外仓月报导出失败。");
+  }
+  return response.blob();
+}
+
+export function fetchInventorySnapshots(date?: string, kind?: "opening" | "reference") {
+  const params = new URLSearchParams();
+  if (date) params.set("date", date);
+  if (kind) params.set("kind", kind);
+  const query = params.size ? `?${params}` : "";
   return requestJson<InventorySnapshotPayload>(`/api/inventory-snapshots${query}`);
 }
 
@@ -5033,10 +5086,11 @@ export function captureInventorySnapshot(idempotencyKey: string) {
   });
 }
 
-export async function downloadInventorySnapshotCsv(date?: string, warehouseId?: string) {
+export async function downloadInventorySnapshotCsv(date?: string, warehouseId?: string, kind?: "opening" | "reference") {
   const params = new URLSearchParams();
   if (date) params.set("date", date);
   if (warehouseId) params.set("warehouseId", warehouseId);
+  if (kind) params.set("kind", kind);
   const query = params.toString() ? `?${params.toString()}` : "";
   const response = await fetch(`${API_BASE}/api/inventory-snapshots/export${query}`, {
     headers: authHeaders(),

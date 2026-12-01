@@ -33,6 +33,7 @@ import {
   type OverseasReconciliationWarehouse,
 } from "./api";
 import { closedBusinessDate, datePresetOptions, resolveDatePreset, type DatePresetId } from "./date-presets";
+import { OverseasMonthlyConsumptionPage } from "./OverseasMonthlyConsumptionPage";
 import "./overseas-inventory-reconciliation.css";
 
 type Props = {
@@ -232,7 +233,18 @@ function WarehouseMatrix({
   );
 }
 
-export function OverseasInventoryReconciliationPage({ currentUser }: Props) {
+export function OverseasInventoryReconciliationPage(props: Props) {
+  const [tab, setTab] = React.useState<"inventory" | "monthly">("inventory");
+  return <>
+    <nav className="oir-period-tabs oir-report-nav" aria-label="海外仓报表">
+      <button type="button" className={tab === "inventory" ? "active" : ""} aria-pressed={tab === "inventory"} onClick={() => setTab("inventory")}>库存对账</button>
+      <button type="button" className={tab === "monthly" ? "active" : ""} aria-pressed={tab === "monthly"} onClick={() => setTab("monthly")}>产品消耗月报</button>
+    </nav>
+    {tab === "monthly" ? <OverseasMonthlyConsumptionPage /> : <InventoryReconciliation {...props} />}
+  </>;
+}
+
+function InventoryReconciliation({ currentUser }: Props) {
   const [payload, setPayload] = React.useState<OverseasInventoryReconciliationPayload | null>(null);
   const defaultRange = React.useMemo(() => resolveDatePreset("last7"), []);
   const [period, setPeriod] = React.useState<MovementComparisonPeriod>("custom");

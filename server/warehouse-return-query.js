@@ -130,6 +130,13 @@ function deriveDispositionStatus(providerStatus, items) {
   return providerStatus === "received_pending" ? "received_pending" : "processing";
 }
 
+function reportedQuantity(...values) {
+  for (const value of values) {
+    if (value != null && value !== "" && Number.isFinite(Number(value)) && Number(value) >= 0) return Number(value);
+  }
+  return null;
+}
+
 function baseReturnOrder(row, connection) {
   return {
     id: `${connection.providerId}:${connection.id}:${firstText(row.warehouseReturnOrderId, row.returnSn, row.return_code, row.spo_code, row.code)}`,
@@ -150,9 +157,9 @@ function baseReturnOrder(row, connection) {
   };
 }
 
-export function normalizeSeaReturnOrder(row, connection) {
+export function normalizeSeaReturnOrder(row, connection, includeMonthly = false) {
   const items = (Array.isArray(row?.goodsSkuList) ? row.goodsSkuList : []).map((item, index) => ({
-    id: firstText(item.goodsSkuId, `${firstText(item.goodsSkuOuterId, "sku")}-${index}`),
+    id: firstText(includeMonthly && item.returnOrderItemId || "", includeMonthly && item.id || "", item.goodsSkuId, `${firstText(item.goodsSkuOuterId, "sku")}-${index}`),
     sku: firstText(item.goodsSkuOuterId, item.sku, item.goodsSkuId),
     productName: firstText(item.goodsName, item.productName),
     imageUrl: firstText(item.imageUrl, item.logoUrl, item.picUrl),
@@ -164,6 +171,16 @@ export function normalizeSeaReturnOrder(row, connection) {
     badQty: firstNumber(item.inStorageBadQuantity),
     pendingQty: firstNumber(item.inStorageTemporaryQuantity),
     handlingMethod: firstText(item.expectReturnDealMethod),
+    ...(includeMonthly ? { monthly: {
+      expected: reportedQuantity(item.quantity, item.returnQuantity),
+      received: reportedQuantity(item.signQuantity, item.receivedQuantity),
+      restocked: reportedQuantity(item.inStorageGoodQuantity) ??
+        (reportedQuantity(item.inStorageBadQuantity) === 0 || reportedQuantity(item.inStorageQuantity) === 0 ? reportedQuantity(item.inStorageQuantity) : null),
+      scrapped: reportedQuantity(item.discardQuantity),
+      receivedAt: firstText(item.gmtSign, row.gmtSign),
+      restockedAt: firstText(item.gmtInStorage, row.gmtFinish),
+      scrappedAt: firstText(item.gmtDiscard, row.gmtFinish),
+    } } : {}),
   }));
   const tab = text(row?.tab).toLowerCase();
   const providerStatus = tab === "canceled" ? "cancelled"
@@ -173,7 +190,8 @@ export function normalizeSeaReturnOrder(row, connection) {
         : tab === "sign" ? "received_pending"
           : "processing";
   const normalizedStatus = deriveDispositionStatus(providerStatus, items);
-  return { ...baseReturnOrder(row, connection), ...statusMeta(normalizedStatus), providerStatus: tab, items };
+  return { ...baseReturnOrder(row, connection), ...statusMeta(normalizedStatus), providerStatus: tab, items,
+    ...(includeMonthly ? { cancelledAt: firstText(row.gmtCancel), warehouseReturnId: firstText(row.warehouseReturnOrderId) } : {}) };
 }
 
 function yunHandlingCode(item) {
@@ -181,7 +199,7 @@ function yunHandlingCode(item) {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-export function normalizeYunReturnOrder(row, connection) {
+export function normalizeYunReturnOrder(row, connection, includeMonthly = false) {
   const sourceItems = Array.isArray(row?.items) ? row.items : Array.isArray(row?.detail) ? row.detail : [];
   const items = sourceItems.map((item, index) => {
     const handlingMethod = firstText(item.exception_process_instruction_text, item.process_type_title);
@@ -192,7 +210,7 @@ export function normalizeYunReturnOrder(row, connection) {
     const explicitRestock = handlingCode === 1 || /重新上架|重新销售/.test(handlingMethod);
     const explicitScrap = [4, 9].includes(handlingCode) || /销毁|报废|丢弃/.test(handlingMethod);
     return {
-      id: firstText(item.product_barcode, `${firstText(item.product_sku, "sku")}-${index}`),
+      id: firstText(includeMonthly && item.return_item_id || "", includeMonthly && item.id || "", item.product_barcode, `${firstText(item.product_sku, "sku")}-${index}`),
       sku: firstText(item.product_sku, item.product_barcode),
       productName: firstText(item.product_title, item.product_name),
       imageUrl: firstText(item.image_url, item.imageUrl),
@@ -204,6 +222,15 @@ export function normalizeYunReturnOrder(row, connection) {
       badQty,
       pendingQty: Math.max(number(item.wait_putaway), number(item.sop_unconfirmed_qty)),
       handlingMethod,
+      ...(includeMonthly ? { monthly: {
+        expected: reportedQuantity(item.back_quantity, item.sop_quantity, item.quantity),
+        received: reportedQuantity(item.received_qty, item.sop_received_qty),
+        restocked: reportedQuantity(item.restocked_qty, item.putaway_qty) ?? (explicitRestock && row.spo_complete_time && !number(item.wait_putaway) ? reportedQuantity(item.ok_qty) : null),
+        scrapped: reportedQuantity(item.scrapped_qty, item.discard_qty),
+        receivedAt: firstText(item.received_at, row.spo_received_time),
+        restockedAt: firstText(item.restocked_at, item.putaway_at, row.spo_complete_time),
+        scrappedAt: firstText(item.scrapped_at, item.discard_at, row.spo_complete_time),
+      } } : {}),
     };
   });
   const rawStatus = firstText(row?.return_status, row?.spo_status).toUpperCase();
@@ -213,7 +240,8 @@ export function normalizeYunReturnOrder(row, connection) {
         : ["D", "3"].includes(rawStatus) ? "received_pending"
           : "processing";
   const normalizedStatus = deriveDispositionStatus(providerStatus, items);
-  return { ...baseReturnOrder(row, connection), ...statusMeta(normalizedStatus), providerStatus: rawStatus, items };
+  return { ...baseReturnOrder(row, connection), ...statusMeta(normalizedStatus), providerStatus: rawStatus, items,
+    ...(includeMonthly ? { cancelledAt: firstText(row.spo_cancel_time) } : {}) };
 }
 
 function compactJson(value) {
@@ -537,6 +565,7 @@ async function queryYunReturns(connection, input, options) {
         detailComplete = false;
       }
     }
+    if (!returnCode) detailComplete = false;
     if (yunRowWarehouseCode(detail) === warehouseCode) orders.push(normalizeYunReturnOrder(detail, connection));
   }
   return { orders, complete: detailComplete, needsDateRange: false, pagesRead, method: targeted ? "targeted" : "bounded_scan" };
@@ -555,15 +584,16 @@ async function listSeaReturns(connection, input, options) {
     const body = {
       warehouseId,
       pageSize: PAGE_SIZE,
-      searchTimeField: "create",
-      searchTimeFrom: dateTimeStart(input.dateFrom),
-      searchTimeTo: dateTimeEnd(input.dateTo),
+      ...(input.warehouseReturnIds.length ? { warehouseReturnOrderIds: input.warehouseReturnIds } : {
+        searchTimeField: "create", searchTimeFrom: dateTimeStart(input.dateFrom), searchTimeTo: dateTimeEnd(input.dateTo),
+      }),
       ...(cursor ? { cursor } : {}),
     };
     const payload = await postSea(options.fetchImpl, credentials, "/warehouse_return_order/search_page", body, options);
     const rows = seaRows(payload);
     pagesRead = page + 1;
-    orders.push(...rows.map((row) => normalizeSeaReturnOrder(row, connection)));
+    orders.push(...rows.filter((row) => !input.warehouseReturnIds.length || input.warehouseReturnIds.includes(firstText(row.warehouseReturnOrderId)))
+      .map((row) => normalizeSeaReturnOrder(row, connection, true)));
     const nextCursor = firstText(payload?.data?.cursor);
     if (!nextCursor || nextCursor === cursor || !rows.length) break;
     cursor = nextCursor;
@@ -589,7 +619,7 @@ async function listYunReturns(connection, input, options) {
     const pageRows = filterYunWarehouseRows(payload?.data, warehouseCode);
     rows.push(...pageRows);
     pagesRead = page;
-    const hasNext = text(payload?.nextPage).toLowerCase() === "true" && pageRows.length > 0;
+    const hasNext = text(payload?.nextPage).toLowerCase() === "true";
     if (!hasNext) break;
     if (page === options.maxPages) reachedPageLimit = true;
   }
@@ -603,12 +633,14 @@ async function listYunReturns(connection, input, options) {
         const detailPayload = await postYun(options.fetchImpl, credentials, "getReturnBill", { return_code: returnCode }, options);
         const detailData = Array.isArray(detailPayload?.data) ? detailPayload.data[0] : detailPayload?.data;
         if (detailData && typeof detailData === "object") detail = { ...row, ...detailData };
+        else detailComplete = false;
       } catch (error) {
         if (error?.code === "cancelled" || error?.code === "timeout") throw error;
         detailComplete = false;
       }
     }
-    if (yunRowWarehouseCode(detail) === warehouseCode) orders.push(normalizeYunReturnOrder(detail, connection));
+    if (!returnCode) detailComplete = false;
+    if (yunRowWarehouseCode(detail) === warehouseCode) orders.push(normalizeYunReturnOrder(detail, connection, true));
   }
   return { orders, complete: !reachedPageLimit && detailComplete, needsDateRange: false, pagesRead, method: "period_list" };
 }
@@ -623,8 +655,9 @@ export async function listWarehouseReturns(connection, input, {
     warehouseId: text(input?.warehouseId),
     dateFrom: text(input?.dateFrom),
     dateTo: text(input?.dateTo),
+    warehouseReturnIds: unique((Array.isArray(input?.warehouseReturnIds) ? input.warehouseReturnIds : []).filter((id) => /^\d+$/.test(String(id)))).slice(0, 50),
   };
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(safeInput.dateFrom) || !/^\d{4}-\d{2}-\d{2}$/.test(safeInput.dateTo) || safeInput.dateFrom > safeInput.dateTo) {
+  if (!(connection?.providerId === "sea_wms" && safeInput.warehouseReturnIds.length) && (!/^\d{4}-\d{2}-\d{2}$/.test(safeInput.dateFrom) || !/^\d{4}-\d{2}-\d{2}$/.test(safeInput.dateTo) || safeInput.dateFrom > safeInput.dateTo)) {
     throw new WarehouseReturnQueryError("invalid_input", "批量同步退货事实需要有效的开始和结束日期。");
   }
   const options = {

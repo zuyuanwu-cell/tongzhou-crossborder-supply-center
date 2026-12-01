@@ -622,3 +622,29 @@
 .oir-warehouse-table, .oir-sku-table { font-size: 14px; }
 .oir-warehouse-table th, .oir-sku-table th { font-size: 12px; }
 .oir-equation .negative strong, .oir-warehouse-table .outbound, .oir-sku-table .outbound { color: var(--op-slate-700); }
+
+.oir-report-nav { display: flex; gap: 6px; margin-bottom: 12px; width: fit-content; }
+.oir-monthly-header { padding-block: 20px; }
+.oir-monthly-controls { flex-wrap: wrap; align-items: center; }
+.oir-monthly-controls label { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; }
+.oir-monthly-search input { min-width: 140px; }
+.oir-monthly-asof { margin: 8px 0; color: #526984; font-size: 13px; }
+.oir-monthly-notice { margin: 8px 0; padding: 10px 12px; background: #eff5fe; border: 1px solid #d8e4f5; border-radius: 8px; }
+.oir-monthly-notice.warning { background: #fff6e7; border-color: #f2d4a4; color: #803d02; }
+.oir-monthly-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: 10px; }
+.oir-monthly-metrics > * { min-width: 0; display: flex; flex-direction: column; gap: 5px; padding: 12px; border: 1px solid #d9e3ef; border-radius: 8px; background: #fff; text-align: left; color: inherit; }
+.oir-monthly-metrics button { cursor: pointer; }
+.oir-monthly-metrics button:hover { border-color: #3569ac; background: #f5f9ff; }
+.oir-monthly-metrics span { font-size: 13px; }
+.oir-monthly-metrics strong { font-size: 21px; font-variant-numeric: tabular-nums; }
+.oir-monthly-metrics small { color: #59708e; }
+.oir-monthly-panel, .oir-monthly-coverage { border: 1px solid #d9e3ef; border-radius: 9px; background: #fff; padding: 12px; min-width: 0; }
+.oir-monthly-panel h3 { font-size: 15px; margin: 0 0 10px; scroll-margin-top: 16px; }
+.oir-monthly-coverage summary { cursor: pointer; font-weight: 650; }
+.oir-monthly-coverage[open] summary { margin-bottom: 10px; }
+.oir-monthly-table { width: 100%; border-collapse: collapse; white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; }
+.oir-monthly-table th, .oir-monthly-table td { padding: 9px 10px; border-bottom: 1px solid #e7edf5; text-align: left; vertical-align: middle; }
+.oir-monthly-table th { background: #eff5fc; color: #38516e; }
+.oir-monthly-table td small { display: block; color: #59708e; white-space: normal; }
+.oir-monthly-number { border: 0; color: #1f55a0; background: transparent; padding: 0 4px; text-decoration: underline; cursor: pointer; }
+.oir-monthly-pager { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 10px; font-size: 12px; }
