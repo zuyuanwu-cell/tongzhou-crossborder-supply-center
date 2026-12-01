@@ -40,13 +40,17 @@ export function selectWarehouseOrderSnapshot({
   cachedWarehouseOrders = [],
   publishable = false,
   mergeWindow = null,
+  additive = false,
 } = {}) {
   const cached = rows(cachedWarehouseOrders);
   const incoming = rows(result?.orders);
   const published = Boolean(publishable);
-  const selected = published
-    ? (mergeWindow ? mergeWarehouseOrderWindow(cached, incoming, mergeWindow) : incoming)
-    : cached;
+  let selected = cached;
+  if (published) {
+    selected = additive
+      ? deduplicateOrders([...cached, ...incoming])
+      : (mergeWindow ? mergeWarehouseOrderWindow(cached, incoming, mergeWindow) : incoming);
+  }
 
   return {
     orders: selected,

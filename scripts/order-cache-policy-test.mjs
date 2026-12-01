@@ -89,4 +89,14 @@ assert.equal(incrementalSnapshot.orderCount, 4);
 assert.equal(incrementalSnapshot.liveOrderCount, 3, "live count should describe the fetched rows before de-duplication");
 assert.equal(incrementalSnapshot.published, true);
 
+const additive = selectWarehouseOrderSnapshot({
+  result: { ok: true, orders: recent },
+  cachedWarehouseOrders: historical,
+  publishable: true,
+  mergeWindow: { dateFrom: "2026-09-03", dateTo: "2026-09-09" },
+  additive: true,
+});
+assert.deepEqual(additive.orders, [historical[0], recent[0], historical[2], historical[3], recent[1]],
+  "a last-modified window preserves confirmed shipments absent from the new list");
+
 console.log("order cache policy tests passed");

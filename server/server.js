@@ -4641,7 +4641,8 @@ function monthlyConsumptionPayload(auth, input) {
     const returns = cachedOverseasInventoryReconciliation.warehouseStates?.[warehouse.id];
     return [warehouse.id, {
       shipments: { windows: monthlyShipmentWindows(warehouse.id), syncedAt: orders?.lastSuccessfulAt || orders?.backgroundCompletedAt || "",
-        error: orders?.ok === false || orders?.orderApiComplete === false || orders?.orderApiReachedPageLimit ? "最近一次出库同步未完整完成" : "" },
+        error: orders?.reportCoverageDisputes?.[month]?.reason ||
+          (orders?.ok === false || orders?.orderApiComplete === false || orders?.orderApiReachedPageLimit ? "最近一次出库同步未完整完成" : "") },
       returns: { windows: returns?.windows, syncedAt: returns?.syncedAt || "",
         error: returns?.error ? "最近一次退货同步未完整完成" : returns?.olderOpenIncomplete ? "部分较早的未结退货未更新" : "" },
       openingCapturedAt: opening?.warehouseCaptures?.find((item) => item.warehouseId === warehouse.id)?.capturedAt || "",
@@ -7330,6 +7331,9 @@ function mergeWarehouseOrderCache(connection, result, days, replaceOrders = true
     cachedWarehouseOrders,
     publishable: Boolean(replaceOrders),
     mergeWindow: replaceOrders ? mergeWindow : null,
+    // SEA selects by last modification time, so an incremental result cannot replace
+    // all of the known shipments in the same shipped-date window.
+    additive: Boolean(mergeWindow) && connection.providerId === "sea_wms",
   });
   const completedAt = new Date().toISOString();
   const nextResults = (cachedOrdersSync.results || []).filter((item) => item.warehouseId !== warehouseId && item.warehouseId !== connection.id);
@@ -7348,6 +7352,7 @@ function mergeWarehouseOrderCache(connection, result, days, replaceOrders = true
     lastSuccessfulAt: snapshot.published
       ? completedAt
       : previousResult?.lastSuccessfulAt || previousResult?.backgroundCompletedAt || cachedOrdersSync.syncedAt || "",
+    reportCoverageDisputes: previousResult?.reportCoverageDisputes,
     coverageWindows: snapshot.published && coverageWindow
       ? mergeMonthlyCoverage(mergeWindow ? monthlyShipmentWindows(warehouseId) : [], coverageWindow)
       : monthlyShipmentWindows(warehouseId),
@@ -8008,6 +8013,7 @@ async function refreshOrderCache(days = 90) {
       hasCredentials: hasWarehouseCredentials(connection),
       backgroundRunning: Boolean(result.backgroundRunning),
       backgroundCompletedAt: completedAt,
+      reportCoverageDisputes: previousResult?.reportCoverageDisputes,
       lastSuccessfulAt: snapshot.published
         ? completedAt
         : previousResult?.lastSuccessfulAt || previousResult?.backgroundCompletedAt || cachedOrdersSync.syncedAt || "",
@@ -8045,6 +8051,7 @@ function mergeLateOrderSyncResult(connection, result, days) {
     ok: result.ok,
     skipped: result.skipped,
     message: result.message || "后台同步完成。",
+    reportCoverageDisputes: previousResult?.reportCoverageDisputes,
     orderCount: snapshot.orderCount,
     liveOrderCount: snapshot.liveOrderCount,
     published: snapshot.published,
