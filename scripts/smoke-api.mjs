@@ -905,6 +905,20 @@ async function main() {
   if (!collectorLogs.lines.some((line) => line.message.includes("未登录"))) throw new Error("collector logs missing");
   // 妙手排单定时：节点上报规则 → 中台托管并指定节点 → 心跳拿到时间表 → 手动干预
   const msCatalog = [{ ruleId: "7657", name: "OZON排单", isEnabled: false, shopCount: 20 }, { ruleId: "7658", name: "WB排单", isEnabled: false, shopCount: 7 }];
+  const qualityStart = await fetch(`${baseUrl}/api/collector/quality/run?async=1`, {
+    method: "POST", headers: { ...authHeaders, "Content-Type": "application/json" }, body: "{}",
+  });
+  if (qualityStart.status !== 202 || !(await qualityStart.json()).cycle.running) throw new Error("collector quality should acknowledge before processing");
+  let qualityResult;
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    qualityResult = await expectJson("/api/collector/quality", { headers: authHeaders });
+    if (!qualityResult.cycle.running) break;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  if (!qualityResult?.evaluatedAt || qualityResult.cycle.running || !qualityResult.stats || qualityResult.lastCycle.reason !== "manual") {
+    throw new Error("collector quality did not publish the finished snapshot");
+  }
+
   const msBeat1 = await expectJson("/api/collector/agent/heartbeat", { method: "POST", headers: nodeHeaders, body: JSON.stringify({ miaoshou: { session: { loggedIn: true }, rules: msCatalog } }) });
   if (msBeat1.miaoshou?.assigned !== false) throw new Error(`miaoshou plan should be unassigned: ${JSON.stringify(msBeat1.miaoshou)}`);
   const msView1 = await expectJson("/api/collector/miaoshou-rules", { headers: authHeaders });

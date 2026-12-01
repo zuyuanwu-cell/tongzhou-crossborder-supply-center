@@ -8065,7 +8065,8 @@ export type CollectorQualityPayload = {
   rows: QualityRow[];
   manual: QualityManualItem[];
   actions: QualityAction[];
-  lastCycle: { at: string; reason: string; actions: number; manual: number } | null;
+  lastCycle: { at: string; reason: string; actions: number; manual: number; comparison?: "ok" | "unavailable" } | null;
+  cycle?: { running: boolean; startedAt: string; error: string };
   created?: { nodeName: string; storeIds: string[]; dates: string[]; note: string }[];
 };
 export type QualityPageCheckField = { page: number | null; pageText: string; collected: number | null; match: boolean };
@@ -8086,7 +8087,7 @@ export function fetchCollectorQuality(refresh = false, signal?: AbortSignal) {
 }
 
 export function runCollectorQuality() {
-  return requestJson<CollectorQualityPayload>("/api/collector/quality/run", { method: "POST", body: "{}" });
+  return requestJson<CollectorQualityPayload>("/api/collector/quality/run?async=1", { method: "POST", body: "{}" });
 }
 
 export function updateCollectorQualitySettings(patch: Partial<QualitySettings>) {

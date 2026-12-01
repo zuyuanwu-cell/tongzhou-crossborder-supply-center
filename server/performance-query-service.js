@@ -1,13 +1,41 @@
 import { Worker } from "node:worker_threads";
 
-export function createPerformanceAnalyticsQueryService() {
+export function createPerformanceAnalyticsQueryService({ timeoutMs = 120_000 } = {}) {
   let active = null;
   let initializing = null;
+  let preparation = Promise.resolve();
+  let generation = 0;
   let sequence = 0;
 
-  function rejectPending(target, error) {
+  function invalidate(target, error) {
+    if (target.closed) return;
+    target.closed = true;
+    if (active === target) active = null;
+    if (initializing === target) initializing = null;
+    target.ready.reject(error);
+    target.refreshing?.reject(error);
     for (const pending of target.pending.values()) pending.reject(error);
     target.pending.clear();
+  }
+
+  function terminate(target, error) {
+    invalidate(target, error);
+    return target.worker.terminate().catch(() => {});
+  }
+
+  function exchange(target, label) {
+    let timer;
+    let resolve;
+    let reject;
+    const promise = new Promise((resolvePromise, rejectPromise) => {
+      resolve = (value) => { clearTimeout(timer); resolvePromise(value); };
+      reject = (error) => { clearTimeout(timer); rejectPromise(error); };
+      timer = setTimeout(() => {
+        void terminate(target, new Error(label + "超时"));
+      }, timeoutMs);
+      timer.unref?.();
+    });
+    return { promise, resolve, reject };
   }
 
   function createTarget(input) {
@@ -18,146 +46,140 @@ export function createPerformanceAnalyticsQueryService() {
       worker,
       dataVersion: input.dataVersion,
       pending: new Map(),
-      ready: null,
-      resolveReady: null,
-      rejectReady: null,
-      factCount: 0,
       partitioned: Boolean(input.partitionDir),
       refreshing: null,
+      closed: false,
     };
-    target.ready = new Promise((resolve, reject) => {
-      target.resolveReady = resolve;
-      target.rejectReady = reject;
-    });
+    target.ready = exchange(target, "经营分析快照读取");
     worker.on("message", (message = {}) => {
+      if (target.closed) return;
       if (message.type === "ready") {
-        target.factCount = Number(message.factCount || 0);
-        target.resolveReady(target);
+        target.ready.resolve(target);
         return;
       }
       if (message.type === "initialization-error") {
-        target.rejectReady(new Error(message.message || "经营分析快照读取失败"));
+        target.ready.reject(new Error(message.message || "经营分析快照读取失败"));
         return;
       }
       if (message.type === "refreshed" || message.type === "refresh-error") {
         const refreshing = target.refreshing;
         target.refreshing = null;
         if (!refreshing) return;
-        if (message.type === "refreshed") {
+        if (message.type === "refreshed" && message.dataVersion === refreshing.dataVersion) {
           target.dataVersion = message.dataVersion;
-          target.factCount = Number(message.factCount || 0);
-          target.lastRefresh = message.stats || null;
           refreshing.resolve(target);
-        } else refreshing.reject(new Error(message.message || "经营分析分区刷新失败"));
+        } else {
+          refreshing.reject(new Error(message.message || "经营分析分区刷新失败或版本不一致"));
+        }
         return;
       }
       const pending = target.pending.get(message.id);
       if (!pending) return;
       target.pending.delete(message.id);
-      if (message.type === "error") pending.reject(new Error(message.message || "经营贡献筛选失败"));
-      else pending.resolve(message);
+      if (message.type === "error" || message.dataVersion !== pending.dataVersion) {
+        pending.reject(new Error(message.message || "经营贡献筛选版本不一致"));
+      } else {
+        pending.resolve(message);
+      }
     });
-    worker.once("error", (error) => {
-      target.rejectReady(error);
-      rejectPending(target, error);
-      if (active === target) active = null;
-      if (initializing === target) initializing = null;
-    });
-    worker.once("exit", (code) => {
-      if (code === 0) return;
-      const error = new Error(`经营贡献筛选线程异常退出：${code}`);
-      target.rejectReady(error);
-      rejectPending(target, error);
-      if (active === target) active = null;
-      if (initializing === target) initializing = null;
-    });
-    worker.postMessage({
-      type: "initialize",
-      dataVersion: input.dataVersion,
-      facts: Array.isArray(input.materializedFacts) ? input.materializedFacts : undefined,
-      cachePath: input.cachePath || "",
-      partitionDir: input.partitionDir || "",
-      exchangeRates: input.exchangeRates || [],
-      packagingFeeRules: input.packagingFeeRules || [],
-    });
+    worker.once("error", (error) => invalidate(target, error));
+    worker.once("exit", (code) => invalidate(target, new Error("经营贡献筛选线程已退出，状态码 " + code)));
+    try {
+      worker.postMessage({
+        type: "initialize",
+        dataVersion: input.dataVersion,
+        facts: Array.isArray(input.materializedFacts) ? input.materializedFacts : undefined,
+        cachePath: input.cachePath || "",
+        partitionDir: input.partitionDir || "",
+        exchangeRates: input.exchangeRates || [],
+        packagingFeeRules: input.packagingFeeRules || [],
+      });
+    } catch (error) {
+      void terminate(target, error);
+    }
     return target;
   }
 
-  // 分区模式下复用同一个查询线程：新版本只重新读取变化的分区，不再整份重载。
-  function refresh(target, input) {
-    if (target.refreshing?.dataVersion === input.dataVersion) return target.refreshing.promise;
-    const entry = { dataVersion: input.dataVersion };
-    entry.promise = new Promise((resolve, reject) => {
-      entry.resolve = resolve;
-      entry.reject = reject;
-    });
+  async function refresh(target, input) {
+    const entry = { ...exchange(target, "经营分析分区刷新"), dataVersion: input.dataVersion };
     target.refreshing = entry;
-    target.worker.postMessage({
-      type: "refresh",
-      dataVersion: input.dataVersion,
-      partitionDir: input.partitionDir || "",
-      exchangeRates: input.exchangeRates || [],
-      packagingFeeRules: input.packagingFeeRules || [],
-    });
+    try {
+      target.worker.postMessage({
+        type: "refresh",
+        dataVersion: input.dataVersion,
+        partitionDir: input.partitionDir,
+        exchangeRates: input.exchangeRates || [],
+        packagingFeeRules: input.packagingFeeRules || [],
+      });
+    } catch (error) {
+      void terminate(target, error);
+    }
     return entry.promise;
   }
 
-  async function ensure(input) {
+  async function ensure(input, expectedGeneration) {
+    if (generation !== expectedGeneration) throw new Error("经营贡献筛选服务正在重新加载");
     if (active?.dataVersion === input.dataVersion) return active;
-    if (active?.partitioned && input.partitionDir && !initializing) {
+    if (active?.partitioned && input.partitionDir) {
       try {
         return await refresh(active, input);
       } catch {
-        // 刷新失败时退回重新创建线程。
+        if (generation !== expectedGeneration) throw new Error("经营贡献筛选服务正在重新加载");
       }
-    }
-    if (initializing?.dataVersion === input.dataVersion) return initializing.ready;
-    if (initializing) {
-      await initializing.worker.terminate();
-      initializing = null;
     }
     const target = createTarget(input);
     initializing = target;
     try {
-      await target.ready;
+      await target.ready.promise;
+      if (generation !== expectedGeneration || target.closed) throw new Error("经营贡献筛选服务正在重新加载");
       const previous = active;
       active = target;
       initializing = null;
-      if (previous && previous !== target) await previous.worker.terminate();
+      if (previous && previous !== target) void terminate(previous, new Error("经营贡献筛选快照已更新"));
       return target;
     } catch (error) {
-      if (initializing === target) initializing = null;
-      await target.worker.terminate().catch(() => {});
+      await terminate(target, error);
       throw error;
     }
   }
 
   async function query(input) {
-    const target = await ensure(input);
-    const id = ++sequence;
-    const result = new Promise((resolve, reject) => target.pending.set(id, { resolve, reject }));
-    target.worker.postMessage({
-      type: "query",
-      id,
-      filters: input.filters || {},
-      scopes: input.scopes || {},
-      limits: input.limits || {},
-      queryType: input.queryType || "performance",
-      onlyRussia: input.onlyRussia !== false,
-      scope: input.scope || "",
-      params: input.params || {},
+    const requestedGeneration = generation;
+    // Serialize version changes and query dispatch. The worker receives each
+    // query after its own refresh and before the next version is dispatched.
+    const prepared = preparation.then(async () => {
+      const target = await ensure(input, requestedGeneration);
+      if (requestedGeneration !== generation || target.closed) throw new Error("经营贡献筛选服务正在重新加载");
+      const id = ++sequence;
+      const pending = { ...exchange(target, "经营贡献查询"), dataVersion: input.dataVersion };
+      target.pending.set(id, pending);
+      try {
+        target.worker.postMessage({
+          type: "query",
+          id,
+          filters: input.filters || {},
+          scopes: input.scopes || {},
+          limits: input.limits || {},
+          queryType: input.queryType || "performance",
+          onlyRussia: input.onlyRussia !== false,
+          scope: input.scope || "",
+          params: input.params || {},
+        });
+      } catch (error) {
+        target.pending.delete(id);
+        pending.reject(error);
+      }
+      return { result: pending.promise };
     });
+    preparation = prepared.then(() => {}, () => {});
+    const { result } = await prepared;
     return result;
   }
 
   async function close() {
+    generation += 1;
     const targets = [...new Set([active, initializing].filter(Boolean))];
-    active = null;
-    initializing = null;
-    await Promise.all(targets.map(async (target) => {
-      rejectPending(target, new Error("经营贡献筛选服务已关闭"));
-      await target.worker.terminate();
-    }));
+    await Promise.all(targets.map((target) => terminate(target, new Error("经营贡献筛选服务已关闭"))));
   }
 
   return { query, close };

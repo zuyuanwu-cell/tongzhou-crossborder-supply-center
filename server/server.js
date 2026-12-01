@@ -6439,28 +6439,47 @@ function recordCollectorEvidence(node, inputRows, resolved = []) {
 
 let qualityCycleRunning = null;
 let qualityCycleTimer = null;
+let qualityCycleError = "";
+let qualityLastStartedAt = 0;
+let qualityComparisonRetryAt = 0;
+const qualityViewIntervalMs = 20 * 60_000;
 
-/**
- * 数据质量巡检：判定最近几天每个店铺的数据状态，按需给采集节点下发补采命令。
- * act=false 只判定不下发（页面刷新用）。
- */
-async function runCollectorQualityCycle({ act = true, reason = "scheduled" } = {}) {
-  if (qualityCycleRunning) return qualityCycleRunning;
-  qualityCycleRunning = (async () => {
+function queueCollectorQualityCycle({ act = true, reason = "scheduled" } = {}) {
+  if (qualityCycleRunning) {
+    if (act) qualityCycleRunning.act = true;
+    if (reason === "manual") qualityCycleRunning.reason = reason;
+    return qualityCycleRunning;
+  }
+
+  qualityLastStartedAt = Date.now();
+  qualityCycleError = "";
+  const job = { act, reason, startedAt: new Date(qualityLastStartedAt).toISOString() };
+  qualityCycleRunning = job;
+  // Let the status response leave before starting synchronous reads or planning.
+  job.promise = new Promise((resolve) => setImmediate(resolve)).then(async () => {
     const settings = collectorQuality.settings();
     const today = new Date().toISOString().slice(0, 10);
     const metrics = shopDailyReportStore.listMetrics({ dateFrom: qualityAddDays(today, -(settings.legacyRefreshDays + 16)), dateTo: today });
     let systemDaily = [];
-    try {
-      const context = await shopDailyContext(directAuth, { dateFrom: qualityAddDays(today, -(settings.windowDays + 2)), dateTo: today });
-      systemDaily = context.systemDaily || [];
-    } catch (error) {
-      console.error("[collector-quality] miaoshou daily unavailable", error?.message || error);
+    let comparison = "unavailable";
+    if (Date.now() >= qualityComparisonRetryAt) {
+      try {
+        const context = await withTimeout(
+          shopDailyContext(directAuth, { dateFrom: qualityAddDays(today, -(settings.windowDays + 2)), dateTo: today }),
+          8_000, "妙手对账读取超时",
+        );
+        systemDaily = context.systemDaily || [];
+        comparison = "ok";
+      } catch (error) {
+        qualityComparisonRetryAt = Date.now() + 5 * 60_000;
+        console.warn("[collector-quality] comparison unavailable:", error?.message || error);
+      }
     }
+
     const evaluation = collectorQuality.evaluate({ metrics, systemDaily, storeIndex: collectorCenter.storeIndex() });
     const planned = collectorQuality.plan(evaluation, { activeCommands: (nodeId) => collectorCenter.activeCommands(nodeId, { source: "quality" }) });
     const created = [];
-    if (act && settings.autoBackfill) {
+    if (job.act && collectorQuality.settings().autoBackfill) {
       for (const action of planned.actions) {
         try {
           const command = collectorCenter.createCommand(action.nodeId, { type: "collect", storeIds: action.storeIds, dates: action.dates, mode: "upload", createdBy: "数据质量（自动）", source: "quality", note: action.note });
@@ -6472,13 +6491,20 @@ async function runCollectorQualityCycle({ act = true, reason = "scheduled" } = {
         }
       }
     }
-    collectorQuality.setLastCycle({ reason, actions: created.length, manual: planned.manual.length });
-    if (reason === "scheduled") collectorQuality.prune();
+    collectorQuality.setLastCycle({ reason: job.reason, actions: created.length, manual: planned.manual.length, comparison });
+    if (job.reason === "scheduled") collectorQuality.prune();
     return { evaluation, manual: planned.manual, actions: created };
-  })().finally(() => {
+  }).catch((error) => {
+    qualityCycleError = "本轮巡检未完成，请稍后重试。";
+    throw error;
+  }).finally(() => {
     qualityCycleRunning = null;
   });
-  return qualityCycleRunning;
+  return job;
+}
+
+function runCollectorQualityCycle(options) {
+  return queueCollectorQualityCycle(options).promise;
 }
 
 /** 采集写入后稍等再巡检一次（节点一轮采集写完、失败店铺尽快补采）。 */
@@ -6502,6 +6528,11 @@ function qualityPayload(result) {
     manual: result?.manual || evaluation?.manual || [],
     actions: collectorQuality.actions(40),
     lastCycle: collectorQuality.lastCycle(),
+    cycle: {
+      running: Boolean(qualityCycleRunning),
+      startedAt: qualityCycleRunning?.startedAt || "",
+      error: qualityCycleError,
+    },
   };
 }
 
@@ -13902,14 +13933,28 @@ const server = http.createServer(async (req, res) => {
       }
       // ---- 数据质量 ----
       if (url.pathname === "/api/collector/quality" && req.method === "GET") {
-        const stale = Date.now() - (Date.parse(collectorQuality.lastEvaluation()?.evaluatedAt || "") || 0) > 5 * 60 * 1000;
-        const result = stale || url.searchParams.get("refresh") === "1" ? await runCollectorQualityCycle({ act: false, reason: "view" }) : null;
-        sendJson(res, 200, qualityPayload(result));
+        const age = Date.now() - (Date.parse(collectorQuality.lastEvaluation()?.evaluatedAt || "") || 0);
+        const forced = url.searchParams.get("refresh") === "1";
+        if (age > qualityViewIntervalMs || forced) {
+          const retryDelay = forced ? 3_000 : 60_000;
+          if (!qualityCycleRunning && Date.now() - qualityLastStartedAt >= retryDelay) {
+            void runCollectorQualityCycle({ act: false, reason: "view" }).catch((error) => console.error("[collector-quality] view refresh failed", error));
+          }
+        }
+        sendJson(res, 200, qualityPayload());
         return;
       }
       if (url.pathname === "/api/collector/quality/run" && req.method === "POST") {
         if (!requireEdit()) return;
-        const result = await runCollectorQualityCycle({ act: true, reason: "manual" });
+        const alreadyRunning = Boolean(qualityCycleRunning);
+        const job = queueCollectorQualityCycle({ act: true, reason: "manual" });
+        if (url.searchParams.get("async") === "1") {
+          if (!alreadyRunning) appendActionLog(auth, "启动数据质量巡检", "collector_quality", "检查并补采", {});
+          void job.promise.catch((error) => console.error("[collector-quality] manual cycle failed", error));
+          sendJson(res, 202, qualityPayload());
+          return;
+        }
+        const result = await job.promise;
         appendActionLog(auth, "数据质量巡检", "collector_quality", `自动补采 ${result.actions.length} 个节点`, { actions: result.actions.length });
         sendJson(res, 200, { ...qualityPayload(result), created: result.actions });
         return;

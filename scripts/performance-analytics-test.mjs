@@ -13,6 +13,7 @@ import {
 } from "../server/performance-analytics.js";
 import { initPerformanceAnalyticsStore, legacyCorrectedOrders } from "../server/performance-analytics-db.js";
 import { createPerformanceAnalyticsQueryService } from "../server/performance-query-service.js";
+import { createPartitionCache, PARTITION_SCHEMA_VERSION } from "../server/performance-partitions.js";
 
 function runMaterializationWorker(workerData) {
   return new Promise((resolve, reject) => {
@@ -429,6 +430,28 @@ try {
   }
 } finally {
   rmSync(workerDirectory, { recursive: true, force: true });
+}
+
+const partitionDirectory = mkdtempSync(join(tmpdir(), "tz-performance-refresh-"));
+const refreshService = createPerformanceAnalyticsQueryService({ timeoutMs: 3000 });
+try {
+  const cache = createPartitionCache(partitionDirectory);
+  cache.ensure();
+  const metadata = cache.writePartition("2026-08-01", "fixture", [], { shopDay: [], skuDay: [] });
+  cache.writeIndex({ schema: PARTITION_SCHEMA_VERSION, partitions: { "2026-08-01": metadata } });
+  const query = (dataVersion) => refreshService.query({ dataVersion, partitionDir: partitionDirectory, queryType: "shop-daily" });
+  assert.equal((await query("v1")).dataVersion, "v1");
+  const requested = ["v2", "v3", "v3", "v4", "v2"];
+  const results = await Promise.all(requested.map(query));
+  assert.deepEqual(results.map((result) => result.dataVersion), requested);
+  const duringClose = [query("v5"), query("v6")];
+  const settled = Promise.allSettled(duringClose);
+  await refreshService.close();
+  assert.ok((await settled).every((result) => result.status === "rejected"));
+  assert.equal((await query("v7")).dataVersion, "v7");
+} finally {
+  await refreshService.close();
+  rmSync(partitionDirectory, { recursive: true, force: true });
 }
 
 console.log("performance analytics tests passed");

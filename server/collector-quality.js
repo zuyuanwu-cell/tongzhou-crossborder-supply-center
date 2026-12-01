@@ -250,7 +250,7 @@ export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayM
     }
   }
   let saveTimer = null;
-  let lastEvaluation = null;
+  let lastEvaluation = Array.isArray(state.lastEvaluation?.rows) ? state.lastEvaluation : null;
 
   function saveNow() {
     if (!stateFile) return;
@@ -640,6 +640,10 @@ export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayM
     },
     setLastCycle(info) {
       state.lastCycle = { at: isoNow(), ...info };
+      if (lastEvaluation) {
+        const { evaluatedAt, rows, stats, manual } = lastEvaluation;
+        state.lastEvaluation = { evaluatedAt, rows, stats, manual };
+      }
       scheduleSave();
     },
     lastCycle() {

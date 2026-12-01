@@ -115,9 +115,13 @@ try {
   // 设置
   assert.equal(quality.updateSettings({ autoBackfill: false, windowDays: 99 }).windowDays, 31);
   assert.deepEqual(quality.nodeSettings(), { pageCheck: true, screenshot: true });
+  quality.setLastCycle({ reason: "scheduled", actions: 0, manual: exhausted.manual.length, comparison: "unavailable" });
   quality.flush();
   const reloaded = createCollectorQuality({ dir, now: () => nowMs });
   assert.equal(reloaded.settings().autoBackfill, false);
+  assert.deepEqual(reloaded.lastEvaluation().stats, quality.lastEvaluation().stats);
+  assert.deepEqual(reloaded.lastEvaluation().manual, quality.lastEvaluation().manual);
+  assert.equal(reloaded.lastCycle().comparison, "unavailable");
   assert.equal(reloaded.evidenceDetail("k-qlev", yesterday).summary.pageCheck.status, "match");
 } finally {
   rmSync(dir, { recursive: true, force: true });

@@ -71,23 +71,41 @@ export function DataQuality({ canEdit = true }: { canEdit?: boolean }) {
   const [busy, setBusy] = React.useState("");
   const [filter, setFilter] = React.useState<"attention" | "all">("all");
   const [selected, setSelected] = React.useState<Selected | null>(null);
+  const pendingManualCycle = React.useRef("");
+  const loadSequence = React.useRef(0);
 
   const load = React.useCallback(async (refresh = false) => {
+    const sequence = ++loadSequence.current;
     try {
-      setData(await fetchCollectorQuality(refresh));
+      const result = await fetchCollectorQuality(refresh);
+      if (sequence !== loadSequence.current) return;
+      setData(result);
       setError("");
+      if (pendingManualCycle.current && !result.cycle?.running) {
+        const cycle = result.lastCycle;
+        if (result.cycle?.error || (cycle && cycle.at >= pendingManualCycle.current)) {
+          pendingManualCycle.current = "";
+          setNotice(result.cycle?.error || (cycle?.actions
+            ? `巡检完成，已向 ${cycle.actions} 个节点下发补采。`
+            : "巡检完成，本轮没有新增补采任务。"));
+        }
+      }
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "读取数据质量失败");
+      if (sequence === loadSequence.current) setError(loadError instanceof Error ? loadError.message : "读取数据质量失败");
     } finally {
-      setLoading(false);
+      if (sequence === loadSequence.current) setLoading(false);
     }
   }, []);
 
   React.useEffect(() => {
-    load();
-    const timer = window.setInterval(() => load(), 60_000);
-    return () => window.clearInterval(timer);
+    void load();
   }, [load]);
+
+  const running = Boolean(data?.cycle?.running);
+  React.useEffect(() => {
+    const timer = window.setInterval(() => void load(), running ? 3_000 : 60_000);
+    return () => window.clearInterval(timer);
+  }, [load, running]);
 
   async function act(key: string, fn: () => Promise<string | void>) {
     setBusy(key);
@@ -104,17 +122,18 @@ export function DataQuality({ canEdit = true }: { canEdit?: boolean }) {
 
   const runNow = () => act("run", async () => {
     const result = await runCollectorQuality();
+    loadSequence.current += 1;
+    setLoading(false);
     setData(result);
-    const created = result.created || [];
-    return created.length
-      ? `已检查完，给 ${created.length} 个节点下发了补采：${created.map((item) => `${item.nodeName}（${item.storeIds.length} 店，${item.note}）`).join("；")}`
-      : "已检查完，目前没有需要自动补采的数据。";
+    setError("");
+    pendingManualCycle.current = result.cycle?.startedAt || "";
+    return "已开始巡检，完成后会更新本页。";
   });
 
   const toggleAuto = () => act("auto", async () => {
     if (!data) return;
     const { settings } = await updateCollectorQualitySettings({ autoBackfill: !data.settings.autoBackfill });
-    setData({ ...data, settings });
+    setData((current) => current ? { ...current, settings } : current);
     return settings.autoBackfill ? "已开启自动补采。" : "已关闭自动补采（只检查、不下发）。";
   });
 
@@ -129,20 +148,22 @@ export function DataQuality({ canEdit = true }: { canEdit?: boolean }) {
   const yesterday = data?.stats?.yesterday || {};
   const latestTotal = Object.values(yesterday).reduce((sum, value) => sum + (value || 0), 0);
   const needFix = (yesterday.missing || 0) + (yesterday.error || 0) + (yesterday.incomplete || 0);
+  const hasSnapshot = Boolean(data?.evaluatedAt && data.stats);
+  const count = (value: number) => hasSnapshot ? value : "—";
 
   return (
     <div className="dq">
       <div className="dq-summary">
-        <div className="dq-card verified"><strong>{yesterday.verified || 0}</strong><span>昨天 已核验</span><small>与 Shopee 后台页面一致</small></div>
-        <div className="dq-card ok"><strong>{(yesterday.ok || 0) + (yesterday.warning || 0)}</strong><span>昨天 已采集</span><small>未核对或有提示</small></div>
-        <div className="dq-card pending"><strong>{(yesterday.pending || 0) + (yesterday.refresh || 0)}</strong><span>自动处理中</span><small>等出数 / 旧口径补采</small></div>
-        <div className={`dq-card ${needFix ? "bad" : ""}`}><strong>{needFix}</strong><span>昨天 缺失/有误</span><small>{latestTotal ? `共 ${latestTotal} 个店铺` : "—"}</small></div>
-        <div className={`dq-card ${data?.manual.length ? "bad" : "verified"}`}><strong>{data?.manual.length || 0}</strong><span>需要人工处理</span><small>其余由系统自动补采</small></div>
+        <div className="dq-card verified"><strong>{count(yesterday.verified || 0)}</strong><span>昨天 已核验</span><small>与 Shopee 后台页面一致</small></div>
+        <div className="dq-card ok"><strong>{count((yesterday.ok || 0) + (yesterday.warning || 0))}</strong><span>昨天 已采集</span><small>未核对或有提示</small></div>
+        <div className="dq-card pending"><strong>{count((yesterday.pending || 0) + (yesterday.refresh || 0))}</strong><span>自动处理中</span><small>等出数 / 旧口径补采</small></div>
+        <div className={`dq-card ${needFix ? "bad" : ""}`}><strong>{count(needFix)}</strong><span>昨天 缺失/有误</span><small>{latestTotal ? `共 ${latestTotal} 个店铺` : "—"}</small></div>
+        <div className={`dq-card ${data?.manual.length ? "bad" : "verified"}`}><strong>{count(data?.manual.length || 0)}</strong><span>需要人工处理</span><small>其余由系统自动补采</small></div>
       </div>
 
       <div className="dq-toolbar">
         <span className="cc-muted">
-          最近检查：{formatTime(data?.evaluatedAt)}{data?.lastCycle ? ` · 上次自动巡检 ${formatTime(data.lastCycle.at)}（下发 ${data.lastCycle.actions} 次补采）` : ""} · 每 20 分钟自动检查一次
+          最近检查：{formatTime(data?.evaluatedAt)}{data?.lastCycle ? ` · 上次完成 ${formatTime(data.lastCycle.at)}（下发 ${data.lastCycle.actions} 次补采）` : ""} · 每 20 分钟自动检查一次
           {data?.stats?.legacyCells ? ` · 另有 ${data.stats.legacyCells} 天的历史数据是旧口径访客，正在自动重采` : ""}
         </span>
         <div className="dq-toolbar-actions">
@@ -152,12 +173,14 @@ export function DataQuality({ canEdit = true }: { canEdit?: boolean }) {
               <ShieldCheck size={14} />自动补采：{data.settings.autoBackfill ? "开" : "关"}
             </button>
           ) : null}
-          {canEdit ? <button type="button" className="cc-btn primary" onClick={runNow} disabled={busy === "run"}><PlayCircle size={14} />{busy === "run" ? "检查中…" : "立即检查并补采"}</button> : null}
+          {canEdit ? <button type="button" className="cc-btn primary" onClick={runNow} disabled={busy === "run" || running}><PlayCircle size={14} />{busy === "run" || running ? "巡检中…" : "立即检查并补采"}</button> : null}
           <button type="button" className="cc-btn" onClick={() => load(true)}><RefreshCw size={14} />刷新</button>
         </div>
       </div>
 
-      {error ? <div className="cc-notice bad"><AlertTriangle size={15} />{error}</div> : null}
+      {error || data?.cycle?.error ? <div className="cc-notice bad"><AlertTriangle size={15} />{error || data?.cycle?.error}</div> : null}
+      {running ? <div className="cc-notice" role="status">{hasSnapshot ? "巡检正在后台运行，当前展示上次结果。" : "正在生成首份巡检结果。"}</div> : null}
+      {data?.lastCycle?.comparison === "unavailable" ? <div className="cc-notice" role="status">本轮已完成采集数据检查，妙手订单对账暂不可用。</div> : null}
       {notice ? <div className="cc-notice"><CheckCircle2 size={15} />{notice}<button type="button" onClick={() => setNotice("")}><X size={13} /></button></div> : null}
 
       {data?.manual.length ? (
@@ -211,7 +234,7 @@ export function DataQuality({ canEdit = true }: { canEdit?: boolean }) {
                 </tr>
               );
             })}
-            {!visibleRows.length ? <tr><td colSpan={dates.length + 2} className="cc-muted">{loading ? "读取中…" : filter === "attention" ? "所有店铺最近几天的数据都正常。" : "还没有采集数据。在采集电脑上登录同舟智数后会出现在这里。"}</td></tr> : null}
+            {!visibleRows.length ? <tr><td colSpan={dates.length + 2} className="cc-muted">{loading ? "读取中…" : !hasSnapshot ? "暂未取得巡检结果。" : filter === "attention" ? "所有店铺最近几天的数据都正常。" : "还没有采集数据。在采集电脑上登录同舟智数后会出现在这里。"}</td></tr> : null}
           </tbody>
         </table>
       </div>
