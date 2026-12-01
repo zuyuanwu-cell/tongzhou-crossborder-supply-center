@@ -46,7 +46,7 @@ import { normalizeWarehouseConnectionBindings, resolveWarehouseBinding, warehous
 import { collectWarehouseInventorySync } from "./warehouse-inventory-sync.js";
 import { addOpeningWarehouse, openingCaptureDate, openingSnapshotTimezone } from "./opening-inventory-snapshot.js";
 import { exportMonthlyConsumption, monthlyConsumptionExportPart } from "./monthly-consumption-export.js";
-import { buildMonthlyConsumption, mergeMonthlyCoverage, monthlyPeriod, recordMonthlyReturns, returnOrderKey } from "./overseas-monthly-consumption.js";
+import { buildMonthlyConsumption, mergeMonthlyCoverage, monthlyPeriod, readMonthlyReturnWindow, recordMonthlyReturns, returnOrderKey } from "./overseas-monthly-consumption.js";
 import { buildWmsPushTask, buildWmsWarehouseOptions, normalizeWmsPushStore, publicWmsPushTasks, recoverInterruptedWmsPushes, upsertWmsPushTask } from "./wms-stockup-push.js";
 import { authenticateLocalUser, createLocalUser, createSessionToken, jdyUserRecordData, jdyUserStatusData, normalizeRole, normalizeStoredUser, normalizeUiLocale, publicUser, userPermissionConfiguration, verifySessionToken } from "./user-auth.js";
 import { hasPermission, isWithinDataScope, normalizeDataScopes, projectCatalogProduct, projectProductBase, sanitizePermissionUpdate } from "./access-control.js";
@@ -4636,21 +4636,11 @@ function monthlyConsumptionPayload(auth, input) {
   const allowed = new Set(warehouses.map((warehouse) => warehouse.id));
   const opening = (cachedInventorySnapshots.openingSnapshots || []).find((snapshot) => snapshot.date === range.from);
   const openingRows = (opening?.rows || []).filter((item) => reconciliationWarehouseAllowed(item, allowed) && reconciliationSkuAllowed(item, scopes));
-  const shipmentWindows = {};
-  for (const job of cachedOrderSyncJobs.jobs || []) {
-    for (const result of job.results || []) {
-      if (!result.published || result.ok === false || !allowed.has(result.warehouseId)) continue;
-      for (const chunk of job.chunks || []) {
-        if (chunk.status !== "completed" || chunk.warehouseId !== result.warehouseId || !chunk.from || !chunk.to) continue;
-        shipmentWindows[result.warehouseId] = mergeMonthlyCoverage(shipmentWindows[result.warehouseId], { from: chunk.from, to: chunk.to });
-      }
-    }
-  }
   const sources = Object.fromEntries(warehouses.map((warehouse) => {
     const orders = (cachedOrdersSync.results || []).find((item) => item.warehouseId === warehouse.id);
     const returns = cachedOverseasInventoryReconciliation.warehouseStates?.[warehouse.id];
     return [warehouse.id, {
-      shipments: { windows: shipmentWindows[warehouse.id], syncedAt: orders?.lastSuccessfulAt || orders?.backgroundCompletedAt || "",
+      shipments: { windows: monthlyShipmentWindows(warehouse.id), syncedAt: orders?.lastSuccessfulAt || orders?.backgroundCompletedAt || "",
         error: orders?.ok === false || orders?.orderApiComplete === false || orders?.orderApiReachedPageLimit ? "最近一次出库同步未完整完成" : "" },
       returns: { windows: returns?.windows, syncedAt: returns?.syncedAt || "",
         error: returns?.error ? "最近一次退货同步未完整完成" : returns?.olderOpenIncomplete ? "部分较早的未结退货未更新" : "" },
@@ -4671,6 +4661,21 @@ function monthlyConsumptionPayload(auth, input) {
   return entry;
 }
 
+function monthlyShipmentWindows(warehouseId) {
+  const persisted = (cachedOrdersSync.results || []).find((row) => row.warehouseId === warehouseId)?.coverageWindows;
+  if (Array.isArray(persisted)) return persisted;
+  let windows = [];
+  for (const job of cachedOrderSyncJobs.jobs || []) {
+    if (!job.results?.some((row) => row.warehouseId === warehouseId && row.published && row.ok !== false)) continue;
+    for (const chunk of job.chunks || []) {
+      if (chunk.warehouseId === warehouseId && chunk.status === "completed" && chunk.from && chunk.to) {
+        windows = mergeMonthlyCoverage(windows, chunk);
+      }
+    }
+  }
+  return windows;
+}
+
 async function refreshOverseasReconciliationReturns(auth, input = {}, { buildPayload = true } = {}) {
   const period = ["week", "month", "quarter", "year", "custom"].includes(String(input.period)) ? String(input.period) : "month";
   const ranges = resolveOverseasReconciliationRanges({
@@ -4680,11 +4685,15 @@ async function refreshOverseasReconciliationReturns(auth, input = {}, { buildPay
     to: String(input.to || ""),
   });
   const dateFrom = ranges.previous.from;
-  const dateTo = ranges.current.to;
-  const chunks = splitReconciliationDateRange(dateFrom, dateTo);
+  const today = dateKeyInTimezone();
+  const dateTo = ranges.current.to > today ? today : ranges.current.to;
+  if (dateFrom > dateTo) throw new WarehouseReturnQueryError("invalid_input", "退货同步范围超出已发生日期。");
+  const requestedId = String(input.warehouseId || "").trim();
   const options = warehouseReturnOptions(auth);
   const optionIds = new Set(options.map((item) => item.id));
-  const targetConnections = warehouseConnections.filter((connection) => optionIds.has(String(connection.id || "")));
+  if (requestedId && !optionIds.has(requestedId)) throw new WarehouseReturnQueryError("forbidden", "当前账号无权同步该仓库退货。");
+  const targetConnections = warehouseConnections.filter((connection) => optionIds.has(String(connection.id || "")) &&
+    (!requestedId || connection.id === requestedId));
   const updates = new Map();
   let succeeded = 0;
   let failed = 0;
@@ -4693,27 +4702,35 @@ async function refreshOverseasReconciliationReturns(auth, input = {}, { buildPay
     const startedAt = new Date().toISOString();
     try {
       const orders = [];
-      let complete = true;
+      let windows = [];
       let pagesRead = 0;
-      for (const chunk of chunks) {
-        const result = await listWarehouseReturns(effectiveWarehouseReturnConnection(connection), {
-          warehouseId: connection.id,
-          ...chunk,
-        }, {
-          timeoutMs: Math.min(25_000, warehouseReturnQueryTimeoutMs),
-          maxPages: warehouseReturnQueryMaxPages,
-        });
-        orders.push(...(result.orders || []));
-        complete &&= result.complete !== false;
-        pagesRead += Number(result.pagesRead || 0);
+      let readError = "";
+      const isSea = connection.providerId === "sea_wms";
+      const read = (dateFrom, dateTo) => listWarehouseReturns(effectiveWarehouseReturnConnection(connection), {
+        warehouseId: connection.id, dateFrom, dateTo,
+      }, { timeoutMs: Math.min(25_000, warehouseReturnQueryTimeoutMs), maxPages: warehouseReturnQueryMaxPages });
+      for (const chunk of splitReconciliationDateRange(dateFrom, dateTo, isSea ? 7 : 90)) {
+        try {
+          const result = await readMonthlyReturnWindow(chunk.dateFrom, chunk.dateTo, read, isSea);
+          orders.push(...result.orders);
+          for (const window of result.windows) windows = mergeMonthlyCoverage(windows, window);
+          pagesRead += result.pagesRead;
+        } catch (error) {
+          readError = String(error?.message || error);
+          if (error?.code === "unconfigured") break;
+        }
       }
+      const complete = windows.some((window) => window.from <= dateFrom && window.to >= dateTo);
       let olderOpenIncomplete = false;
       if (complete && connection.providerId === "sea_wms") {
         const older = (cachedOverseasInventoryReconciliation.orders || []).filter((order) =>
           order.warehouseId === connection.id && !["draft", "cancelled"].includes(order.status) &&
           reconciliationDateKey(order.createdAt || order.submittedAt) < dateFrom &&
-          (order.items || []).some((item) => item.expectedQty > item.receivedQty ||
-            item.receivedQty > item.restockedQty + item.scrappedQty));
+          ([order.signedAt, order.completedAt].some((value) => {
+            const date = reconciliationDateKey(value);
+            return date && date >= dateFrom && date <= dateTo;
+          }) || (order.items || []).some((item) => item.expectedQty > item.receivedQty ||
+            item.receivedQty > item.restockedQty + item.scrappedQty)));
         const idByNumber = new Map(older.map((order) => [order.warehouseReturnId || order.id?.split(":").at(-1), order]));
         const ids = [...idByNumber.keys()].filter((id) => /^\d+$/.test(id || ""));
         olderOpenIncomplete = ids.length !== idByNumber.size || ids.length > 200;
@@ -4733,7 +4750,7 @@ async function refreshOverseasReconciliationReturns(auth, input = {}, { buildPay
         }
       }
       const uniqueOrders = [...new Map(orders.map((order) => [returnOrderKey(order), order]).filter(([key]) => key)).values()];
-      updates.set(connection.id, { orders: complete ? uniqueOrders : [], state: {
+      updates.set(connection.id, { orders: uniqueOrders, windows, state: {
         warehouseId: connection.id,
         warehouseName: connection.name,
         country: connection.country,
@@ -4745,12 +4762,12 @@ async function refreshOverseasReconciliationReturns(auth, input = {}, { buildPay
         pagesRead,
         complete,
         olderOpenIncomplete,
-        error: complete ? "" : "退货列表或明细未完整读取，保留上次成功数据",
+        error: complete ? "" : (readError || "部分日期未完整读取，保留之前核对通过的数据"),
       } });
       if (complete) succeeded += 1;
       else {
         failed += 1;
-        retryableFailed += 1;
+        if (!/requires an explicit warehouse_code/i.test(readError)) retryableFailed += 1;
       }
     } catch (error) {
       const errorMessage = error?.message || "WMS 退货事实同步失败。";
@@ -4772,10 +4789,10 @@ async function refreshOverseasReconciliationReturns(auth, input = {}, { buildPay
   const nextStates = { ...previous.warehouseStates };
   const byId = new Map((previous.orders || []).map((order) => [returnOrderKey(order), order]).filter(([key]) => key));
   let monthlyHistory = previous.monthlyHistory || {};
-  for (const [id, { orders, state }] of updates) {
+  for (const [id, { orders, windows, state }] of updates) {
     const last = nextStates[id];
     if (last?.attemptedAt > state.attemptedAt) continue;
-    if (state.complete) {
+    if (state.complete || orders.length || windows?.length) {
       const observedAt = state.syncedAt;
       if (!last?.windows) {
         monthlyHistory = recordMonthlyReturns(monthlyHistory,
@@ -4788,7 +4805,7 @@ async function refreshOverseasReconciliationReturns(auth, input = {}, { buildPay
         if (!saved?.updatedAt || !order.updatedAt || order.updatedAt >= saved.updatedAt) byId.set(key, order);
       }
       monthlyHistory = recordMonthlyReturns(monthlyHistory, orders.map((order) => byId.get(returnOrderKey(order))), observedAt);
-      nextStates[id] = { ...state, windows: mergeMonthlyCoverage(last?.windows, { from: dateFrom, to: dateTo }) };
+      nextStates[id] = { ...state, windows: windows.reduce(mergeMonthlyCoverage, last?.windows || []) };
     } else {
       const { syncedAt, from, to, ...failure } = state;
       nextStates[id] = { ...last, ...failure, attemptedFrom: dateFrom, attemptedTo: dateTo };
@@ -4802,6 +4819,7 @@ async function refreshOverseasReconciliationReturns(auth, input = {}, { buildPay
   invalidateDerivedResponses();
   const refresh = {
     targets: targetConnections.length,
+    ...(requestedId ? { warehouseId: requestedId } : {}),
     succeeded,
     failed,
     retryableFailed,
@@ -7301,7 +7319,7 @@ async function syncCompleteOrderRange(connection, from, to) {
   };
 }
 
-function mergeWarehouseOrderCache(connection, result, days, replaceOrders = true, mergeWindow = null, persist = true) {
+function mergeWarehouseOrderCache(connection, result, days, replaceOrders = true, mergeWindow = null, persist = true, coverageWindow = null) {
   const warehouseId = result.warehouseId || connection.id;
   const orderMeta = orderSyncMetaFromResult(result);
   const previousResult = (cachedOrdersSync.results || []).find((item) => item.warehouseId === warehouseId || item.warehouseId === connection.id);
@@ -7330,6 +7348,9 @@ function mergeWarehouseOrderCache(connection, result, days, replaceOrders = true
     lastSuccessfulAt: snapshot.published
       ? completedAt
       : previousResult?.lastSuccessfulAt || previousResult?.backgroundCompletedAt || cachedOrdersSync.syncedAt || "",
+    coverageWindows: snapshot.published && coverageWindow
+      ? mergeMonthlyCoverage(mergeWindow ? monthlyShipmentWindows(warehouseId) : [], coverageWindow)
+      : monthlyShipmentWindows(warehouseId),
     ...orderMeta,
   });
 
@@ -7675,7 +7696,8 @@ async function runOrderSyncJob(jobId) {
     // A complete order snapshot is tens of megabytes. Persist once after all
     // warehouses finish instead of serializing the same snapshot per warehouse;
     // repeated full writes used to pause every HTTP endpoint for long periods.
-    const publishedSnapshot = mergeWarehouseOrderCache(connection, result, job.days, replaceOrders, mergeWindow, false);
+    const coverageWindow = chunks.length ? { from: chunks[0].from, to: chunks.at(-1).to } : null;
+    const publishedSnapshot = mergeWarehouseOrderCache(connection, result, job.days, replaceOrders, mergeWindow, false, coverageWindow);
     job.results = [
       ...(job.results || []).filter((item) => item.warehouseId !== connection.id && item.warehouseId !== result.warehouseId),
       {
@@ -15336,6 +15358,7 @@ const server = http.createServer(async (req, res) => {
       const job = createOrderSyncJob({
         days: payload.days || 90,
         warehouseIds,
+        incremental: payload.preserveHistory === true,
       });
       startOrderSyncJob(job);
       const selectedNames = job.warehouseIds

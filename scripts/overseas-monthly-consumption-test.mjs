@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { strFromU8, unzipSync } from "fflate";
 import { addOpeningWarehouse, openingCaptureDate } from "../server/opening-inventory-snapshot.js";
-import { buildMonthlyConsumption, mergeMonthlyCoverage, recordMonthlyReturns } from "../server/overseas-monthly-consumption.js";
+import { buildMonthlyConsumption, mergeMonthlyCoverage, readMonthlyReturnWindow, recordMonthlyReturns } from "../server/overseas-monthly-consumption.js";
 import { exportMonthlyConsumption, monthlyConsumptionExportPart } from "../server/monthly-consumption-export.js";
 import { normalizeSeaReturnOrder, normalizeYunReturnOrder } from "../server/warehouse-return-query.js";
 import { normalizeYunOrderRows } from "../server/wms-adapters.js";
@@ -27,6 +27,16 @@ assert.deepEqual(recordMonthlyReturns(history, [pending], "2026-11-30T17:00:00Z"
 const windows = mergeMonthlyCoverage([{ from: "2026-10-01", to: "2026-11-30" }], { from: "2026-12-01", to: "2026-12-05" });
 assert.deepEqual(windows, [{ from: "2026-10-01", to: "2026-12-05" }]);
 
+const queried = [];
+const divided = await readMonthlyReturnWindow("2026-11-27", "2026-11-30", async (from, to) => {
+  queried.push([from, to]);
+  return { complete: from === to && from !== "2026-11-30", pagesRead: 1, orders: [{ from, to }] };
+}, true);
+assert.equal(queried.length, 7);
+assert.deepEqual(divided.orders.map((row) => row.from), ["2026-11-27", "2026-11-28", "2026-11-29"]);
+assert.equal(divided.windows.length, 3);
+assert.equal(divided.pagesRead, 7);
+
 const world = {
   warehouses: [pickup],
   orders: [ship, ship, { ...ship, orderId: "other", lineId: "other", outboundType: "replacement", quantity: 3 },
@@ -49,6 +59,15 @@ assert.equal(tracked.rows[0].openingQty, 80);
 assert.equal(tracked.shipments.length, 2);
 assert.equal(tracked.returns.length, 1);
 assert.equal(tracked.exceptions.length, 1);
+const legacyBeforeMonth = {
+  ...processed, id: "sea_wms:sea:99", warehouseReturnId: "99", returnOrderNumber: "OLD",
+  createdAt: "2026-09-01", submittedAt: "2026-09-01", completedAt: "2026-09-05",
+  items: processed.items.map(({ monthly, ...item }) => item),
+};
+const legacyNoise = buildMonthlyConsumption({ ...world, month: "2026-11", mode: "warehouse",
+  returnOrders: [...world.returnOrders, legacyBeforeMonth] });
+assert.equal(legacyNoise.exceptions.filter((row) => row.returnNo === "OLD").length, 0);
+
 const november = buildMonthlyConsumption({ ...world, month: "2026-11", mode: "warehouse" });
 assert.equal(november.summary.awaitingReceipt, 5);
 assert.equal(november.summary.received, 0);

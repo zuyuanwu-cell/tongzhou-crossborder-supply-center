@@ -58,6 +58,7 @@ function returnObservation(order, observedAt) {
     returnOrderNumber: text(order.returnOrderNumber),
     trackingNumber: text(order.trackingNumber),
     initiatedAt: text(order.submittedAt || order.createdAt),
+    completedAt: text(order.completedAt),
     cancelledAt: text(order.cancelledAt),
     lines: lines.map((line) => ({ ...line, ambiguous: counts.get(line.identity) > 1 })),
   };
@@ -76,6 +77,23 @@ export function recordMonthlyReturns(history, orders, observedAt) {
     result[id] = { ...entry, versions: [...entry.versions, next] };
   }
   return result;
+}
+
+export async function readMonthlyReturnWindow(from, to, read, splitIncomplete) {
+  const result = await read(from, to);
+  if (result.complete !== false) {
+    return { orders: result.orders || [], pagesRead: result.pagesRead || 0, windows: [{ from, to }] };
+  }
+  if (!splitIncomplete || from >= to) return { orders: [], pagesRead: result.pagesRead || 0, windows: [] };
+  const days = Math.floor((Date.parse(to) - Date.parse(from)) / 86_400_000);
+  const middle = addBusinessDays(from, Math.floor(days / 2));
+  const left = await readMonthlyReturnWindow(from, middle, read, true);
+  const right = await readMonthlyReturnWindow(addBusinessDays(middle, 1), to, read, true);
+  return {
+    orders: [...left.orders, ...right.orders],
+    pagesRead: (result.pagesRead || 0) + left.pagesRead + right.pagesRead,
+    windows: [...left.windows, ...right.windows],
+  };
 }
 
 export function mergeMonthlyCoverage(windows, window) {
@@ -272,6 +290,9 @@ export function buildMonthlyConsumption({
       return;
     }
     if (mode === "warehouse" && date(version.initiatedAt) >= period.until) return;
+    const completed = date(version.completedAt);
+    if (mode === "warehouse" && !relevant && completed && completed < period.from && !line.receivedAt &&
+      ["restocked", "scrapped", "mixed"].includes(version.status) && line.received == null) return;
     if (mode === "warehouse" && inactive(version.status) && !line.received && versions.every((item) => inactive(item.status))) return;
     if (mode === "warehouse" && !relevant && date(version.observedAt) < period.from &&
       (inactive(version.status) || (line.received >= line.expected && line.restocked != null && line.scrapped != null &&
