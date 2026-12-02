@@ -195,6 +195,40 @@ try {
   assert.deepEqual(store.get("vendor").lines, vendorRent);
   assert.equal(store.get("vendor").history.filter((entry) => entry.kind === "line").length, 1);
 
+  let accountNow = now;
+  let accountStockReads = 0;
+  let accountShipmentReads = 0;
+  const account = { ...vendor, id: "independent-account", rentAccountScope: true };
+  const accountScheduler = createWarehouseRentSync({
+    getConnections: () => [account], getInventory: () => [], rentStore: store, historyFrom: "2026-12-01",
+    enabledIds: new Set([account.id]), now: () => accountNow, readBills: async () => ({ bills: [] }),
+    readStock: async () => {
+      accountStockReads += 1;
+      return {
+        ok: true, products: [{ sku: "SKU-A", name: "商品 A" }],
+        inventory: [{ warehouseId: account.id, sku: "SKU-A", providerWarehouseCode: "DD001", availableQty: 1 }],
+      };
+    },
+    readShipments: async (_connection, from, to) => {
+      accountShipmentReads += 1;
+      if (to !== "2026-12-01") return { ok: true, orders: [{ warehouseId: "other" }] };
+      assert.equal(from, "2026-11-02");
+      return { ok: true, orders: [{ warehouseId: account.id, sku: "SKU-A", quantity: 1, receiverName: "unused" }] };
+    },
+  });
+  await accountScheduler.run();
+  await accountScheduler.run();
+  assert.equal(accountStockReads, 1);
+  assert.equal(accountShipmentReads, 1);
+  const collected = store.get(account.id);
+  assert.equal(collected.accountStock.rows[0].providerWarehouseCode, "");
+  assert.equal(collected.accountStock.rows[0].name, "商品 A");
+  assert.equal(collected.accountShipments.rows[0].receiverName, undefined);
+  accountNow = new Date(now.getTime() + 86_400_000);
+  await accountScheduler.run();
+  assert.equal(store.get(account.id).accountShipments.window.to, "2026-12-01");
+  assert.match(store.get(account.id).accountShipmentsError, /结算账户不符/);
+
   const calls = [];
   const connections = ["a", "b"].map((id) => ({ id, providerId: "yunwms_ru", country: "俄罗斯" }));
   const scheduler = createWarehouseRentSync({

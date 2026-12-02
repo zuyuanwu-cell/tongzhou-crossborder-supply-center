@@ -5227,27 +5227,36 @@ function activeInventoryValueWarehouseOptions(auth = directAuth) {
   });
 }
 
+function rentAccountWarehouseCode(connection) {
+  return connection.providerId === "yunwms_ru" && !connection.warehouseCode
+    && warehouseRentSyncIds.has(connection.id) ? warehouseRentCodes.get(connection.id) : "";
+}
+
 function slowMovingRiskContext(auth) {
   const scopes = normalizeDataScopes(auth.user?.dataScopes);
   const available = new Set(activeInventoryValueWarehouseOptions(auth).map((row) => row.value));
   const inventoryResults = new Map((cachedWarehouseSync.results || []).map((row) => [row.warehouseId, row]));
   const orderResults = new Map((cachedOrdersSync.results || []).map((row) => [row.warehouseId, row]));
+  const accountFacts = new Map();
   const warehouses = overseasReconciliationWarehouses(auth)
     .filter((warehouse) => available.has(warehouse.id) && ["yunwms_ru", "sea_wms"].includes(warehouse.providerId))
     .map((warehouse) => {
       const connection = warehouseConnections.find((row) => row.id === warehouse.id);
+      const accountCode = rentAccountWarehouseCode(connection);
+      const account = accountCode ? warehouseRentStore.get(warehouse.id) : null;
+      if (account) accountFacts.set(warehouse.id, account);
       const stock = inventoryResults.get(warehouse.id);
       const orders = orderResults.get(warehouse.id);
       return {
         ...warehouse,
         names: [warehouse.name, warehouse.id, connection.warehouseCode, connection.warehouseId, connection.resolvedWarehouseId],
-        inventoryAt: stock?.ok && !stock.stale && !stock.skipped ? cachedWarehouseSync.syncedAt : "",
-        orderAt: orders?.lastSuccessfulAt || orders?.backgroundCompletedAt || "",
-        shipmentWindows: monthlyShipmentWindows(warehouse.id),
+        inventoryAt: account ? account.accountStock?.at || "" : stock?.ok && !stock.stale && !stock.skipped ? cachedWarehouseSync.syncedAt : "",
+        orderAt: account ? account.accountShipments?.at || "" : orders?.lastSuccessfulAt || orders?.backgroundCompletedAt || "",
+        shipmentWindows: account ? [account.accountShipments?.window].filter(Boolean) : monthlyShipmentWindows(warehouse.id),
         disputedShipmentMonths: Object.keys(orders?.reportCoverageDisputes || {}).filter((month) => orders.reportCoverageDisputes[month]?.reason),
         skuAllowed: (sku) => reconciliationSkuAllowed({ sku }, scopes),
         rentNote: warehouse.providerId === "sea_wms" ? "已定位仓储账单，待开通明细读取授权"
-          : !connection.warehouseCode ? "待核对 WMS 仓库代码" : warehouseRentSyncIds.has(warehouse.id) ? "等待 WMS 仓租同步" : "等待启用仓租同步，可导入仓库账单",
+          : !(connection.warehouseCode || accountCode) ? "待核对 WMS 仓库代码" : warehouseRentSyncIds.has(warehouse.id) ? "等待 WMS 仓租同步" : "等待启用仓租同步，可导入仓库账单",
       };
     });
   return {
@@ -5259,9 +5268,12 @@ function slowMovingRiskContext(auth) {
     getData: () => {
       const ids = new Set(warehouses.map((row) => row.id));
       const today = dateKeyInTimezone();
+      const independentAccounts = [...accountFacts.values()];
+      const stock = (cachedWarehouseSync.inventory || []).filter((row) => ids.has(row.warehouseId) && !accountFacts.has(row.warehouseId));
+      const orders = (cachedOrdersSync.orders || []).filter((row) => ids.has(row.warehouseId) && !accountFacts.has(row.warehouseId));
       return {
-        inventory: buildInventorySnapshotRows((cachedWarehouseSync.inventory || []).filter((row) => ids.has(row.warehouseId))),
-        orders: (cachedOrdersSync.orders || []).filter((row) => ids.has(row.warehouseId)),
+        inventory: buildInventorySnapshotRows(stock.concat(independentAccounts.flatMap((account) => account.accountStock?.rows || []))),
+        orders: orders.concat(independentAccounts.flatMap((account) => account.accountShipments?.rows || [])),
         reviewOrders: new Set(shopDailyReportStore.listReviewOrders({ dateFrom: addBusinessDays(today, -120) })
           .map((row) => normalizeReturnIdentifier(row.orderNo)).filter(Boolean)),
         ...createInventoryValuationResolver(cachedProducts, performanceAnalyticsStore.listSupplementalProductCosts(), performanceAnalyticsStore.listExchangeRates()),
@@ -5276,10 +5288,10 @@ const slowMovingRiskApi = createSlowMovingRiskApi({
 });
 const warehouseRentSync = createWarehouseRentSync({
   getConnections: () => warehouseConnections.map((connection) => {
-    const code = warehouseRentCodes.get(connection.id);
-    if (!code || connection.providerId !== "yunwms_ru" || connection.warehouseCode) return connection;
+    const code = rentAccountWarehouseCode(connection);
+    if (!code) return connection;
     // Some sellers keep separate WMS accounts at the same physical warehouse.
-    return { ...connection, warehouseCode: code };
+    return { ...connection, warehouseCode: code, rentAccountScope: true };
   }),
   getInventory: () => cachedWarehouseSync.inventory || [],
   rentStore: warehouseRentStore, enabledIds: warehouseRentSyncIds, historyFrom: process.env.WMS_RENT_HISTORY_FROM,

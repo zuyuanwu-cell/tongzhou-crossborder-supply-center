@@ -1,10 +1,10 @@
 import { addBusinessDays, dateKeyInTimezone } from "./date-time.js";
 import { monthlyWarehouseTimezone } from "./overseas-monthly-consumption.js";
 import { rentBillKey, rentDay, rentSku } from "./slow-moving-risk.js";
-import { openYunWarehouseRentDetails, readYunRentInventoryLots, readYunWarehouseRentBills } from "./wms-adapters.js";
+import { openYunWarehouseRentDetails, readYunRentInventoryLots, readYunWarehouseRentBills, syncYunWmsOrdersRange, syncYunWmsWarehouse } from "./wms-adapters.js";
 
 export function createWarehouseRentSync({ getConnections, getInventory, rentStore, enabledIds, historyFrom, now = () => new Date(), readBills = readYunWarehouseRentBills, readLots = readYunRentInventoryLots,
-  openDetails = openYunWarehouseRentDetails }) {
+  openDetails = openYunWarehouseRentDetails, readStock = syncYunWmsWarehouse, readShipments = syncYunWmsOrdersRange }) {
   let nextWarehouse = 0;
   let running = false;
   async function fetchRange(connection, from, to, depth = 0) {
@@ -64,6 +64,45 @@ export function createWarehouseRentSync({ getConnections, getInventory, rentStor
     }, { source: "wms", at });
   }
 
+  async function syncAccountFacts(connection, today, at) {
+    if (!connection.rentAccountScope) return;
+    const state = rentStore.get(connection.id);
+    const metadata = {};
+    if (state.accountStock?.day !== today) {
+      try {
+        const result = await readStock(connection);
+        if (!result.ok || result.inventory.some((row) => row.warehouseId !== connection.id)) throw new Error("云仓库存与结算账户不符。");
+        // A physical warehouse shared by two sellers cannot select the other seller's cost table.
+        const names = new Map(result.products.map((row) => [rentSku(row.sku), row.name]));
+        const rows = result.inventory.map((row) => ({ ...row, providerWarehouseCode: "", name: names.get(rentSku(row.sku)) }));
+        metadata.accountStock = { at, day: today, rows };
+        metadata.accountStockError = "";
+      } catch (error) {
+        metadata.accountStockError = error.message || "云仓结算账户库存读取失败。";
+      }
+    }
+    const to = addBusinessDays(today, -1);
+    if (state.accountShipments?.window?.to !== to) {
+      const from = addBusinessDays(to, -29);
+      try {
+        const result = await readShipments(connection, from, to);
+        if (!result.ok || result.orders.some((row) => row.warehouseId !== connection.id)) throw new Error("云仓出库与结算账户不符。");
+        const rows = result.orders.map(({ warehouseId, providerId, sku, orderNo, orderId, lineId, externalOrderNo,
+          status, outboundType, platform, verifiedShippedAt, shippedAt, createdAt, quantity }) => ({
+          warehouseId, providerId, sku, orderNo, orderId, lineId, externalOrderNo, status,
+          outboundType, platform, verifiedShippedAt, shippedAt, createdAt, quantity,
+        }));
+        metadata.accountShipments = { at, window: { from, to }, rows };
+        metadata.accountShipmentsError = "";
+      } catch (error) {
+        metadata.accountShipmentsError = error.message || "云仓结算账户出库读取失败。";
+      }
+    }
+    if (Object.entries(metadata).some(([key, value]) => value !== state[key])) {
+      rentStore.update(connection.id, { metadata }, { source: "wms", at });
+    }
+  }
+
   async function sync(connection) {
     const instant = now();
     const timezone = monthlyWarehouseTimezone(connection);
@@ -71,6 +110,7 @@ export function createWarehouseRentSync({ getConnections, getInventory, rentStor
     const localHour = Number(new Intl.DateTimeFormat("en-GB", { timeZone: timezone, hour: "2-digit", hourCycle: "h23" }).format(instant));
     const syncDay = localHour >= 9 ? today : addBusinessDays(today, -1);
     const at = instant.toISOString();
+    await syncAccountFacts(connection, today, at);
     const start = rentDay(historyFrom) || addBusinessDays(today, -365);
     const state = rentStore.get(connection.id);
     const refresh = state.lastRecentDay !== syncDay;
@@ -104,7 +144,8 @@ export function createWarehouseRentSync({ getConnections, getInventory, rentStor
     const latest = rentStore.get(connection.id);
     const customerCodes = Array.from(new Set(latest.bills.map((row) => row.customerCode).filter(Boolean)));
     if (customerCodes.length !== 1) return;
-    const current = new Set(getInventory().filter((item) => item.warehouseId === connection.id
+    const inventory = connection.rentAccountScope && latest.accountStock ? latest.accountStock.rows : getInventory();
+    const current = new Set(inventory.filter((item) => item.warehouseId === connection.id
       && Number(item.availableQty || 0) + Number(item.lockedQty || 0) > 0).map((item) => rentSku(item.sku)));
     const observed = new Set(latest.lots.filter((lot) => lot.observedOn >= today).map((lot) => lot.sku));
     const retryAt = { ...latest.lotRetryAt };
@@ -136,7 +177,8 @@ export function createWarehouseRentSync({ getConnections, getInventory, rentStor
   async function run() {
     if (running) return { skipped: true };
     const targets = getConnections().filter((connection) => connection.providerId === "yunwms_ru"
-      && enabledIds.has(connection.id) && !["已停用", "disabled", "inactive"].includes(connection.status));
+      && enabledIds.has(connection.id) && !["已停用", "disabled", "inactive"].includes(connection.status))
+      .sort((left, right) => Number(Boolean(right.rentAccountScope)) - Number(Boolean(left.rentAccountScope)));
     if (!targets.length) return { skipped: true };
     const connection = targets[nextWarehouse % targets.length];
     nextWarehouse += 1;
