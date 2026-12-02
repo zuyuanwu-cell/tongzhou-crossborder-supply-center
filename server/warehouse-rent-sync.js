@@ -106,26 +106,31 @@ export function createWarehouseRentSync({ getConnections, getInventory, rentStor
     if (customerCodes.length !== 1) return;
     const current = new Set(getInventory().filter((item) => item.warehouseId === connection.id
       && Number(item.availableQty || 0) + Number(item.lockedQty || 0) > 0).map((item) => rentSku(item.sku)));
-    const checked = { ...latest.lotChecked };
-    const candidates = Array.from(new Set(latest.lines.map((line) => line.sku)))
-      .filter((sku) => current.has(sku) && checked[sku] !== today).slice(0, 12);
-    for (const sku of candidates) {
-      const earliest = latest.lines.filter((row) => row.sku === sku)
-        .reduce((day, row) => row.shelvedOn && row.shelvedOn < day ? row.shelvedOn : day, start);
-      checked[sku] = today;
-      const metadata = { lotChecked: { ...checked } };
+    const observed = new Set(latest.lots.filter((lot) => lot.observedOn >= today).map((lot) => lot.sku));
+    const retryAt = { ...latest.lotRetryAt };
+    const priorities = new Map();
+    for (const line of latest.lines) {
+      if (!current.has(line.sku) || observed.has(line.sku) || retryAt[line.sku] > at) continue;
+      const entry = priorities.get(line.sku) || { sku: line.sku, day: start, rent: 0 };
+      entry.rent += line.amount;
+      if (line.shelvedOn && line.shelvedOn < entry.day) entry.day = line.shelvedOn;
+      priorities.set(line.sku, entry);
+    }
+    const candidates = [...priorities.values()].sort((a, b) => b.rent - a.rent).slice(0, observed.size ? 12 : 24);
+    const lots = [];
+    const lotSkus = [];
+    for (const { sku, day } of candidates) {
       try {
-        const lots = await readLots(connection, { customerCode: customerCodes[0], sku, from: earliest, to: today });
-        const active = rentStore.get(connection.id).lots.filter((lot) => lot.sku === sku);
-        if (active.some((lot) => lot.source === "excel" && lot.observedOn >= today)) {
-          rentStore.update(connection.id, { metadata }, { source: "wms", at });
-          continue;
-        }
-        rentStore.update(connection.id, { lots, lotSkus: [sku], metadata }, { source: "wms", at });
+        const read = await readLots(connection, { customerCode: customerCodes[0], sku, from: day, to: today });
+        if (!read.length) throw new Error("云仓未返回在库批次。");
+        lots.push(...read);
+        lotSkus.push(sku);
+        delete retryAt[sku];
       } catch {
-        rentStore.update(connection.id, { metadata }, { source: "wms", at });
+        retryAt[sku] = new Date(Date.parse(at) + 20 * 60_000).toISOString();
       }
     }
+    if (candidates.length) rentStore.update(connection.id, { lots, lotSkus, metadata: { lotRetryAt: retryAt } }, { source: "wms", at });
   }
 
   async function run() {

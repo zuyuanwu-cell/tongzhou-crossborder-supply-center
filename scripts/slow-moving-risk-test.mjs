@@ -9,7 +9,7 @@ import { workbookFromSheets } from "../server/monthly-consumption-export.js";
 import { createSlowMovingRiskApi } from "../server/slow-moving-risk-api.js";
 import { decodeWarehouseRentWorksheet, prepareWarehouseRentImport, createWarehouseRentStore, rentImportHeaders } from "../server/warehouse-rent-store.js";
 import { createWarehouseRentSync } from "../server/warehouse-rent-sync.js";
-import { readYunWarehouseRentBills } from "../server/wms-adapters.js";
+import { readYunRentInventoryLots, readYunWarehouseRentBills } from "../server/wms-adapters.js";
 import { parseXlsx } from "../server/xlsx-lite.js";
 import { decodeYunDailyRentWorkbook } from "../server/yun-warehouse-rent-detail.js";
 
@@ -234,6 +234,23 @@ try {
   const result = await call(3);
   assert.deepEqual(result.bills.map((row) => row.confirmed), [true, false]);
   await assert.rejects(() => call(5), /其他仓库/);
+  const batchQuery = { customerCode: "CLIENT", sku: "SKU-A", from: "2026-01-01", to: "2026-12-01" };
+  const mockBatch = (productSku, warehouseDesc = "DD001") => {
+    globalThis.fetch = async () => ({
+      ok: true,
+      text: async () => "<response>" + JSON.stringify({ ask: "Success", nextPage: false, data: [{
+        warehouseDesc, customer_code: "CLIENT", productSku, roCode: "R1", fifoTime: "2026-02-01 10:00:00",
+        status: "1", type: "0", inUsed: "10", outQuantity: "2", holdStatus: "0",
+      }] }) + "</response>",
+    });
+  };
+  mockBatch("CLIENT-SKU-A");
+  const lots = await readYunRentInventoryLots(yun, batchQuery);
+  assert.deepEqual(lots.map(row => [row.sku, row.availableQty, row.qty]), [["SKU-A", 8, 10]]);
+  mockBatch("OTHER-SKU-A");
+  await assert.rejects(() => readYunRentInventoryLots(yun, batchQuery), /返回范围/);
+  mockBatch("CLIENT-SKU-A", "DD002");
+  await assert.rejects(() => readYunRentInventoryLots(yun, batchQuery), /返回范围/);
 } finally {
   globalThis.fetch = originalFetch;
 }

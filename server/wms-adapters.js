@@ -2579,8 +2579,10 @@ export async function readYunRentInventoryLots(connection, { customerCode, sku, 
     });
     if (String(payload.ask).toLowerCase() !== "success" || !Array.isArray(payload.data)) throw new Error("云仓批次库存接口不可用。");
     for (const row of payload.data) {
-      if (firstText(row.warehouseDesc).toUpperCase() !== warehouseCode.toUpperCase() ||
-        firstText(row.customer_code) !== customerCode || firstText(row.productSku).toUpperCase() !== sku) {
+      const returnedSku = firstText(row.productSku).toUpperCase();
+      const sameSku = returnedSku === sku || returnedSku === customerCode.toUpperCase() + "-" + sku;
+      if (firstText(row.warehouseDesc).toUpperCase() !== warehouseCode.toUpperCase()
+        || firstText(row.customer_code) !== customerCode || !sameSku) {
         throw new Error("云仓批次库存返回范围与请求不一致。");
       }
       if (String(row.status) !== "1" || String(row.type) !== "0") continue;

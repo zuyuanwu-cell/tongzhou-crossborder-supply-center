@@ -8962,8 +8962,8 @@ function registerBackgroundSyncTasks() {
     run: () => runThenQueueHermesPatrol(runScheduledInventorySync, "warehouse-inventory"),
   });
   external("wms", {
-    id: "warehouse-rent-detail",
-    label: "海外仓仓租账单及 SKU 明细",
+    id: "warehouse-rent-and-lots",
+    label: "海外仓仓租明细及在库批次",
     enabled: warehouseRentSyncIds.size > 0,
     priority: 61,
     intervalMs: 8 * minute,
