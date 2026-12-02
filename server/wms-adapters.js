@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { fetch as undiciFetch } from "undici";
 import { addBusinessDays, dateKeyInTimezone } from "./date-time.js";
+import { decodeYunDailyRentWorkbook } from "./yun-warehouse-rent-detail.js";
 
 if (!globalThis.fetch) globalThis.fetch = undiciFetch;
 
@@ -2530,6 +2531,41 @@ export async function readYunWarehouseRentBills(connection, from, to) {
   }
   if (!complete) throw Object.assign(new Error("云仓仓租列表未完整读取，需缩短查询区间。"), { code: "rent_page_limit" });
   return { bills: [...entries.values()] };
+}
+
+export async function openYunWarehouseRentDetails(connection) {
+  let session;
+  try {
+    session = await createYunWebSession(yunCredentials(connection));
+  } catch {
+    throw new Error("当前云仓授权未能建立仓租明细会话。");
+  }
+  const directory = new URL("/fee/wh-inventory-storage/", session.origin);
+  const endpoint = new URL("download-detail", directory);
+  return async (bill) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), wmsTimeoutMs());
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST", redirect: "manual", signal: controller.signal,
+        headers: { Cookie: session.cookies, Referer: directory.href, "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ code: bill.billNo }),
+      });
+      if (!response.ok || !response.headers.get("content-type")?.includes("spreadsheetml")) {
+        throw new Error("云仓没有返回授权的仓租明细文件。");
+      }
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of response.body) {
+        size += chunk.byteLength;
+        if (size > 10 * 1024 * 1024) throw new Error("云仓日账单明细超过读取限制。");
+        chunks.push(chunk);
+      }
+      return decodeYunDailyRentWorkbook(Buffer.concat(chunks, size), bill);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 }
 
 export async function readYunRentInventoryLots(connection, { customerCode, sku, from, to }) {

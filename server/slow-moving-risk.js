@@ -7,6 +7,16 @@ export const rentSku = (value) => normalizeReturnIdentifier(value).toUpperCase()
 export const rentCurrency = (value) => text(value).toUpperCase().replace(/^RMB$/, "CNY");
 export const rentBillKey = (row) => JSON.stringify([row.billNo, row.currency]);
 export const rentRound = (value) => Math.round(value * 1e6) / 1e6;
+
+export function warehouseRentMatchesBill(entries, bill) {
+  if (!entries.length) return false;
+  const total = entries.reduce((sum, row) => sum + row.amount, 0);
+  if (bill.source === "wms" && bill.settlementCycle === "0" && entries.every((row) => row.source === "wms" && text(row.lineId).startsWith("yun:"))) {
+    // The vendor posts daily totals to milliyuan but reports product charges at higher precision.
+    return Math.round(total * 1000) === Math.round(bill.amount * 1000);
+  }
+  return rentRound(total) === bill.amount;
+}
 const quantity = (value) => Math.max(0, Number(value) || 0);
 const keyed = (rows, selector) => {
   const index = new Map();
@@ -64,7 +74,8 @@ function matchedRent(lots, lines, unitCost, onHand, locked, today) {
   const attributed = [];
   for (const lot of lots) {
     const fees = byLot.get(lot.id) || [];
-    const valid = fees.length && fees.every((row) => row.from >= lot.shelvedOn && row.billedQty === lot.qty && row.amountCny !== null)
+    const valid = fees.length && fees.every((row) => row.from >= lot.shelvedOn && (!row.shelvedOn || row.shelvedOn === lot.shelvedOn)
+      && row.billedQty === lot.qty && row.amountCny !== null)
       && rentWindowCovered(fees, lot.shelvedOn, through);
     attributed.push({
       ...lot,
@@ -142,7 +153,7 @@ export function buildSlowMovingRisk({ warehouses, inventory, orders, costFor, ra
     const byBill = keyed(facts.lines || [], rentBillKey);
     const reconciledBills = new Set(acceptedBills.filter((bill) => {
       const entries = byBill.get(rentBillKey(bill));
-      return entries?.length && rentRound(entries.reduce((sum, row) => sum + row.amount, 0)) === bill.amount;
+      return entries && warehouseRentMatchesBill(entries, bill);
     }).map(rentBillKey));
     const lines = (facts.lines || []).filter((line) => reconciledBills.has(rentBillKey(line)) && line.to <= window.to).map((line) => withRate(line, rateFor));
     const disputedSkus = new Set((facts.lines || []).filter((line) => !reconciledBills.has(rentBillKey(line))).map((line) => line.sku));
@@ -209,10 +220,13 @@ export function buildSlowMovingRisk({ warehouses, inventory, orders, costFor, ra
     const pendingBills = allowWarehouseTotals ? (facts.bills || []).filter((bill) => !bill.confirmed && !bill.withdrawn && bill.chargeOn >= billingWindow.from && bill.chargeOn <= billingWindow.to).map((bill) => withRate(bill, rateFor)) : [];
     const clearance = warehouseRows.filter((row) => row.level === "clearance");
     const covered = rentWindowCovered(facts.windows || [], billingWindow.from, billingWindow.to);
+    const detailedDays = new Set(lines.filter((line) => line.source === "wms" && inWindow(line.from, line.to, billingWindow)).map((line) => line.to)).size;
     summaries.push({
       id: warehouse.id, name: warehouse.name, country: warehouse.country, timezone, window: billingWindow, stockKnown, stockAt: warehouse.inventoryAt || "",
       orderAt: warehouse.orderAt || "", salesComplete: sales.complete, rentAt: facts.syncedAt || facts.importedAt || "",
-      rentSource: facts.error || (facts.syncedAt ? (lines.length ? "WMS 仓租账单及已核对明细" : "WMS 仓级账单，待核对 SKU 明细") : facts.importedAt ? "已导入仓库原始明细" : warehouse.rentNote || "待接入仓租明细或导入原始账单"),
+      rentSource: facts.error || (detailedDays ? `WMS 已核对 ${detailedDays} 天 SKU 仓租明细`
+        : facts.detailError || (facts.syncedAt ? (lines.length ? "WMS 仓租账单及已核对明细" : "WMS 仓级账单，明细待同步")
+          : facts.importedAt ? "已导入仓库原始明细" : warehouse.rentNote || "待接入仓租明细")),
       rentCovered: covered, bills: [...periodBills, ...pendingBills],
       periodRent: allowWarehouseTotals ? (covered && !periodBills.length ? 0 : totalMoney(periodBills)) : totalMoney(warehouseRows.filter((row) => row.periodRent !== null).map((row) => ({ amountCny: row.periodRent }))),
       pendingRent: totalMoney(pendingBills), hasRestrictedTotals: !allowWarehouseTotals,
@@ -224,7 +238,8 @@ export function buildSlowMovingRisk({ warehouses, inventory, orders, costFor, ra
     rows.push(...warehouseRows);
   }
   const levelRank = Object.keys(rentLevels);
-  rows.sort((a, b) => levelRank.indexOf(a.level) - levelRank.indexOf(b.level) || (b.ratio ?? -1) - (a.ratio ?? -1) || a.sku.localeCompare(b.sku));
+  rows.sort((a, b) => levelRank.indexOf(a.level) - levelRank.indexOf(b.level)
+    || (b.ratio ?? -1) - (a.ratio ?? -1) || (b.periodRent ?? -Infinity) - (a.periodRent ?? -Infinity) || a.sku.localeCompare(b.sku));
   summaries.sort((a, b) => Number(b.clearanceCount > 0) - Number(a.clearanceCount > 0)
     || (b.clearancePeriodRent ?? -Infinity) - (a.clearancePeriodRent ?? -Infinity) || b.clearanceCount - a.clearanceCount || a.name.localeCompare(b.name, "zh-CN"));
   return { generatedAt: now.toISOString(), rows, warehouses: summaries };

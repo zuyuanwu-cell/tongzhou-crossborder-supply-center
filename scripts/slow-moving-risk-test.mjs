@@ -11,6 +11,7 @@ import { decodeWarehouseRentWorksheet, prepareWarehouseRentImport, createWarehou
 import { createWarehouseRentSync } from "../server/warehouse-rent-sync.js";
 import { readYunWarehouseRentBills } from "../server/wms-adapters.js";
 import { parseXlsx } from "../server/xlsx-lite.js";
+import { decodeYunDailyRentWorkbook } from "../server/yun-warehouse-rent-detail.js";
 
 const now = new Date("2026-12-02T10:00:00.000Z");
 const warehouse = {
@@ -71,6 +72,25 @@ const nov = calculate(800, {
 assert.equal(nov.rows[0].periodRent, 800);
 assert.equal(nov.warehouses[0].periodRent, 800);
 assert.equal(nov.rows[0].ratio, null);
+
+
+const vendorHeader = ["仓租类型", "SKU", "入库单(Receiving)", "上架时间(Putaway Date)", "计费时间(Charge Date)",
+  "数量(Quantity)", "产品金额（Product amount）", "金额(Amount)", "币种(Currency)"];
+const vendorSample = [
+  ["标准", "SKU-A", "IN1", "2026-10-01 10:30:00", "2026-12-01", 70, 0.4001, 151.23, "RMB"],
+  ["标准", "SKU-A", "IN1", "2026-10-01 10:30:00", "2026-12-01", 30, 0.20155, 151.23, "RMB"],
+  ["", "", "", "", "", "", "", "", "RMB"],
+];
+const vendorBill = { ...bill, source: "wms", settlementCycle: "0", sourceId: "431", amount: 0.602 };
+const vendorFile = await workbookFromSheets([["批次库龄", [vendorHeader, ...vendorSample]]]);
+const vendorRent = decodeYunDailyRentWorkbook(vendorFile, vendorBill);
+assert.equal(vendorRent.length, 1);
+assert.equal(vendorRent[0].billedQty, 100);
+assert.equal(vendorRent[0].amount, 0.60165);
+assert.equal(vendorRent[0].lotId, "IN1");
+assert.equal(calculate(0, { details: vendorRent, bills: [vendorBill] }).rows[0].periodRent, 0.60165);
+assert.throws(() => decodeYunDailyRentWorkbook(vendorFile, { ...vendorBill, amount: 0.603 }), /未对上/);
+assert.throws(() => decodeYunDailyRentWorkbook(vendorFile, { ...vendorBill, chargeOn: "2026-11-30" }), /日期/);
 
 const directory = mkdtempSync(join(tmpdir(), "warehouse-rent-test-"));
 const store = createWarehouseRentStore(directory);
@@ -161,6 +181,19 @@ try {
   assert.equal(changed.activeRent, 780);
   assert.notEqual(changed.level, "clearance");
   assert.equal(createWarehouseRentStore(directory).get(warehouse.id).lines.length, 2);
+  store.update("vendor", { bills: [vendorBill], lines: [{ ...line, amount: vendorBill.amount }] }, { source: "excel", at: now.toISOString() });
+  const vendor = { id: "vendor", providerId: "yunwms_ru", country: "俄罗斯" };
+  let reads = 0;
+  const detailedScheduler = createWarehouseRentSync({
+    getConnections: () => [vendor], getInventory: () => [], rentStore: store, historyFrom: "2026-12-01",
+    enabledIds: new Set(["vendor"]), now: () => now, readBills: async () => ({ bills: [vendorBill] }),
+    openDetails: async () => async () => { reads += 1; return vendorRent; },
+  });
+  await detailedScheduler.run();
+  await detailedScheduler.run();
+  assert.equal(reads, 1);
+  assert.deepEqual(store.get("vendor").lines, vendorRent);
+  assert.equal(store.get("vendor").history.filter((entry) => entry.kind === "line").length, 1);
 
   const calls = [];
   const connections = ["a", "b"].map((id) => ({ id, providerId: "yunwms_ru", country: "俄罗斯" }));

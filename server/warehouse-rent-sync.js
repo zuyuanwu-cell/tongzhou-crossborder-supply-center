@@ -1,9 +1,10 @@
 import { addBusinessDays, dateKeyInTimezone } from "./date-time.js";
 import { monthlyWarehouseTimezone } from "./overseas-monthly-consumption.js";
 import { rentBillKey, rentDay, rentSku } from "./slow-moving-risk.js";
-import { readYunRentInventoryLots, readYunWarehouseRentBills } from "./wms-adapters.js";
+import { openYunWarehouseRentDetails, readYunRentInventoryLots, readYunWarehouseRentBills } from "./wms-adapters.js";
 
-export function createWarehouseRentSync({ getConnections, getInventory, rentStore, enabledIds, historyFrom, now = () => new Date(), readBills = readYunWarehouseRentBills, readLots = readYunRentInventoryLots }) {
+export function createWarehouseRentSync({ getConnections, getInventory, rentStore, enabledIds, historyFrom, now = () => new Date(), readBills = readYunWarehouseRentBills, readLots = readYunRentInventoryLots,
+  openDetails = openYunWarehouseRentDetails }) {
   let nextWarehouse = 0;
   let running = false;
   async function fetchRange(connection, from, to, depth = 0) {
@@ -14,6 +15,53 @@ export function createWarehouseRentSync({ getConnections, getInventory, rentStor
       const middle = addBusinessDays(from, Math.floor((Date.parse(to) - Date.parse(from)) / 172_800_000));
       return [...await fetchRange(connection, from, middle, depth + 1), ...await fetchRange(connection, addBusinessDays(middle, 1), to, depth + 1)];
     }
+  }
+
+  async function syncDetails(connection, today, at) {
+    const state = rentStore.get(connection.id);
+    if (state.detailRetryAt > at) return;
+    const fingerprints = (bill) => JSON.stringify([bill.sourceId, bill.chargeOn, bill.amount]);
+    const detailObservations = { ...state.detailObservations };
+    const detailFailures = { ...state.detailFailures };
+    const hasRecentDetails = Object.values(detailObservations).some((entry) => entry.chargeOn >= addBusinessDays(today, -30));
+    const candidates = state.bills.filter((bill) => {
+      const key = rentBillKey(bill);
+      const prior = detailObservations[key];
+      return bill.confirmed && bill.source === "wms" && bill.settlementCycle === "0" && bill.chargeOn < today
+        && !(detailFailures[key] > at)
+        && (!prior || prior.fingerprint !== fingerprints(bill)
+          || (bill.chargeOn >= addBusinessDays(today, -14) && prior.at.slice(0, 10) < addBusinessDays(today, -6)));
+    }).sort((a, b) => b.chargeOn.localeCompare(a.chargeOn)).slice(0, hasRecentDetails ? 10 : 31);
+    if (!candidates.length) return;
+    let read;
+    try {
+      read = await openDetails(connection);
+    } catch (error) {
+      rentStore.update(connection.id, { metadata: {
+        detailError: error.message || "云仓明细授权暂不可用。",
+        detailRetryAt: new Date(Date.parse(at) + 4 * 60 * 60_000).toISOString(),
+      } }, { source: "wms", at });
+      return;
+    }
+    const lines = [];
+    const replaceLineBills = [];
+    let detailError = "";
+    for (const bill of candidates) {
+      const key = rentBillKey(bill);
+      try {
+        const entries = await read(bill);
+        lines.push(...entries);
+        replaceLineBills.push(key);
+        detailObservations[key] = { fingerprint: fingerprints(bill), chargeOn: bill.chargeOn, at };
+        delete detailFailures[key];
+      } catch (error) {
+        detailFailures[key] = new Date(Date.parse(at) + 60 * 60_000).toISOString();
+        detailError = error.message || "云仓日账单明细读取失败。";
+      }
+    }
+    rentStore.update(connection.id, {
+      lines, replaceLineBills, metadata: { detailObservations, detailFailures, detailError, detailRetryAt: "" },
+    }, { source: "wms", at });
   }
 
   async function sync(connection) {
@@ -52,6 +100,7 @@ export function createWarehouseRentSync({ getConnections, getInventory, rentStor
       }
     }
 
+    await syncDetails(connection, today, at);
     const latest = rentStore.get(connection.id);
     const customerCodes = Array.from(new Set(latest.bills.map((row) => row.customerCode).filter(Boolean)));
     if (customerCodes.length !== 1) return;
@@ -59,9 +108,10 @@ export function createWarehouseRentSync({ getConnections, getInventory, rentStor
       && Number(item.availableQty || 0) + Number(item.lockedQty || 0) > 0).map((item) => rentSku(item.sku)));
     const checked = { ...latest.lotChecked };
     const candidates = Array.from(new Set(latest.lines.map((line) => line.sku)))
-      .filter((sku) => current.has(sku) && checked[sku] !== today).slice(0, 3);
+      .filter((sku) => current.has(sku) && checked[sku] !== today).slice(0, 12);
     for (const sku of candidates) {
-      const earliest = latest.lines.filter((row) => row.sku === sku).reduce((day, row) => row.from < day ? row.from : day, start);
+      const earliest = latest.lines.filter((row) => row.sku === sku)
+        .reduce((day, row) => row.shelvedOn && row.shelvedOn < day ? row.shelvedOn : day, start);
       checked[sku] = today;
       const metadata = { lotChecked: { ...checked } };
       try {

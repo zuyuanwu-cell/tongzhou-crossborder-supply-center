@@ -5243,7 +5243,7 @@ function slowMovingRiskContext(auth) {
         shipmentWindows: monthlyShipmentWindows(warehouse.id),
         disputedShipmentMonths: Object.keys(orders?.reportCoverageDisputes || {}).filter((month) => orders.reportCoverageDisputes[month]?.reason),
         skuAllowed: (sku) => reconciliationSkuAllowed({ sku }, scopes),
-        rentNote: warehouse.providerId === "sea_wms" ? "待接入仓租明细，可导入仓库账单"
+        rentNote: warehouse.providerId === "sea_wms" ? "已定位仓储账单，待开通明细读取授权"
           : !connection.warehouseCode ? "待核对 WMS 仓库代码" : warehouseRentSyncIds.has(warehouse.id) ? "等待 WMS 仓租同步" : "等待启用仓租同步，可导入仓库账单",
       };
     });
@@ -8962,12 +8962,12 @@ function registerBackgroundSyncTasks() {
     run: () => runThenQueueHermesPatrol(runScheduledInventorySync, "warehouse-inventory"),
   });
   external("wms", {
-    id: "warehouse-rent-bills",
-    label: "海外仓仓租账单",
+    id: "warehouse-rent-detail",
+    label: "海外仓仓租账单及 SKU 明细",
     enabled: warehouseRentSyncIds.size > 0,
     priority: 61,
-    intervalMs: 15 * minute,
-    initialDelayMs: 7 * minute,
+    intervalMs: 8 * minute,
+    initialDelayMs: 20_000,
     run: warehouseRentSync.run,
   });
   external("wms", {

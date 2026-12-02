@@ -24,7 +24,14 @@ function trackChanges(previous, incoming, keyOf, kind, history, meta) {
 export function applyWarehouseRentChanges(state, patch, meta) {
   const history = [...state.history];
   const bills = trackChanges(state.bills, patch.bills || [], rentBillKey, "bill", history, meta);
-  const lines = trackChanges(state.lines, patch.lines || [], lineKey, "line", history, meta);
+  const replacedBills = new Set(patch.replaceLineBills || []);
+  const incomingLineKeys = new Set((patch.lines || []).map(lineKey));
+  const lines = trackChanges(state.lines, patch.lines || [], lineKey, "line", history, meta).filter((row) => {
+    const key = lineKey(row);
+    if (!replacedBills.has(rentBillKey(row)) || incomingLineKeys.has(key)) return true;
+    history.push({ kind: "line", key, prior: row, ...meta });
+    return false;
+  });
   const replacedSkus = new Set(patch.lotSkus || []);
   const incomingLots = new Set((patch.lots || []).map(lotKey));
   const lots = trackChanges(state.lots, patch.lots || [], lotKey, "lot", history, meta).filter((row) => {
