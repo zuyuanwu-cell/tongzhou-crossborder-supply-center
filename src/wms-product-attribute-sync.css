@@ -1,0 +1,24 @@
+.wms-attribute-dialog:not([open]) { display: none; }
+.wms-attribute-dialog {
+  margin: auto;
+  padding: 0;
+  border: 0;
+  max-height: 92dvh;
+  max-width: calc(100% - 24px);
+}
+.wms-attribute-dialog::backdrop { background: rgba(14, 30, 55, .52); }
+.wms-attribute-section-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 20px;
+  padding: 14px 17px;
+}
+.wms-attribute-section-heading span { color: #526984; }
+.wms-attribute-dialog tbody td { overflow-wrap: anywhere; }
+.catalog-wms-selection { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.catalog-wms-selection input { margin: 0; }
+.catalog-attribute-sync-button { white-space: nowrap; }
+@media (max-width: 760px) {
+  .wms-attribute-dialog { max-height: 100dvh; max-width: 100%; }
+}

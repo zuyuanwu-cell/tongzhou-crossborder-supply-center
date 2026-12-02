@@ -46,6 +46,7 @@ export type WarehouseQualificationCoveragePayload = DataContextPayload & {
 
 export type CatalogProduct = {
   id: string;
+  skuCreatedAt?: string;
   skuNo: string;
   sku: string;
   name: string;
@@ -5001,6 +5002,35 @@ export function qualificationFileDownloadUrl(fileId: string, fileName?: string) 
 
 export function fetchWarehouses() {
   return requestJson<WarehousePayload>("/api/warehouses");
+}
+
+export type WmsProductAttributeField = "length" | "width" | "height" | "weight" | "image";
+export type WmsProductAttributeTarget = {
+  id: string; providerId: string; supported: boolean; warehouseNames: string[];
+  fields: WmsProductAttributeField[]; reason: string;
+};
+export type WmsProductAttributeResult = {
+  ok: boolean; id: string; skus: string[]; expiresAt: string;
+  status?: "queued" | "running" | "finished" | "interrupted";
+  rows: Array<{
+    sku: string; productName: string; targetId: string; warehouseNames: string[];
+    fields: Array<{ field: WmsProductAttributeField; status: string; reason: string; oldValue: string | number; newValue: string | number }>;
+  }>;
+};
+const productAttributePath = "/api/wms/product-attributes";
+export function fetchWmsProductAttributeTargets() {
+  return requestJson<{ ok: boolean; targets: WmsProductAttributeTarget[] }>(productAttributePath + "/options");
+}
+export function previewWmsProductAttributeSync(input: { targetIds: string[]; skus: string[] }) {
+  return requestJson<WmsProductAttributeResult>(productAttributePath + "/preview", { method: "POST", body: JSON.stringify(input) });
+}
+export function executeWmsProductAttributeSync(previewId: string, key: string) {
+  return requestJson<WmsProductAttributeResult>(productAttributePath + "/sync", {
+    method: "POST", body: JSON.stringify({ previewId }), headers: { "Idempotency-Key": key },
+  });
+}
+export function fetchWmsProductAttributeJob(id: string) {
+  return requestJson<WmsProductAttributeResult>(productAttributePath + "/jobs/" + encodeURIComponent(id));
 }
 
 export function fetchWmsProductPriceSyncOptions() {

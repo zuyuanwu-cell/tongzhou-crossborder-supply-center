@@ -2650,3 +2650,92 @@ export function mergeWarehouseDataIntoProducts(productPayload, warehousePayload)
     warehouseOnlyInventory,
   };
 }
+
+export function warehouseProductAttributeAccount(connection) {
+  const provider = connection.providerId;
+  const credentials = provider === "sea_wms" ? seaCredentials(connection)
+    : provider === "yunwms_ru" ? yunCredentials(connection) : null;
+  const configured = credentials && (provider === "sea_wms" ? hasSeaCredentials(credentials) : hasYunCredentials(credentials));
+  const supported = Boolean(credentials);
+  const enabled = !/(停用|禁用|disabled|inactive)/i.test(firstText(connection.status));
+  return {
+    id: supported && credentials.baseUrl && credentials.appKey
+      ? crypto.createHash("sha256").update(JSON.stringify([provider, credentials.baseUrl.toLowerCase(), credentials.appKey])).digest("hex")
+      : crypto.createHash("sha256").update(String(connection.id)).digest("hex"),
+    supported, configured: Boolean(configured), enabled,
+  };
+}
+
+export async function readWarehouseProductAttributes(connection) {
+  let rows;
+  const sea = connection.providerId === "sea_wms";
+  if (sea) {
+    const result = await fetchSeaPageListWithMeta(seaCredentials(connection), "/goods/search_goods_sku_page", { pageSize: 100 }, 35);
+    if (result.reachedPageLimit || (result.apiTotal && result.items.length < result.apiTotal)) throw new Error("SEA WMS 商品目录读取不完整。");
+    rows = result.items;
+  } else if (connection.providerId === "yunwms_ru") {
+    rows = await fetchYunPageList(yunCredentials(connection), "getProductList", {}, 200, 30, true);
+  } else {
+    throw new Error("该 WMS 暂不支持商品资料读取。");
+  }
+  return rows.map((row) => ({
+    id: String((sea ? row.goodsSkuId : row.product_sku) ?? "").trim(),
+    sku: firstText(sea ? row.goodsSkuOuterId : row.product_sku),
+    name: firstText(sea ? row.goodsName : row.product_title),
+    status: sea ? "" : firstText(row.product_status).toUpperCase(),
+    length: firstNumber(sea ? row.length : row.product_length),
+    width: firstNumber(sea ? row.width : row.product_width),
+    height: firstNumber(sea ? row.height : row.product_height),
+    weight: firstNumber(sea ? row.weight : row.product_weight),
+    image: sea ? firstText(row.logoUrl) : "",
+    raw: row,
+  }));
+}
+
+export async function writeWarehouseProductAttributes(connection, item, changes) {
+  const dimensions = ["length", "width", "height", "weight"];
+  const patch = Object.fromEntries(dimensions.filter((field) => Object.hasOwn(changes, field)).map((field) => {
+    const value = changes[field];
+    if (!Number.isFinite(value) || value <= 0) throw new Error("商品尺寸或重量无效。");
+    return [field, value];
+  }));
+  if (!item.id || !item.sku || !item.name) throw new Error("缺少 WMS 商品标识或品名。");
+
+  if (connection.providerId === "sea_wms") {
+    const payload = await postSea(seaCredentials(connection), "/goods/save_single_sku_goods", {
+      goodsSkuId: item.id, goodsSkuOuterId: item.sku, goodsName: item.name,
+      ...patch, ...(changes.image ? { logoUrl: changes.image } : {}),
+    });
+    if (!isSuccessfulPayload(payload) || payload?.success === false) {
+      throw new Error("SEA WMS 商品资料更新失败：" + payloadMessage(payload));
+    }
+    return;
+  }
+  if (connection.providerId !== "yunwms_ru" || item.status !== "D" || changes.image) {
+    throw new Error("该 WMS 当前商品状态不允许更新所选资料。");
+  }
+
+  // modifyProduct requires a complete set of dimensions and declaration fields.
+  const row = item.raw || {};
+  const preserve = [
+    "reference_no", "product_title_en", "contain_battery", "battery_type", "product_declared_value",
+    "product_declared_name", "product_declared_name_zh", "hs_code", "product_brand", "product_model",
+    "product_origin", "product_material", "product_use_en", "product_material_en", "product_desc_url",
+    "cat_lang", "cat_id_level0", "cat_id_level1", "cat_id_level2", "warning_days", "product_color",
+    "shared_product", "shared_unit_price", "is_box_more_sku", "fragile_property", "product_size_type",
+  ];
+  const payload = compactFields({
+    ...Object.fromEntries(preserve.map((field) => [field, row[field]])),
+    product_sku: item.sku, product_title: item.name, verify: 0,
+    product_length: patch.length ?? item.length, product_width: patch.width ?? item.width,
+    product_height: patch.height ?? item.height, product_weight: patch.weight ?? item.weight,
+  });
+  if (![payload.product_length, payload.product_width, payload.product_height, payload.product_weight, Number(payload.product_declared_value)]
+    .every((value) => Number.isFinite(value) && value > 0) || !payload.product_declared_name || !payload.product_declared_name_zh) {
+    throw new Error("YunWMS 原商品资料不完整，请在仓库补齐后重新预览。");
+  }
+  const result = await postYun(yunCredentials(connection), "modifyProduct", payload);
+  if (String(result?.ask || "").toLowerCase() !== "success") {
+    throw new Error("YunWMS 商品资料更新失败：" + (firstText(result?.message, result?.error?.errMessage) || "未知错误"));
+  }
+}

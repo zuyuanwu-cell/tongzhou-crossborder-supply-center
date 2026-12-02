@@ -253,6 +253,7 @@ import { VerificationCodeCenter } from "./VerificationCodeCenter";
 import { ShopDailyReport } from "./shop-daily/ShopDailyReport";
 import { CollectorCenter } from "./collector/CollectorCenter";
 import { WmsProductPriceSyncDialog } from "./WmsProductPriceSyncDialog";
+import { WmsProductAttributeSyncDialog } from "./WmsProductAttributeSyncDialog";
 import { MiaoshouReconciliationDetails } from "./miaoshou/ReconciliationDetails";
 import { CollaborationIdentityAdmin } from "./CollaborationIdentityAdmin";
 import { PartnerCollaborationWorkspace } from "./PartnerCollaborationWorkspace";
@@ -13292,6 +13293,7 @@ function ProductDetailModal({
   detailsLoading,
   currentUser,
   onAddToBundle,
+  onSyncAttributes,
   onClose,
   activeTab,
   onTabChange,
@@ -13303,6 +13305,7 @@ function ProductDetailModal({
   detailsLoading: boolean;
   currentUser: AuthUser;
   onAddToBundle: (product: CatalogProduct) => void;
+  onSyncAttributes?: (sku: string) => void;
   onClose: () => void;
   activeTab: ProductDetailTab;
   onTabChange: (tab: ProductDetailTab) => void;
@@ -13426,9 +13429,13 @@ function ProductDetailModal({
             <h2 id={`${dialogId}-title`}>{product.name}</h2>
             <span>{product.sku}</span>
           </div>
+          <div className="catalog-heading-actions">
+            {onSyncAttributes && product.sku ? <button type="button" className="ghost-button compact-button catalog-attribute-sync-button"
+              onClick={() => onSyncAttributes(product.sku)}>同步商品资料到 WMS</button> : null}
           <button ref={closeButtonRef} className="icon-button" type="button" onClick={onClose} aria-label="关闭弹窗">
             <X size={18} />
           </button>
+          </div>
         </div>
         <div className="modal-tabs" role="tablist" aria-label="产品关联资料">
           <button
@@ -13667,8 +13674,9 @@ function groupCatalogProductFamilies(products: CatalogProduct[]) {
   }
   return Array.from(groups, ([key, variants]) => ({
     key,
+    skuCreatedAt: variants.map((variant) => variant.skuCreatedAt || "").filter(Boolean).sort()[0] || "",
     variants: variants.sort((left, right) => catalogCountryRank(left.country) - catalogCountryRank(right.country) || left.country.localeCompare(right.country, "zh-CN")),
-  }));
+  })).sort((left, right) => right.skuCreatedAt.localeCompare(left.skuCreatedAt) || left.key.localeCompare(right.key, "en"));
 }
 
 type CatalogPriceMode = "distribution" | "direct" | "sales";
@@ -13751,6 +13759,7 @@ function ProductFamilyCard({
   onOpenComparison,
   onOpenDetails,
   onApplyForAccess,
+  selection,
   index,
 }: {
   family: CatalogProductFamily;
@@ -13762,6 +13771,7 @@ function ProductFamilyCard({
   onOpenComparison: (family: CatalogProductFamily) => void;
   onOpenDetails: (product: CatalogProduct) => void;
   onApplyForAccess: (sku: string) => void;
+  selection?: React.ReactNode;
   index: number;
 }) {
   const visibleVariants = catalogFamilyVisibleVariants(family, selectedCountry);
@@ -13794,6 +13804,7 @@ function ProductFamilyCard({
           <small>{preferred.brand || "未配置品牌"} <i>·</i> {preferred.category || "未配置分类"} <i>·</i> {preferred.unit || "件"}</small>
           <h3><button type="button" onClick={() => onOpenDetails(preferred)} aria-label={`打开 ${preferred.name} 商品详情`}>{preferred.name}</button></h3>
           <CopyableSku sku={preferred.sku || preferred.skuNo} />
+          {selection}
         </div>
 
         <div className="catalog-family-prices">
@@ -13964,6 +13975,7 @@ function CatalogPriceMatrix({
   onAddToBundle,
   onOpenComparison,
   onOpenDetails,
+  renderSelection,
 }: {
   families: CatalogProductFamily[];
   countries: string[];
@@ -13973,6 +13985,7 @@ function CatalogPriceMatrix({
   onAddToBundle: (product: CatalogProduct) => void;
   onOpenComparison: (family: CatalogProductFamily) => void;
   onOpenDetails: (product: CatalogProduct) => void;
+  renderSelection?: (sku: string) => React.ReactNode;
 }) {
   const visibleCountries = selectedCountry === "全部" ? countries : countries.filter((country) => country === selectedCountry);
   return (
@@ -14000,6 +14013,7 @@ function CatalogPriceMatrix({
                   <th scope="row">
                     <button type="button" onClick={() => onOpenComparison(family)}>{representative.name}</button>
                     <CopyableSku sku={representative.sku || representative.skuNo} />
+                    {renderSelection?.(representative.sku)}
                   </th>
                   {visibleCountries.map((country) => {
                     const variant = family.variants.find((item) => item.country === country);
@@ -14354,6 +14368,19 @@ function ProductLibrary({
   const [partnerApplicationSku, setPartnerApplicationSku] = React.useState("");
   const [visibleProductCount, setVisibleProductCount] = React.useState(24);
   const [priceSyncOpen, setPriceSyncOpen] = React.useState(false);
+  const [attributeSkus, setAttributeSkus] = React.useState<string[] | null>(null);
+  const [checkedAttributeSkus, setCheckedAttributeSkus] = React.useState<string[]>([]);
+  const canSyncAttributes = internal && hasUserPermission(currentUser, "product_sync");
+  const renderAttributeSelection = (value: string) => {
+    if (!canSyncAttributes || !value) return null;
+    const sku = value.trim().toUpperCase();
+    const checked = checkedAttributeSkus.includes(sku);
+    return <label className="catalog-wms-selection"><input type="checkbox" aria-label={`选中 ${sku} 同步 WMS`}
+      checked={checked} disabled={!checked && checkedAttributeSkus.length >= 100}
+      onChange={(event) => setCheckedAttributeSkus((items) => event.target.checked ? [...items, sku] : items.filter((item) => item !== sku))} />
+      同步选中
+    </label>;
+  };
   const visibleChannels = internal ? (["全部", "直营", "分销"] as const) : (["分销"] as const);
   const showDistributionPrice = hasUserPermission(currentUser, "distribution_price");
   const showDirectPrice = hasUserPermission(currentUser, "direct_price");
@@ -14527,6 +14554,10 @@ function ProductLibrary({
               同步价格到 WMS
             </button>
           ) : null}
+          {canSyncAttributes ? <button className="ghost-button compact-button catalog-attribute-sync-button" type="button"
+            disabled={!checkedAttributeSkus.length} onClick={() => setAttributeSkus(checkedAttributeSkus)}>
+            同步商品资料到 WMS{checkedAttributeSkus.length ? `（${checkedAttributeSkus.length}）` : ""}
+          </button> : null}
           <div className="catalog-heading-count">
             <strong>{payload ? formatNumber(filteredFamilies.length) : "—"}</strong>
             <span>个基础 SKU</span>
@@ -14648,6 +14679,7 @@ function ProductLibrary({
               onOpenComparison={setComparisonFamily}
               onOpenDetails={openProductDetails}
               onApplyForAccess={setPartnerApplicationSku}
+              selection={renderAttributeSelection(family.variants[0].sku)}
               index={index}
             />
           ))}
@@ -14662,6 +14694,7 @@ function ProductLibrary({
           onAddToBundle={addToBundle}
           onOpenComparison={setComparisonFamily}
           onOpenDetails={openProductDetails}
+          renderSelection={renderAttributeSelection}
         />
       )) : null}
       <section className="catalog-load-more" aria-live="polite">
@@ -14696,6 +14729,7 @@ function ProductLibrary({
           detailsLoading={detailsLoading}
           currentUser={currentUser}
           onAddToBundle={addToBundle}
+          onSyncAttributes={canSyncAttributes ? (sku) => setAttributeSkus([sku]) : undefined}
           activeTab={detailTab}
           onTabChange={changeProductDetailTab}
           onClose={closeProductDetails}
@@ -14723,6 +14757,7 @@ function ProductLibrary({
         onClear={() => setBundleItems([])}
       />
       <WmsProductPriceSyncDialog open={priceSyncOpen} onClose={() => setPriceSyncOpen(false)} />
+      <WmsProductAttributeSyncDialog skus={canSyncAttributes ? attributeSkus : null} onClose={() => setAttributeSkus(null)} />
       <button
         className={`back-to-top-button ${showBackTop ? "visible" : ""}`}
         type="button"

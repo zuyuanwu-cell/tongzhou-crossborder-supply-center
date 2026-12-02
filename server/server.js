@@ -7,6 +7,10 @@ import { basename, extname, relative, resolve } from "node:path";
 import { fetch as undiciFetch } from "undici";
 import { createJdyData, deleteJdyData, fetchAllJdyAssets, fetchAllJdyOutsourcingOrders, fetchAllJdyProductionMaterials, fetchAllJdyProducts, fetchAllJdyQualifications, fetchAllJdyWarehouseInfo, fetchJdyDataList, fetchJdyOutsourcingOrdersByFactoryId, hasJdyCredentials, updateJdyData } from "./jiandaoyun-client.js";
 import { buildProductPayload } from "./normalize-products.js";
+import { withCatalogSkuDates } from "./catalog-sku-order.js";
+import { createProductAttributeJobStore, createWmsProductAttributeSync } from "./wms-product-attribute-sync.js";
+import { createWmsProductImages } from "./wms-product-images.js";
+import { readWarehouseProductAttributes, warehouseProductAttributeAccount, writeWarehouseProductAttributes } from "./wms-adapters.js";
 import { buildQualificationPayload } from "./normalize-qualifications.js";
 import { buildAssetPayload } from "./normalize-assets.js";
 import { buildWarehouseInfoPayload } from "./normalize-warehouse-info.js";
@@ -530,6 +534,45 @@ const isProductionRuntime = process.env.NODE_ENV === "production";
 const allowInsecureInternalAccessCode = process.env.ALLOW_INSECURE_INTERNAL_ACCESS_CODE === "true";
 const internalAccessCode = configuredInternalAccessCode || (isProductionRuntime ? "" : defaultInternalAccessCode);
 const sessionSecret = process.env.AUTH_SESSION_SECRET || internalAccessCode || "tongzhou-local-session";
+const wmsProductImages = createWmsProductImages({
+  directory: resolve(cacheDir, "wms-product-attribute-images"),
+  publicOrigin: process.env.WMS_PRODUCT_IMAGE_ORIGIN || "https://gyl.tongzhoukuajing.com",
+  secret: sessionSecret,
+});
+function productAttributeActor(auth) {
+  if (!auth?.user?.id || !hasPermission(auth, "product_sync")) return null;
+  return { id: auth.user.id, name: auth.user.displayName || auth.user.username, scopes: warehouseCollaborationDataScopes(auth) };
+}
+
+const wmsProductAttributes = createWmsProductAttributeSync({
+  listConnections: () => warehouseConnections,
+  accountFor: warehouseProductAttributeAccount,
+  listProducts: () => cachedProducts.source === "sample" ? [] : cachedProducts.productBase || [],
+  canSeeSku: (actor, sku) => (cachedProducts.catalog || []).some((item) =>
+    String(item.sku || "").trim().toUpperCase() === sku && isWithinDataScope(item, actor.scopes)),
+  canUseWarehouse: (actor, connection) => {
+    const { warehouseIds, countries } = actor.scopes;
+    return (!warehouseIds.length || warehouseIds.includes(connection.id)) &&
+      (!countries.length || countries.some((country) => normalizedCountryKey(country) === normalizedCountryKey(connection.country)));
+  },
+  resolveActor: (id) => {
+    if ([directAuth.user.id, "legacy-internal"].includes(id)) return productAttributeActor({ ...directAuth, user: { ...directAuth.user, id } });
+    const user = (cachedUsers.users || []).find((item) => item.id === id && item.status !== "disabled");
+    return user ? productAttributeActor({ role: user.role, user: publicAccessUser(user) }) : null;
+  },
+  readCatalog: readWarehouseProductAttributes,
+  writeProduct: writeWarehouseProductAttributes,
+  images: wmsProductImages,
+  ...createProductAttributeJobStore(resolve(cacheDir, "wms-product-attribute-jobs")),
+  audit: (job) => {
+    const fields = job.rows.flatMap((row) => row.fields);
+    appendActionLog({ user: { id: job.actorId, displayName: job.actorName } }, "同步商品资料到 WMS", "wms_product_attribute_sync", job.id, {
+      targetIds: job.targetIds, skus: job.skus,
+      verified: fields.filter((field) => field.status === "verified").length,
+      failed: fields.filter((field) => ["failed", "unverified", "stale"].includes(field.status)).length,
+    });
+  },
+});
 const internalApiAllowedCidrs = parseInternalApiAllowedCidrs(
   process.env.INTERNAL_API_ALLOWED_CIDRS || (isProductionRuntime ? "" : "127.0.0.1/32,::1/128,172.16.0.0/12"),
 );
@@ -5578,7 +5621,7 @@ function filterProductPayload(payload, auth) {
   }, user);
   const mergedPayload = mergeWarehouseDataIntoProducts(scopedSources.products, scopedSources.warehouse);
   const partnerCatalogOnly = auth.role === "guest" || auth.role === "distributor";
-  const catalog = (mergedPayload.catalog || [])
+  const catalog = withCatalogSkuDates(payload.productBase || [], mergedPayload.catalog || [], payload.catalog || [])
     .filter((product) => !partnerCatalogOnly || product.channel === "分销")
     .filter((product) => isWithinDataScope(product, dataScopes))
     .map((product) => projectCatalogProduct(product, user));
@@ -13529,6 +13572,33 @@ const server = http.createServer(async (req, res) => {
           "SEA WMS: 各国家 baseUrl / clientId / clientSecret / warehouseCode",
         ],
       });
+      return;
+    }
+
+    if (wmsProductImages.serve(req, res, url.pathname)) return;
+    const productAttributesRoute = /^\/api\/wms\/product-attributes\/(options|preview|sync|jobs\/([a-f0-9-]+))$/.exec(url.pathname);
+    if (productAttributesRoute) {
+      const actor = productAttributeActor(getAuth(req));
+      if (!actor) {
+        sendJson(res, 403, { ok: false, message: "当前账号没有 WMS 商品资料同步权限。" });
+        return;
+      }
+      res.setHeader("Cache-Control", "no-store");
+      const action = productAttributesRoute[1];
+      if (action === "options" && req.method === "GET") {
+        sendJson(res, 200, wmsProductAttributes.options(actor));
+      } else if (action === "preview" && req.method === "POST") {
+        sendJson(res, 200, await wmsProductAttributes.preview(actor, await parseRequestBody(req, 32 * 1024)));
+      } else if (action === "sync" && req.method === "POST") {
+        const payload = await parseRequestBody(req, 8 * 1024);
+        sendJson(res, 202, wmsProductAttributes.enqueue(actor, {
+          previewId: payload.previewId, key: String(req.headers["idempotency-key"] || "").trim(),
+        }));
+      } else if (productAttributesRoute[2] && req.method === "GET") {
+        sendJson(res, 200, wmsProductAttributes.getJob(actor, productAttributesRoute[2]));
+      } else {
+        sendJson(res, 405, { ok: false, message: "请求方式不支持。" });
+      }
       return;
     }
 
