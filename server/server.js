@@ -175,6 +175,9 @@ const backgroundJobsEnabled = process.env.BACKGROUND_JOBS_ENABLED !== "false";
 const cacheDir = resolve(process.env.CACHE_DIR || resolve(process.cwd(), ".cache"));
 const warehouseRentStore = createWarehouseRentStore(resolve(cacheDir, "warehouse-rent"));
 const warehouseRentSyncIds = new Set(String(process.env.WMS_RENT_SYNC_WAREHOUSE_IDS || "").split(",").map((id) => id.trim()).filter(Boolean));
+const warehouseRentCodes = new Map(String(process.env.WMS_RENT_WAREHOUSE_CODES || "").split(",")
+  .map((binding) => binding.split("=").map((part) => part.trim()))
+  .filter(([id, code, extra]) => id && /^[A-Za-z0-9_-]+$/.test(code || "") && extra === undefined));
 const distDir = resolve(process.cwd(), "dist");
 const productCachePath = resolve(cacheDir, "products.json");
 const warehouseCachePath = resolve(cacheDir, "warehouse-sync.json");
@@ -5272,7 +5275,13 @@ const slowMovingRiskApi = createSlowMovingRiskApi({
   readJson: (req) => parseRequestBody(req, 2048), appendActionLog, corsOrigin: corsAllowedOrigin,
 });
 const warehouseRentSync = createWarehouseRentSync({
-  getConnections: () => warehouseConnections, getInventory: () => cachedWarehouseSync.inventory || [],
+  getConnections: () => warehouseConnections.map((connection) => {
+    const code = warehouseRentCodes.get(connection.id);
+    if (!code || connection.providerId !== "yunwms_ru" || connection.warehouseCode) return connection;
+    // Some sellers keep separate WMS accounts at the same physical warehouse.
+    return { ...connection, warehouseCode: code };
+  }),
+  getInventory: () => cachedWarehouseSync.inventory || [],
   rentStore: warehouseRentStore, enabledIds: warehouseRentSyncIds, historyFrom: process.env.WMS_RENT_HISTORY_FROM,
 });
 
