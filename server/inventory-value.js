@@ -470,6 +470,25 @@ export function buildActiveInventoryWarehouseOptions({ connections = [], scopes 
   return options.sort((left, right) => left.label.localeCompare(right.label, "zh-CN"));
 }
 
+function inventoryValuationContext(products, supplementalCosts, exchangeRates) {
+  return {
+    productLookup: buildPerformanceProductLookup(products),
+    supplementalLookup: buildSupplementalLookup(supplementalCosts),
+    warehouseCostLookup: buildWarehouseCostLookup(products?.warehouseCosts, products?.warehouseCostScopes),
+    rateLookup: buildRateLookup(exchangeRates),
+  };
+}
+
+export function createInventoryValuationResolver(products, supplementalCosts, exchangeRates) {
+  const context = inventoryValuationContext(products, supplementalCosts, exchangeRates);
+  return {
+    costFor: (item, snapshotDate) => resolveCost({
+      ...context, item, sku: item.sku, country: item.country, snapshotDate,
+    }),
+    rateFor: (currency, snapshotDate) => rateFor(context.rateLookup, currency, snapshotDate),
+  };
+}
+
 export function buildInventoryValuePayload({
   snapshots = [],
   products = {},
@@ -488,13 +507,7 @@ export function buildInventoryValuePayload({
     rows: (snapshot?.rows || []).filter((row) => matchesFilters(row, { warehouseId, country })),
   }));
   const periods = latestSnapshotsByPeriod(scopedSnapshots, period);
-  const productLookup = buildPerformanceProductLookup(products);
-  const context = {
-    productLookup,
-    supplementalLookup: buildSupplementalLookup(supplementalCosts),
-    warehouseCostLookup: buildWarehouseCostLookup(products?.warehouseCosts, products?.warehouseCostScopes),
-    rateLookup: buildRateLookup(exchangeRates),
-  };
+  const context = inventoryValuationContext(products, supplementalCosts, exchangeRates);
   const valuedPeriods = periods.map((item) => ({
     ...item,
     value: filterAggregatedValue(aggregateSnapshot(item.snapshot, context), keyword),

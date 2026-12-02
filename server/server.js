@@ -119,7 +119,10 @@ import { createSyncScheduler } from "./sync-scheduler.js";
 import { automaticPlatformReturnDateRange, listWarehouseReturns, normalizeReturnIdentifier, queryWarehouseReturns, WarehouseReturnQueryError } from "./warehouse-return-query.js";
 import { buildOverseasInventoryReconciliation, resolveOverseasReconciliationRanges, summarizeReturnSource } from "./overseas-inventory-reconciliation.js";
 import { buildOutboundOrderReconciliation } from "./outbound-order-reconciliation.js";
-import { buildActiveInventoryWarehouseOptions, buildInventoryValuePayload, normalizeInventoryValueEffectiveDate } from "./inventory-value.js";
+import { buildActiveInventoryWarehouseOptions, buildInventoryValuePayload, createInventoryValuationResolver, normalizeInventoryValueEffectiveDate } from "./inventory-value.js";
+import { createSlowMovingRiskApi } from "./slow-moving-risk-api.js";
+import { createWarehouseRentStore } from "./warehouse-rent-store.js";
+import { createWarehouseRentSync } from "./warehouse-rent-sync.js";
 import { selectSeaThreeWarehouseIds } from "./order-analysis.js";
 import { createOzonIntegrationService } from "./ozon-integration.js";
 import { initOzonIntegrationStore } from "./ozon-integration-db.js";
@@ -170,6 +173,8 @@ loadEnvFile();
 const port = Number(process.env.API_PORT || 8787);
 const backgroundJobsEnabled = process.env.BACKGROUND_JOBS_ENABLED !== "false";
 const cacheDir = resolve(process.env.CACHE_DIR || resolve(process.cwd(), ".cache"));
+const warehouseRentStore = createWarehouseRentStore(resolve(cacheDir, "warehouse-rent"));
+const warehouseRentSyncIds = new Set(String(process.env.WMS_RENT_SYNC_WAREHOUSE_IDS || "").split(",").map((id) => id.trim()).filter(Boolean));
 const distDir = resolve(process.cwd(), "dist");
 const productCachePath = resolve(cacheDir, "products.json");
 const warehouseCachePath = resolve(cacheDir, "warehouse-sync.json");
@@ -5219,6 +5224,58 @@ function activeInventoryValueWarehouseOptions(auth = directAuth) {
   });
 }
 
+function slowMovingRiskContext(auth) {
+  const scopes = normalizeDataScopes(auth.user?.dataScopes);
+  const available = new Set(activeInventoryValueWarehouseOptions(auth).map((row) => row.value));
+  const inventoryResults = new Map((cachedWarehouseSync.results || []).map((row) => [row.warehouseId, row]));
+  const orderResults = new Map((cachedOrdersSync.results || []).map((row) => [row.warehouseId, row]));
+  const warehouses = overseasReconciliationWarehouses(auth)
+    .filter((warehouse) => available.has(warehouse.id) && ["yunwms_ru", "sea_wms"].includes(warehouse.providerId))
+    .map((warehouse) => {
+      const connection = warehouseConnections.find((row) => row.id === warehouse.id);
+      const stock = inventoryResults.get(warehouse.id);
+      const orders = orderResults.get(warehouse.id);
+      return {
+        ...warehouse,
+        names: [warehouse.name, warehouse.id, connection.warehouseCode, connection.warehouseId, connection.resolvedWarehouseId],
+        inventoryAt: stock?.ok && !stock.stale && !stock.skipped ? cachedWarehouseSync.syncedAt : "",
+        orderAt: orders?.lastSuccessfulAt || orders?.backgroundCompletedAt || "",
+        shipmentWindows: monthlyShipmentWindows(warehouse.id),
+        disputedShipmentMonths: Object.keys(orders?.reportCoverageDisputes || {}).filter((month) => orders.reportCoverageDisputes[month]?.reason),
+        skuAllowed: (sku) => reconciliationSkuAllowed({ sku }, scopes),
+        rentNote: warehouse.providerId === "sea_wms" ? "待接入仓租明细，可导入仓库账单"
+          : !connection.warehouseCode ? "待核对 WMS 仓库代码" : warehouseRentSyncIds.has(warehouse.id) ? "等待 WMS 仓租同步" : "等待启用仓租同步，可导入仓库账单",
+      };
+    });
+  return {
+    warehouses,
+    cacheKey: JSON.stringify([scopes, warehouses.map(({ id }) => id)]),
+    revisions: JSON.stringify([cachedWarehouseSync.syncedAt, cachedOrdersSync.dataRevisionAt, cachedOrdersSync.syncedAt,
+      warehouses.map(({ id }) => warehouseRentStore.get(id).revision)]),
+    allowWarehouseTotals: !scopes.skus.length,
+    getData: () => {
+      const ids = new Set(warehouses.map((row) => row.id));
+      const today = dateKeyInTimezone();
+      return {
+        inventory: buildInventorySnapshotRows((cachedWarehouseSync.inventory || []).filter((row) => ids.has(row.warehouseId))),
+        orders: (cachedOrdersSync.orders || []).filter((row) => ids.has(row.warehouseId)),
+        reviewOrders: new Set(shopDailyReportStore.listReviewOrders({ dateFrom: addBusinessDays(today, -120) })
+          .map((row) => normalizeReturnIdentifier(row.orderNo)).filter(Boolean)),
+        ...createInventoryValuationResolver(cachedProducts, performanceAnalyticsStore.listSupplementalProductCosts(), performanceAnalyticsStore.listExchangeRates()),
+      };
+    },
+  };
+}
+
+const slowMovingRiskApi = createSlowMovingRiskApi({
+  getContext: slowMovingRiskContext, rentStore: warehouseRentStore, getAuth, hasPermission, sendJson,
+  readJson: (req) => parseRequestBody(req, 2048), appendActionLog, corsOrigin: corsAllowedOrigin,
+});
+const warehouseRentSync = createWarehouseRentSync({
+  getConnections: () => warehouseConnections, getInventory: () => cachedWarehouseSync.inventory || [],
+  rentStore: warehouseRentStore, enabledIds: warehouseRentSyncIds, historyFrom: process.env.WMS_RENT_HISTORY_FROM,
+});
+
 function parseRequestBytes(req, maxBytes = 50 * 1024 * 1024) {
   return new Promise((resolveBody, rejectBody) => {
     const chunks = [];
@@ -8903,6 +8960,15 @@ function registerBackgroundSyncTasks() {
     intervalMs: warehouseInventorySyncIntervalMs,
     initialDelayMs: 2 * minute,
     run: () => runThenQueueHermesPatrol(runScheduledInventorySync, "warehouse-inventory"),
+  });
+  external("wms", {
+    id: "warehouse-rent-bills",
+    label: "海外仓仓租账单",
+    enabled: warehouseRentSyncIds.size > 0,
+    priority: 61,
+    intervalMs: 15 * minute,
+    initialDelayMs: 7 * minute,
+    run: warehouseRentSync.run,
   });
   external("wms", {
     id: "warehouse-stockup-orders",
@@ -13689,6 +13755,8 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 200, inventorySnapshotPayload(url.searchParams.get("date") || "", auth, url.searchParams.get("kind") || ""));
       return;
     }
+
+    if (url.pathname.startsWith("/api/inventory/slow-moving-risk") && await slowMovingRiskApi(req, res, url)) return;
 
     if (url.pathname === "/api/inventory-value" && req.method === "GET") {
       const auth = getAuth(req);

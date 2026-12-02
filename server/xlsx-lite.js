@@ -27,10 +27,35 @@ function columnIndex(reference) {
   return value - 1;
 }
 
-export function parseXlsx(buffer) {
+
+function checkWorkbookSize(data, limit) {
+  const zip = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  let end = zip.length - 22;
+  for (; end >= Math.max(0, zip.length - 65_557); end -= 1) {
+    if (zip.readUInt32LE(end) === 0x06054b50 && end + 22 + zip.readUInt16LE(end + 20) === zip.length) break;
+  }
+  if (end < Math.max(0, zip.length - 65_557)) throw new Error("Excel 文件不完整。");
+  const count = zip.readUInt16LE(end + 10);
+  const directorySize = zip.readUInt32LE(end + 12);
+  let offset = zip.readUInt32LE(end + 16);
+  if (!count || count > 200 || offset + directorySize > end) throw new Error("Excel 文件结构超过导入限制。");
+  let expanded = 0;
+  for (let index = 0; index < count; index += 1) {
+    if (offset + 46 > end || zip.readUInt32LE(offset) !== 0x02014b50) throw new Error("Excel 文件目录有误。");
+    expanded += zip.readUInt32LE(offset + 24);
+    if (expanded > limit) throw new Error("Excel 解压内容太大，请拆分文件。");
+    offset += 46 + zip.readUInt16LE(offset + 28) + zip.readUInt16LE(offset + 30) + zip.readUInt16LE(offset + 32);
+  }
+}
+
+export function parseXlsx(buffer, { maxUncompressedBytes, maxRows = Infinity, maxColumns = Infinity } = {}) {
+
+  const data = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+  if (maxUncompressedBytes) checkWorkbookSize(data, maxUncompressedBytes);
   let archive;
   try {
-    archive = unzipSync(buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer));
+
+    archive = unzipSync(data);
   } catch {
     throw new Error("文件不是有效的 xlsx（可能已损坏或被加密），请用 Excel 另存为 .xlsx 后重试。");
   }
@@ -55,6 +80,7 @@ export function parseXlsx(buffer) {
       const body = cellMatch[2] || "";
       const reference = /\sr="([A-Z]+[0-9]+)"/i.exec(attributes)?.[1] || "";
       const targetColumn = reference ? columnIndex(reference) : row.length;
+      if (targetColumn >= maxColumns) throw new Error("Excel 列数超过导入限制。");
       const type = /\st="([^"]+)"/.exec(attributes)?.[1] || "";
       const rawValue = /<v(?:\s[^>]*)?>([\s\S]*?)<\/v>/.exec(body)?.[1];
       let value = "";
@@ -68,6 +94,7 @@ export function parseXlsx(buffer) {
       row[targetColumn] = value;
     }
     const targetRow = declaredRow > 0 ? declaredRow - 1 : grid.length;
+    if (targetRow >= maxRows) throw new Error("Excel 行数超过导入限制。");
     while (grid.length < targetRow) grid.push([]);
     grid[targetRow] = row;
   }

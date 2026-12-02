@@ -1,0 +1,207 @@
+import assert from "node:assert/strict";
+import http from "node:http";
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildSlowMovingRisk } from "../server/slow-moving-risk.js";
+import { workbookFromSheets } from "../server/monthly-consumption-export.js";
+import { createSlowMovingRiskApi } from "../server/slow-moving-risk-api.js";
+import { decodeWarehouseRentWorksheet, prepareWarehouseRentImport, createWarehouseRentStore, rentImportHeaders } from "../server/warehouse-rent-store.js";
+import { createWarehouseRentSync } from "../server/warehouse-rent-sync.js";
+import { readYunWarehouseRentBills } from "../server/wms-adapters.js";
+import { parseXlsx } from "../server/xlsx-lite.js";
+
+const now = new Date("2026-12-02T10:00:00.000Z");
+const warehouse = {
+  id: "russia", name: "俄罗斯 2 仓", country: "俄罗斯", timezone: "Europe/Moscow", names: ["俄罗斯 2 仓", "DD001"],
+  inventoryAt: now.toISOString(), shipmentWindows: [{ from: "2026-11-02", to: "2026-11-19" }, { from: "2026-11-20", to: "2026-12-01" }],
+  skuAllowed: () => true,
+};
+const inventory = [{ warehouseId: warehouse.id, sku: "SKU-A", availableQty: 70, lockedQty: 30 }];
+const bill = { billNo: "B1", chargeOn: "2026-12-01", currency: "CNY", confirmed: true, source: "excel" };
+const lot = { id: "IN1", sku: "SKU-A", shelvedOn: "2026-10-01", observedOn: "2026-12-02", qty: 100, availableQty: 70, source: "excel" };
+const line = { billNo: "B1", lineId: "01", sku: "SKU-A", lotId: lot.id, from: "2026-10-01", to: "2026-12-01", billedQty: 100, currency: "CNY", source: "excel" };
+const order = { warehouseId: warehouse.id, sku: "SKU-A", orderId: "o1", platformOrderSn: "p1", lineId: "1", verifiedShippedAt: "2026-11-15", quantity: 3, outboundType: "sale" };
+
+function calculate(amount, overrides = {}) {
+  const {
+    details = [{ ...line, amount }], bills = [{ ...bill, amount }], lots = [lot], warehouseOverrides = {},
+    orders = [], reviews = new Set(), rateFor = (currency) => currency === "CNY" ? { rateToCny: 1, effectiveDate: "2000-01-01" } : null,
+    stock = inventory, costFor = () => ({ unitCostCny: 10 }), allowWarehouseTotals = true, rentMonth,
+  } = overrides;
+  return buildSlowMovingRisk({
+    warehouses: [{ ...warehouse, ...warehouseOverrides, facts: { bills, lines: details, lots } }],
+    inventory: stock, orders, now, costFor, rateFor, reviewOrders: reviews, allowWarehouseTotals, rentMonth,
+  });
+}
+
+assert.equal(calculate(799.99).rows[0].level, "watch");
+assert.equal(calculate(800).rows[0].level, "clearance");
+assert.equal(calculate(800).rows[0].clearanceQty, 70);
+assert.equal(calculate(999.99).rows[0].highRent, false);
+assert.equal(calculate(1000).rows[0].highRent, true);
+assert.equal(calculate(1000, { orders: [order, order] }).rows[0].sales30, 3);
+assert.equal(calculate(1000, { orders: [order] }).rows[0].level, "watch");
+assert.equal(calculate(1000, { orders: [{ ...order, verifiedShippedAt: "0000-00-00 00:00:00", createdAt: "2026-11-15" }] }).rows[0].sales30, null);
+assert.equal(calculate(1000, { orders: [order], reviews: new Set(["P1", "p1"]) }).rows[0].level, "clearance");
+assert.equal(calculate(1000, { orders: [{ ...order, outboundType: "reship" }] }).rows[0].level, "clearance");
+assert.equal(calculate(800, { warehouseOverrides: { shipmentWindows: warehouse.shipmentWindows.slice(0, 1) } }).rows[0].sales30, null);
+assert.notEqual(calculate(800, { warehouseOverrides: { disputedShipmentMonths: ["2026-11"] } }).rows[0].level, "clearance");
+assert.equal(calculate(800, { warehouseOverrides: { inventoryAt: "" } }).rows[0].available, null);
+assert.equal(calculate(800, { costFor: () => ({ unitCostCny: null }) }).rows[0].ratio, null);
+assert.equal(calculate(800, { details: [{ ...line, amount: 800, billedQty: 120 }] }).rows[0].activeRent, null);
+assert.equal(calculate(800, { details: [{ ...line, amount: 800, lotId: "" }] }).rows[0].activeRent, null);
+assert.equal(calculate(800, { details: [{ ...line, amount: 800, from: "2026-10-02" }] }).rows[0].activeRent, null);
+assert.equal(calculate(800, { details: [{ ...line, amount: 800 }], bills: [{ ...bill, amount: 900 }] }).rows[0].activeRent, null);
+assert.equal(calculate(800, { rateFor: () => null }).rows[0].ratio, null);
+assert.equal(calculate(800, { allowWarehouseTotals: false }).warehouses[0].bills.length, 0);
+const split = calculate(810, {
+  stock: [{ ...inventory[0], availableQty: 170 }],
+  lots: [lot, { ...lot, id: "NEW", shelvedOn: "2026-11-28", availableQty: 100 }],
+  details: [{ ...line, amount: 800 }, { ...line, lotId: "NEW", lineId: "02", from: "2026-11-28", amount: 10 }],
+});
+assert.equal(split.rows[0].clearanceQty, 70);
+assert.deepEqual(split.rows[0].clearanceLotIds, ["IN1"]);
+assert.equal(split.rows[0].ratio, 0.405);
+const nov = calculate(800, {
+  rentMonth: "2026-11", details: [{ ...line, from: "2026-11-01", to: "2026-11-30", amount: 800 }],
+  bills: [{ ...bill, chargeOn: "2026-11-30", amount: 800 }],
+});
+assert.equal(nov.rows[0].periodRent, 800);
+assert.equal(nov.warehouses[0].periodRent, 800);
+assert.equal(nov.rows[0].ratio, null);
+
+const directory = mkdtempSync(join(tmpdir(), "warehouse-rent-test-"));
+const store = createWarehouseRentStore(directory);
+const detailRow = (amount = 800, select = "DD001") => [
+  "账单明细", select, "B1", "01", "2026-12-01", "2026-10-01", "2026-12-01", "SKU-A", "IN1", 100, amount, "RMB", amount, "", "", "", "",
+];
+const lotRow = ["批次库存", "DD001", "", "", "", "", "", "SKU-A", "IN1", "", "", "", "", "2026-10-01", 70, 30, "2026-12-02"];
+const buildFile = (...input) => workbookFromSheets([["仓租和批次", [rentImportHeaders, ...input]]]);
+const initial = await buildFile(detailRow(), lotRow);
+const decode = (grid) => decodeWarehouseRentWorksheet(grid, warehouse, "2026-12-02");
+assert.equal(decode([rentImportHeaders, detailRow(800, "MX001")]).errors.length, 1);
+assert.throws(() => parseXlsx(initial, { maxUncompressedBytes: 2 }), /解压/);
+const input = decode(parseXlsx(initial));
+assert.equal(input.lines[0].currency, "CNY");
+assert.equal(prepareWarehouseRentImport(store.get(warehouse.id), { ...input, bills: [{ ...input.bills[0], amount: 700 }] }).errors.length, 1);
+
+const east = { ...warehouse, id: "sea", name: "神牛印尼仓", names: ["56064"] };
+const authMap = {
+  finance: { view: true, manage: true, user: { id: "finance" } },
+  other: { view: true, manage: true, user: { id: "other" } },
+  restricted: { view: true, manage: true, user: { id: "restricted" } },
+  ops: { view: true, manage: false, user: { id: "ops" } },
+};
+const sendJson = (res, code, value) => { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(value)); };
+const app = createSlowMovingRiskApi({
+  rentStore: store, corsOrigin: "http://localhost", now: () => now,
+  getContext: (auth) => ({
+    warehouses: auth.user.id === "finance" ? [warehouse, east] : [warehouse], cacheKey: auth.user.id,
+    get revisions() { return String(store.get(warehouse.id).revision); },
+    allowWarehouseTotals: auth.user.id !== "restricted",
+    getData: () => ({ now, inventory, orders: [], costFor: () => ({ unitCostCny: 10 }),
+      rateFor: () => ({ rateToCny: 1, effectiveDate: "2026-01-01" }) }),
+  }),
+  getAuth: (req) => authMap[req.headers.authorization] || { user: {} },
+  hasPermission: (auth, perm) => perm === "inventory_value" ? auth.view : auth.manage,
+  sendJson, readJson: async (req) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    return JSON.parse(Buffer.concat(chunks));
+  },
+  appendActionLog: () => {},
+});
+const server = http.createServer((req, res) => app(req, res, new URL(req.url, "http://127.0.0.1")));
+server.listen(0, "127.0.0.1");
+await once(server, "listening");
+const get = (path = "", actor = "finance", options = {}) => fetch("http://127.0.0.1:" + server.address().port + "/api/inventory/slow-moving-risk" + path, {
+  ...options, headers: { Authorization: actor },
+});
+
+try {
+  assert.equal((await get("", "")).status, 403);
+  assert.equal((await get("?warehouseId=sea", "other")).status, 403);
+  assert.equal((await get("/bills?warehouseId=russia", "restricted")).status, 403);
+  assert.equal((await get("/import/template", "ops")).status, 403);
+  assert.equal((await get("/import/template", "restricted")).status, 403);
+  assert.equal((await get("/import/template")).status, 200);
+  assert.equal((await get("?rentMonth=2026-13")).status, 400);
+  const first = await get("/import/preview?warehouseId=russia", "finance", { method: "POST", body: initial });
+  assert.equal(first.status, 200);
+  const { token } = await first.json();
+  assert.ok(token);
+  assert.equal(store.get(warehouse.id).lines.length, 0);
+  const confirm = (actor, value) => get("/import/confirm?warehouseId=russia", actor, {
+    method: "POST", body: JSON.stringify({ token: value }),
+  });
+  assert.equal((await confirm("other", token)).status, 409);
+  assert.equal((await confirm("finance", token)).status, 200);
+  assert.equal((await confirm("finance", token)).status, 409);
+  let response = await get("?level=clearance");
+  const report = await response.json();
+  assert.equal(report.rows[0].ratio, 0.8);
+  assert.equal(report.rows[0].rentLines, undefined);
+  response = await get("/detail?warehouseId=russia&sku=sku-a");
+  assert.equal((await response.json()).row.rentLines[0].amount, 800);
+  response = await get("/export?warehouseId=russia");
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  assert.equal(response.status, 200);
+  assert.equal(parseXlsx(bytes)[1][7], "800");
+  // Re-upload changes no fee facts. A posted refund is an independent signed adjustment.
+  const again = await get("/import/preview?warehouseId=russia", "finance", { method: "POST", body: initial });
+  assert.equal((await confirm("finance", (await again.json()).token)).status, 200);
+  assert.equal(store.get(warehouse.id).lines.length, 1);
+  const refund = detailRow(-20);
+  refund[2] = "REFUND1";
+  const adjustment = await get("/import/preview?warehouseId=russia", "finance", { method: "POST", body: await buildFile(refund) });
+  assert.equal((await confirm("finance", (await adjustment.json()).token)).status, 200);
+  const changed = (await (await get()).json()).rows[0];
+  assert.equal(changed.activeRent, 780);
+  assert.notEqual(changed.level, "clearance");
+  assert.equal(createWarehouseRentStore(directory).get(warehouse.id).lines.length, 2);
+
+  const calls = [];
+  const connections = ["a", "b"].map((id) => ({ id, providerId: "yunwms_ru", country: "俄罗斯" }));
+  const scheduler = createWarehouseRentSync({
+    getConnections: () => connections, getInventory: () => [], rentStore: store, historyFrom: "2026-07-01",
+    enabledIds: new Set(["a", "b"]), now: () => now, readBills: async (connection, from, to) => {
+      calls.push({ id: connection.id, from, to });
+      return { bills: [] };
+    },
+  });
+  await scheduler.run();
+  await scheduler.run();
+  await scheduler.run();
+  assert.deepEqual(calls.map((call) => call.id), ["a", "b", "a"]);
+  assert.ok(calls[2].to < calls[0].from);
+  assert.equal(store.get("a").windows.length, 1);
+} finally {
+  await new Promise((resolveClose) => server.close(resolveClose));
+  rmSync(directory, { recursive: true, force: true });
+}
+
+const originalFetch = globalThis.fetch;
+const yun = { id: "test-yun", baseUrl: "https://wms.invalid", warehouseCode: "DD001", credentials: { appKey: "test", token: "test" } };
+const call = async (secondId) => {
+  let page = 0;
+  globalThis.fetch = async (_url, init) => {
+    const isWarehouse = init.body.includes("getWarehouse");
+    const data = isWarehouse ? [{ warehouse_id: 3, warehouse_code: "DD001" }] : [{
+      wis_id: String(++page), wis_code: "b" + page, ow_id_charge: page === 1 ? 3 : secondId, is_date: "2026-11-03",
+      is_amount: "80", customer_currency_code: "RMB", finish_flag: page === 1 ? "y" : "n",
+    }];
+    if (!isWarehouse) assert.match(init.body, /warehouseId[^\d]+3/);
+    return { ok: true, text: async () => "<response>" + JSON.stringify({ ask: "Success", data, total: 2 }) + "</response>" };
+  };
+  return readYunWarehouseRentBills(yun, "2026-11-01", "2026-11-30");
+};
+try {
+  const result = await call(3);
+  assert.deepEqual(result.bills.map((row) => row.confirmed), [true, false]);
+  await assert.rejects(() => call(5), /其他仓库/);
+} finally {
+  globalThis.fetch = originalFetch;
+}
+console.log("warehouse rent and slow-moving risk tests passed");

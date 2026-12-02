@@ -270,6 +270,7 @@ import "../collaboration/shared/operational-ui.css";
 
 const ContainerLoadingPage = React.lazy(() => import("./container-loading/ContainerLoadingPage"));
 const HermesAgentWorkspace = React.lazy(() => import("./hermes/HermesAgentWorkspace").then((module) => ({ default: module.HermesAgentWorkspace })));
+const SlowMovingRiskPage = React.lazy(() => import("./SlowMovingRiskPage"));
 const InventoryValuePage = React.lazy(() => import("./InventoryValuePage").then((module) => ({ default: module.InventoryValuePage })));
 const OverseasInventoryReconciliationPage = React.lazy(() => import("./OverseasInventoryReconciliationPage").then((module) => ({ default: module.OverseasInventoryReconciliationPage })));
 const WarehouseCollaborationCenter = React.lazy(() => import("./WarehouseCollaborationCenter").then((module) => ({ default: module.WarehouseCollaborationCenter })));
@@ -437,6 +438,7 @@ const navItems = [
   { label: "库存快照", icon: Boxes, hash: "#inventory-snapshots", section: "inventory", permission: "inventory_snapshots" },
   { label: "海外仓库存对账", icon: Activity, hash: "#inventory-reconciliation", section: "inventory", permission: "inventory_reconciliation" },
   { label: "仓库货值", icon: Coins, hash: "#inventory-value", section: "inventory", permission: "inventory_value" },
+  { label: "滞销预警", icon: AlertTriangle, hash: "#slow-moving-risk", section: "inventory", permission: "inventory_value" },
   { label: "动销分析", icon: CalendarDays, hash: "#movement-analysis", section: "inventory", permission: "movement_analysis" },
   { label: "仓库信息", icon: Truck, hash: "#warehouse-info", section: "inventory", permission: "warehouse_info" },
   { label: "国内仓进销存", icon: WarehouseIcon, hash: "#domestic-inventory", section: "inventory", permission: "domestic_inventory_view" },
@@ -2195,6 +2197,10 @@ function App() {
           />
         ) : activeView === "海外仓库存对账" ? (
           <React.Suspense fallback={<div className="loading-screen"><LoaderCircle className="spinning" size={24} /><span>正在加载海外仓对账台账…</span></div>}><OverseasInventoryReconciliationPage currentUser={currentUser} /></React.Suspense>
+        ) : activeView === "滞销预警" ? (
+          <React.Suspense fallback={<div className="loading-screen"><LoaderCircle className="spinning" size={24} /><span>正在加载滞销预警…</span></div>}>
+            <SlowMovingRiskPage />
+          </React.Suspense>
         ) : activeView === "仓库货值" ? (
           <React.Suspense fallback={<div className="loading-screen"><LoaderCircle className="spinning" size={24} /><span>正在加载仓库货值台账…</span></div>}><InventoryValuePage
             payload={inventoryValuePayload}

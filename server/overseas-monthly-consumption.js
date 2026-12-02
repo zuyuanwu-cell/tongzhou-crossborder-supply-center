@@ -113,7 +113,7 @@ function orderRefs(order) {
     order.referenceNo, order.refrenceNo].map(normalizeReturnIdentifier).filter(Boolean))];
 }
 
-function shipmentKind(order) {
+export function shipmentKind(order) {
   const type = text(order.outboundType || order.type).toLowerCase();
   if (/^(order|sale|sales|customer_order|platform_order)$/.test(type)) return "shipped";
   if (/other|b2b|fbo|stockup|transfer|reship|replacement|补发|调拨|备货/.test(type)) return "otherOutbound";

@@ -5352,6 +5352,79 @@ export function fetchInventoryValue(input: { period?: InventoryValuePeriod; ware
   return requestJson<InventoryValuePayload>(`/api/inventory-value${query}`, { signal });
 }
 
+
+export type SlowRiskLevel = "clearance" | "watch" | "verify" | "normal" | "supplies";
+export type SlowRiskFilters = { warehouseId?: string; country?: string; keyword?: string; level?: SlowRiskLevel | ""; rentMonth?: string; page?: number };
+export type SlowRiskWarehouse = {
+  id: string; name: string; country: string; timezone: string; window: { from: string; to: string };
+  stockAt: string; orderAt: string; rentAt: string; rentSource: string; stockKnown: boolean; salesComplete: boolean; rentCovered: boolean;
+  periodRent: number | null; pendingRent: number | null; hasRestrictedTotals: boolean; needsReview: boolean;
+  clearanceCount: number; clearanceQty: number; clearanceValue: number; clearancePeriodRent: number | null;
+};
+export type SlowRiskRow = {
+  warehouseId: string; warehouseName: string; country: string; sku: string; name: string;
+  available: number | null; locked: number | null; onHand: number | null; maxAge: number | null; agedAvailable: number | null;
+  value: number | null; unitCost: number | null; costSource: string; costEffectiveOn: string;
+  sales30: number | null; salesComplete: boolean; lastSale: string;
+  periodRent: number | null; activeRent: number | null; ratio: number | null; through: string; highRent: boolean;
+  level: SlowRiskLevel; recommendation: string; clearanceQty: number; clearanceLotIds: string[]; reasons: string[];
+};
+export type SlowRiskRentAmount = {
+  billNo: string; currency: string; amount: number; amountCny: number | null; rate: number | null; rateDate: string; source: string;
+};
+export type SlowRiskBill = SlowRiskRentAmount & { chargeOn: string; confirmed: boolean };
+export type SlowRiskLine = SlowRiskRentAmount & { sku: string; lineId: string; lotId: string; from: string; to: string; billedQty: number | null };
+export type SlowRiskLot = {
+  id: string; sku: string; age: number; shelvedOn: string; observedOn: string; availableQty: number; qty: number; rent: number | null;
+};
+export type SlowRiskRowDetail = SlowRiskRow & { rentLines: SlowRiskLine[]; lots: SlowRiskLot[] };
+export type SlowRiskReport = {
+  generatedAt: string; options: Array<Pick<SlowRiskWarehouse, "id" | "name" | "country">>; warehouses: SlowRiskWarehouse[];
+  rows: SlowRiskRow[]; total: number; page: number; pageSize: number; canImport: boolean;
+};
+export type SlowRiskImportPreview = {
+  token: string; billCount: number; lineCount: number; lotCount: number;
+  groups: Array<{ billNo: string; chargeOn: string; currency: string; amount: number; lineAmount: number; existing: boolean }>;
+  errors: Array<{ row?: number; sku?: string; message: string }>;
+  samples: SlowRiskLine[]; lotSamples: SlowRiskLot[];
+};
+const slowRiskPath = "/api/inventory/slow-moving-risk";
+
+function slowRiskQuery(input: SlowRiskFilters & { sku?: string }) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(input)) if (value) params.set(key, String(value));
+  return "?" + params.toString();
+}
+
+export function fetchSlowMovingRisk(input: SlowRiskFilters, signal?: AbortSignal) {
+  return requestJson<SlowRiskReport>(slowRiskPath + slowRiskQuery(input), { signal });
+}
+export function fetchSlowMovingRiskDetail(warehouseId: string, sku: string, rentMonth?: string, signal?: AbortSignal) {
+  return requestJson<{ row: SlowRiskRowDetail }>(slowRiskPath + "/detail" + slowRiskQuery({ warehouseId, sku, rentMonth }), { signal });
+}
+export function fetchSlowMovingRiskBills(warehouseId: string, rentMonth?: string, signal?: AbortSignal) {
+  return requestJson<{ bills: SlowRiskBill[] }>(slowRiskPath + "/bills" + slowRiskQuery({ warehouseId, rentMonth }), { signal });
+}
+export function previewSlowMovingRentImport(warehouseId: string, file: File) {
+  return requestJson<SlowRiskImportPreview>(slowRiskPath + "/import/preview" + slowRiskQuery({ warehouseId }), {
+    method: "POST", body: file, headers: { "Content-Type": "application/octet-stream" },
+  });
+}
+export function confirmSlowMovingRentImport(warehouseId: string, token: string) {
+  return requestJson<{ ok: boolean }>(slowRiskPath + "/import/confirm" + slowRiskQuery({ warehouseId }), {
+    method: "POST", body: JSON.stringify({ token }),
+  });
+}
+export async function downloadSlowMovingWorkbook(input: SlowRiskFilters, template = false) {
+  const path = template ? "/import/template" : "/export";
+  const response = await fetch(API_BASE + slowRiskPath + path + slowRiskQuery(input), { headers: authHeaders() });
+  if (!response.ok || !response.headers.get("Content-Type")?.includes("spreadsheetml")) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(payload?.message || "Excel 下载失败，请刷新后重试。");
+  }
+  return response.blob();
+}
+
 export function importInventoryValueCosts(rows: Array<Pick<PerformanceSupplementalProductCost, "sku" | "countryKey" | "countryName" | "productName" | "unitCostCny" | "effectiveDate" | "enabled" | "note">>) {
   return requestJson<{ ok: boolean; importedCount: number; updatedAt: string; errors?: Array<{ row: number; sku?: string; message: string }> }>("/api/inventory-value/supplemental-costs", {
     method: "PATCH",

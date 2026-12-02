@@ -63,6 +63,10 @@ export function exportMonthlyConsumption(data) {
       ...data.exceptions.map((row) => [...identity(row), row.orderNo, row.returnNo, row.reason]),
     ]],
   ];
+  return workbookFromSheets(sheets);
+}
+
+export function workbookFromSheets(sheets) {
   const files = {
     "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
       + sheets.map((_, index) => '<Override PartName="/xl/worksheets/sheet' + (index + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>').join("") + "</Types>",

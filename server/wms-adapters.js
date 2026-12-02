@@ -2481,6 +2481,98 @@ export async function syncYunWmsWarehouse(connection) {
   };
 }
 
+
+export async function readYunWarehouseRentBills(connection, from, to) {
+  const credentials = yunCredentials(connection);
+  if (!hasYunCredentials(credentials)) throw new Error("未配置云仓 API 授权。");
+  const warehouseCode = await resolveYunWarehouseCode(credentials, connection);
+  const warehouses = await postYun(credentials, "getWarehouse", {});
+  if (String(warehouses.ask).toLowerCase() !== "success" || !Array.isArray(warehouses.data)) {
+    throw new Error("云仓仓库档案读取失败，无法确认仓租属于哪个仓库。");
+  }
+  const target = warehouses.data.filter((row) => firstText(row.warehouse_code).toUpperCase() === warehouseCode.toUpperCase());
+  const warehouseId = target.length === 1 ? Number(target[0].warehouse_id) : 0;
+  if (!Number.isSafeInteger(warehouseId) || warehouseId <= 0) throw new Error("云仓仓库代码无法唯一匹配账单仓库 ID。");
+  const entries = new Map();
+  let complete = false;
+  for (let page = 1; page <= 10; page += 1) {
+    const payload = await postYun(credentials, "getStorageCosts", { warehouseId, dateFor: from, dateTo: to, page, pageSize: 100 });
+    if (String(payload.ask).toLowerCase() !== "success" || !Array.isArray(payload.data)) {
+      throw new Error("云仓仓租列表返回异常，请核对账号的仓租查询授权。");
+    }
+    for (const row of payload.data) {
+      const sourceId = String(row.wis_id ?? "").trim();
+      const scopeId = Number(row.ow_id_charge);
+      if (!Number.isSafeInteger(scopeId) || scopeId <= 0) throw new Error("云仓仓租账单缺少仓库 ID。");
+      if (scopeId !== warehouseId) throw new Error("云仓仓租账单返回了其他仓库的数据。");
+      const billNo = firstText(row.wis_code);
+      const currency = firstText(row.customer_currency_code).toUpperCase().replace(/^RMB$/, "CNY");
+      const chargeOn = firstText(row.is_date).slice(0, 10);
+      const amount = String(row.is_amount ?? "").trim() ? Number(row.is_amount) : NaN;
+      const status = firstText(row.finish_flag).toLowerCase();
+      if (!sourceId || !billNo || !/^[A-Z]{3}$/.test(currency) || !/^\d{4}-\d{2}-\d{2}$/.test(chargeOn)
+        || chargeOn < from || chargeOn > to || !Number.isFinite(amount) || !["y", "n"].includes(status)) {
+        throw new Error("云仓仓租账单缺少可核实的日期、原币金额或扣费状态。");
+      }
+      const key = JSON.stringify([billNo, currency]);
+      if (entries.has(key)) throw new Error("云仓仓租列表出现重复账单，无法核实分页完整性。");
+      entries.set(key, {
+        billNo, currency, amount: Math.round(amount * 1e6) / 1e6, chargeOn, confirmed: status === "y",
+        source: "wms", sourceId, customerCode: firstText(row.customer_code), settlementCycle: firstText(row.wp_settlement_cycle),
+      });
+    }
+    const total = String(payload.total ?? "").trim() ? Number(payload.total) : NaN;
+    if (Number.isFinite(total) ? entries.size === total : payload.data.length < 100) {
+      complete = true;
+      break;
+    }
+    if (!payload.data.length || (Number.isFinite(total) && entries.size > total)) break;
+  }
+  if (!complete) throw Object.assign(new Error("云仓仓租列表未完整读取，需缩短查询区间。"), { code: "rent_page_limit" });
+  return { bills: [...entries.values()] };
+}
+
+export async function readYunRentInventoryLots(connection, { customerCode, sku, from, to }) {
+  const credentials = yunCredentials(connection);
+  const warehouseCode = await resolveYunWarehouseCode(credentials, connection);
+  const entries = new Map();
+  for (let page = 1; page <= 10; page += 1) {
+    const payload = await postYun(credentials, "getInventoryBatch", {
+      warehouseDesc: warehouseCode, customer_code: customerCode, productSku: sku,
+      startDate: from, endDate: to, page_size: 20, page_no: page,
+    });
+    if (String(payload.ask).toLowerCase() !== "success" || !Array.isArray(payload.data)) throw new Error("云仓批次库存接口不可用。");
+    for (const row of payload.data) {
+      if (firstText(row.warehouseDesc).toUpperCase() !== warehouseCode.toUpperCase() ||
+        firstText(row.customer_code) !== customerCode || firstText(row.productSku).toUpperCase() !== sku) {
+        throw new Error("云仓批次库存返回范围与请求不一致。");
+      }
+      if (String(row.status) !== "1" || String(row.type) !== "0") continue;
+      const id = firstText(row.roCode);
+      const shelvedOn = firstText(row.fifoTime).slice(0, 10);
+      const qty = Number(row.inUsed);
+      const pending = Number(row.outQuantity);
+      const hold = firstText(row.holdStatus);
+      if (!qty) continue;
+      if (!id || !/^\d{4}-\d{2}-\d{2}$/.test(shelvedOn) || !Number.isInteger(qty) || !Number.isInteger(pending)
+        || qty < 0 || pending < 0 || pending > qty || !["0", "1", "2"].includes(hold)) {
+        throw new Error("云仓批次库存缺少可核实的数量或上架日。");
+      }
+      const prior = entries.get(id);
+      if (prior && prior.shelvedOn !== shelvedOn) throw new Error("云仓同一入库批次有多个上架日。");
+      const availableQty = hold === "0" ? qty - pending : 0;
+      entries.set(id, {
+        id, sku, shelvedOn, observedOn: to, qty: (prior?.qty || 0) + qty,
+        availableQty: (prior?.availableQty || 0) + availableQty, source: "wms",
+      });
+    }
+    if (String(payload.nextPage).toLowerCase() === "false" || (payload.nextPage == null && payload.data.length < 20)) {
+      return [...entries.values()];
+    }
+  }
+  throw new Error("云仓批次库存分页未完整读取。");
+}
+
 export async function syncWarehouseConnection(connection) {
   if (connection.providerId === "sea_wms") return syncSeaWarehouse(connection);
   if (connection.providerId === "yunwms_ru") return syncYunWmsWarehouse(connection);

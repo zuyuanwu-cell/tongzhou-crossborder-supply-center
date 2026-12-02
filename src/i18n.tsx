@@ -65,6 +65,7 @@ const messages: Record<string, Translation> = {
   "库存风险": { en: "Inventory Risk", id: "Risiko Inventaris" },
   "库存快照": { en: "Inventory Snapshots", id: "Snapshot Inventaris" },
   "仓库货值": { en: "Inventory Value", id: "Nilai Inventaris" },
+  "滞销预警": { en: "Slow-moving Inventory", id: "Peringatan Stok Lambat" },
   "动销分析": { en: "Sales Movement", id: "Pergerakan Penjualan" },
   "动销趋势与对账": { en: "Movement & Reconciliation", id: "Tren & Rekonsiliasi" },
   "仓库信息": { en: "Warehouse Directory", id: "Informasi Gudang" },
