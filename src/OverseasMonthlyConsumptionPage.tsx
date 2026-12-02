@@ -143,7 +143,7 @@ export function OverseasMonthlyConsumptionPage() {
       <p className="oir-monthly-asof">{report.period.from} 至 {report.period.to} · 报表生成 {displayDate(report.generatedAt)}（北京时间）</p>
       {coverageWarning ? <p className="oir-monthly-notice warning">部分数据覆盖不足。数量为已确认小计，可展开数据覆盖查看各仓情况。</p> : null}
       <div className="oir-monthly-metrics">
-        <article><span>月初期初库存</span><strong>{report.openingComplete ? formatQty(report.openingTotal) : "数据不足"}</strong><small>月初 1 日北京时间 03:00</small></article>
+        <article><span>月初期初库存</span><strong>{report.openingComplete ? formatQty(report.openingTotal) : "数据不足"}</strong><small>{report.openingBasis === "earliest_retained" ? "月初 1 日最早留存快照" : "月初 1 日北京时间 03:00"}</small></article>
         {metrics.filter((metric) => metric !== "otherOutbound").map((metric) => <button key={metric} type="button" onClick={() => showDetail(getKind(metric), undefined, metric)}>
           <span>{labels[metric]}</span><strong>{metricValue(metric, report.summary[metric])}</strong><small>{mode === "warehouse" && (metric === "awaitingReceipt" || metric === "awaitingDisposition") ? "期末余额" : "件"}</small>
         </button>)}
@@ -164,7 +164,7 @@ export function OverseasMonthlyConsumptionPage() {
           <thead><tr><th>仓库</th><th>SKU / 商品</th><th>月初期初</th>{metrics.map((metric) => <th key={metric}>{labels[metric]}</th>)}</tr></thead>
           <tbody>{report.rows.slice((summaryPage - 1) * resultPageSize, summaryPage * resultPageSize).map((row) => <tr key={row.warehouseId + ":" + row.sku}>
             <td>{row.warehouseName}</td><td><b>{row.sku}</b><small>{row.productName}</small></td>
-            <td title={row.openingCapturedAt ? displayDate(row.openingCapturedAt) : "缺少正式快照"}>{row.openingQty == null ? "数据不足" : formatQty(row.openingQty)}</td>
+            <td title={row.openingCapturedAt ? displayDate(row.openingCapturedAt) : "月初 1 日缺少可用快照"}>{row.openingQty == null ? "数据不足" : formatQty(row.openingQty)}</td>
             {metrics.map((metric) => <td key={metric}>{row[metric] > 0 ? <button type="button" className="oir-monthly-number" aria-label={row.sku + " " + labels[metric] + "明细"}
               onClick={() => showDetail(getKind(metric), row, metric)}>{metricValue(metric, row[metric])}</button> : metricValue(metric, row[metric])}</td>)}
           </tr>)}</tbody>

@@ -53,7 +53,9 @@ export function exportMonthlyConsumption(data) {
       ["SKU 筛选", data.sku], ["出库数据", data.completeness.shipments ? "完整" : "数据不足，汇总为已确认小计"],
       ["退货数据", data.completeness.returns ? "完整" : "数据不足，汇总为已确认小计"],
       ["月末退货未到仓", data.mode === "shipment" ? "使用最新累计结果" : data.completeness.monthEnd ? "可核对" : "数据不足"],
-      ["月初期初", "取月初 1 日北京时间 03:00 采集窗口内的正式快照"],
+      ["月初期初", data.openingBasis === "earliest_retained"
+        ? "历史月份按仓库取月初 1 日最早留存的库存快照，按可售加锁定计算"
+        : "取月初 1 日北京时间 03:00 采集窗口内的正式快照"],
       ["仓库", "业务时区", "出库同步时间", "退货同步时间", "期初快照采集时间", "说明"],
       ...data.coverage.map((row) => [row.warehouseName, row.timezone, row.orderSync, row.returnSync, row.openingCapturedAt, row.notes]),
       [],

@@ -1,5 +1,6 @@
 import { addBusinessDays, eventDateInTimezone, safeTimezone } from "./date-time.js";
 import { normalizeReturnIdentifier } from "./warehouse-return-query.js";
+import { openingBasisForDate } from "./opening-inventory-snapshot.js";
 
 const number = (value) => Number.isFinite(Number(value)) ? Math.max(0, Number(value)) : 0;
 const text = (value) => String(value ?? "").trim();
@@ -189,6 +190,7 @@ export function buildMonthlyConsumption({
   month, mode, warehouseId = "", sku = "", warehouses, orders, returnOrders, returnHistory = {}, tickets = [], sources = {}, openingRows = [], allowedSkus = [], now = new Date(),
 }) {
   const period = monthlyPeriod(month);
+  const openingBasis = openingBasisForDate(period.from);
   if (!["shipment", "warehouse"].includes(mode)) throw new Error("请选择有效的统计口径。");
   const inPeriod = (value) => value && value >= period.from && value < period.until;
   const warehouseMap = new Map(warehouses.map((warehouse) => [warehouse.id, warehouse]));
@@ -391,7 +393,8 @@ export function buildMonthlyConsumption({
       earliestReturn: source.returns?.windows?.[0]?.from || "",
       notes: [shipmentRelevant && (source.shipments?.error || (!shipmentComplete && "出库覆盖不足")),
         source.returns?.error || (!returnComplete && "退货覆盖不足"),
-        shipmentRelevant && !source.openingCapturedAt && "缺少月初 03:00 正式快照"].filter(Boolean).join(" / "),
+        shipmentRelevant && source.openingSource && "期初取" + source.openingSource,
+        shipmentRelevant && !source.openingCapturedAt && (openingBasis === "formal" ? "缺少月初 03:00 正式快照" : "月初 1 日无留存库存明细")].filter(Boolean).join(" / "),
     };
   });
   const rows = [...groups.values()].map((row) => ({
@@ -404,7 +407,7 @@ export function buildMonthlyConsumption({
   const openingTotal = rows.reduce((total, row) => total + (row.openingQty || 0), 0);
   const summary = zero();
   for (const row of rows) for (const field of quantities) summary[field] += row[field];
-  return { period, mode, warehouseId, sku, generatedAt: now.toISOString(), rows, summary, coverage, shipments, returns, exceptions, openingComplete, openingTotal,
+  return { period, mode, warehouseId, sku, generatedAt: now.toISOString(), rows, summary, coverage, shipments, returns, exceptions, openingBasis, openingComplete, openingTotal,
     completeness: {
       shipments: openingCoverage.length > 0 && openingCoverage.every((row) => row.shipmentComplete) && !exceptions.some((row) => row.reason.startsWith("出库")),
       returns: coverage.length > 0 && coverage.every((row) => row.returnComplete) && !returnDetailsPartial && !exceptions.some((row) => !row.reason.startsWith("出库")),

@@ -10009,11 +10009,11 @@ function InventorySnapshotPage({
         <div>
           <p className="eyebrow">Inventory Snapshot</p>
           <h2>库存快照</h2>
-          <p>北京时间每天 03:00 开始逐仓采集正式库存快照。月初期初取 1 日正式快照。手工记录作为参考快照单独查看。</p>
+          <p>北京时间每天 03:00 开始逐仓采集正式库存快照。历史期初取月初 1 日最早留存的快照，2026 年 12 月 2 日起使用正式快照。</p>
           <div className="source-row">
             <span className={`status-pill ${snapshotKind === "opening" ? "good" : "warning"}`}>{snapshotKind === "opening" ? "03:00 正式快照" : snapshot ? "参考快照" : "暂无快照"}</span>
             <span>{snapshot?.capturedAt ? "北京时间 " + snapshotDateTime(warehouseId === "全部" ? snapshot.capturedAt : snapshot.warehouseCaptures?.find((item) => item.warehouseId === warehouseId)?.capturedAt || snapshot.capturedAt) : "等待采集库存快照"}</span>
-            {snapshotKind === "opening" ? <span>{snapshot?.warehouseCaptures?.length || 0} 个仓库已采集</span> : <span>该记录仅供参考。月初期初以正式快照为准。</span>}
+            {snapshotKind === "opening" ? <span>{snapshot?.warehouseCaptures?.length || 0} 个仓库已采集</span> : <span>可在月报的数据覆盖中核对期初实际使用的采集时间。</span>}
             {(inventorySnapshotPayload?.versions?.length || 0) > 1 ? <span>同日保留 {formatNumber(inventorySnapshotPayload?.versions?.length || 0)} 个审计版本</span> : null}
           </div>
         </div>

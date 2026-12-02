@@ -5037,6 +5037,7 @@ export type OverseasMonthlyReport = {
   period: { month: string; from: string; to: string };
   mode: OverseasMonthlyMode;
   generatedAt: string;
+  openingBasis: "earliest_retained" | "formal";
   openingComplete: boolean;
   openingTotal: number;
   summary: MonthlyQuantities;

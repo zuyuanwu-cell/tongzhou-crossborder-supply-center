@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { strFromU8, unzipSync } from "fflate";
-import { addOpeningWarehouse, openingCaptureDate } from "../server/opening-inventory-snapshot.js";
+import { addOpeningWarehouse, openingCaptureDate, resolveDailyOpening } from "../server/opening-inventory-snapshot.js";
 import { buildMonthlyConsumption, mergeMonthlyCoverage, readMonthlyReturnWindow, recordMonthlyReturns } from "../server/overseas-monthly-consumption.js";
 import { exportMonthlyConsumption, monthlyConsumptionExportPart } from "../server/monthly-consumption-export.js";
 import { normalizeSeaReturnOrder, normalizeYunReturnOrder } from "../server/warehouse-return-query.js";
@@ -121,6 +121,36 @@ assert.equal(opening[0].scheduledAt, "2026-12-01T03:00:00+08:00");
 assert.strictEqual(addOpeningWarehouse(opening, { ...capture, rows: [] }), opening, "a retry cannot overwrite an accepted warehouse snapshot");
 assert.strictEqual(addOpeningWarehouse(opening, { ...capture, warehouseId: "ru", capturedAt: "2026-11-30T19:16:00Z" }), opening);
 assert.equal(addOpeningWarehouse(opening, { ...capture, warehouseId: "ru", rows: [] })[0].warehouseCaptures.length, 2);
+const historicalDay = "2026-11-01";
+const historicalRow = (warehouseId, availableQty, lockedQty = 0) => ({
+  warehouseId, sku: "SKU-A", availableQty, lockedQty, totalQty: 900, inTransitQty: 200,
+});
+const historyInventory = {
+  snapshots: [
+    { date: historicalDay, capturedAt: "2026-11-01T15:00:00Z", rows: [historicalRow("sea", 13), historicalRow("ru", 16)] },
+    { date: day, capturedAt: "2026-11-30T16:45:00Z", rows: [historicalRow("ru", 40)] },
+    { date: "2026-12-02", capturedAt: "2026-12-02T13:00:00Z", rows: [historicalRow("ru", 65)] },
+  ],
+  versions: [
+    { date: historicalDay, capturedAt: "2026-10-31T15:58:00Z", rows: [historicalRow("sea", 99)] },
+    { date: historicalDay, capturedAt: "2026-10-31T16:45:00Z", rows: [historicalRow("sea", 12), historicalRow("ru", 15)] },
+  ],
+  openingSnapshots: [opening[0], { date: "2026-12-02", warehouseCaptures: [{ warehouseId: "sea", capturedAt: "2026-12-01T19:00:10Z" }], rows: [{ warehouseId: "sea", sku: "SKU-A", totalQty: 80 }] }],
+};
+const historicalOpening = resolveDailyOpening(historicalDay, ["sea", "ru"], historyInventory, [
+  { warehouseId: "sea", capturedAt: "2026-10-31T16:30:00Z", source: "movement_archive", rows: [historicalRow("sea", 8, 1)] },
+  { warehouseId: "hidden", capturedAt: "2026-10-31T16:20:00Z", rows: [historicalRow("hidden", 999)] },
+]);
+assert.equal(historicalOpening.get("sea").capturedAt, "2026-10-31T16:30:00.000Z");
+assert.equal(historicalOpening.get("sea").rows[0].totalQty, 9);
+assert.equal(historicalOpening.get("sea").source, "库存采集备份");
+assert.equal(historicalOpening.get("ru").rows[0].totalQty, 15);
+assert.equal(historicalOpening.has("hidden"), false);
+assert.equal(resolveDailyOpening(day, ["sea", "ru"], historyInventory).get("ru").rows[0].totalQty, 40);
+assert.equal(resolveDailyOpening("2026-12-02", ["sea", "ru"], historyInventory).get("sea").rows[0].totalQty, 80);
+assert.equal(resolveDailyOpening("2026-12-02", ["sea", "ru"], historyInventory).has("ru"), false);
+assert.equal(tracked.openingBasis, "earliest_retained");
+
 const missing = buildMonthlyConsumption({ ...world, month: "2026-11", mode: "shipment", sources: {}, openingRows: [] });
 assert.equal(missing.openingComplete, false);
 assert.equal(missing.rows[0].openingQty, null);
@@ -141,4 +171,5 @@ const files = unzipSync(workbook);
 assert.match(strFromU8(files["xl/workbook.xml"]), /SKU 月汇总.*出库明细.*退货明细.*数据覆盖与异常/);
 assert.match(strFromU8(files["xl/worksheets/sheet2.xml"]), /000ABC/);
 assert.match(strFromU8(files["xl/worksheets/sheet1.xml"]), /<v>80<\/v>/);
+assert.match(strFromU8(files["xl/worksheets/sheet4.xml"]), /最早留存/);
 console.log("monthly consumption, workbook and 03:00 opening snapshot tests passed");

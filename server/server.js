@@ -44,7 +44,7 @@ import { createSkuCodingRegistry } from "./sku-coding-registry.js";
 import { createSkuCodingService } from "./sku-coding-service.js";
 import { normalizeWarehouseConnectionBindings, resolveWarehouseBinding, warehouseBindingChanged } from "./warehouse-binding.js";
 import { collectWarehouseInventorySync } from "./warehouse-inventory-sync.js";
-import { addOpeningWarehouse, openingCaptureDate, openingSnapshotTimezone } from "./opening-inventory-snapshot.js";
+import { addOpeningWarehouse, openingCaptureDate, openingSnapshotTimezone, resolveDailyOpening } from "./opening-inventory-snapshot.js";
 import { exportMonthlyConsumption, monthlyConsumptionExportPart } from "./monthly-consumption-export.js";
 import { buildMonthlyConsumption, mergeMonthlyCoverage, monthlyPeriod, readMonthlyReturnWindow, recordMonthlyReturns, returnOrderKey } from "./overseas-monthly-consumption.js";
 import { buildWmsPushTask, buildWmsWarehouseOptions, normalizeWmsPushStore, publicWmsPushTasks, recoverInterruptedWmsPushes, upsertWmsPushTask } from "./wms-stockup-push.js";
@@ -170,6 +170,7 @@ const distDir = resolve(process.cwd(), "dist");
 const productCachePath = resolve(cacheDir, "products.json");
 const warehouseCachePath = resolve(cacheDir, "warehouse-sync.json");
 const inventorySnapshotCachePath = resolve(cacheDir, "inventory-snapshots.json");
+const legacyOpeningCachePath = resolve(cacheDir, "legacy-opening-snapshots.json");
 const movementHistoryCachePath = resolve(cacheDir, "movement-history.json");
 const movementHistoryDbPath = resolve(process.env.MOVEMENT_HISTORY_DB_PATH || resolve(cacheDir, "movement-history.sqlite"));
 const inventoryLedgerDbPath = resolve(process.env.INVENTORY_LEDGER_DB_PATH || resolve(cacheDir, "inventory-ledger.sqlite"));
@@ -324,6 +325,7 @@ const corsAllowedOrigin = String(process.env.CORS_ALLOWED_ORIGIN || "https://gyl
 let cachedProducts = loadProductCache() || buildProductPayload(sampleProductBaseRecords, sampleCatalogRecords, "sample");
 let cachedWarehouseSync = loadJsonCache(warehouseCachePath) || { syncedAt: "", products: [], inventory: [], results: [] };
 let cachedInventorySnapshots = loadJsonCache(inventorySnapshotCachePath) || { updatedAt: "", lastSnapshotAt: "", snapshots: [] };
+const legacyOpeningByDate = loadJsonCache(legacyOpeningCachePath)?.byDate || {};
 let cachedMovementHistory = loadJsonCache(movementHistoryCachePath) || { updatedAt: "", lastSnapshotAt: "", snapshots: [] };
 const inventorySnapshotCapturesInFlight = new Set();
 const movementSnapshotCapturesInFlight = new Set();
@@ -4634,8 +4636,8 @@ function monthlyConsumptionPayload(auth, input) {
   const scopes = normalizeDataScopes(auth.user?.dataScopes);
   const warehouses = overseasReconciliationWarehouses(auth);
   const allowed = new Set(warehouses.map((warehouse) => warehouse.id));
-  const opening = (cachedInventorySnapshots.openingSnapshots || []).find((snapshot) => snapshot.date === range.from);
-  const openingRows = (opening?.rows || []).filter((item) => reconciliationWarehouseAllowed(item, allowed) && reconciliationSkuAllowed(item, scopes));
+  const opening = resolveDailyOpening(range.from, allowed, cachedInventorySnapshots, legacyOpeningByDate[range.from] || []);
+  const openingRows = [...opening.values()].flatMap(({ rows }) => rows).filter((item) => reconciliationSkuAllowed(item, scopes));
   const sources = Object.fromEntries(warehouses.map((warehouse) => {
     const orders = (cachedOrdersSync.results || []).find((item) => item.warehouseId === warehouse.id);
     const returns = cachedOverseasInventoryReconciliation.warehouseStates?.[warehouse.id];
@@ -4645,7 +4647,8 @@ function monthlyConsumptionPayload(auth, input) {
           (orders?.ok === false || orders?.orderApiComplete === false || orders?.orderApiReachedPageLimit ? "最近一次出库同步未完整完成" : "") },
       returns: { windows: returns?.windows, syncedAt: returns?.syncedAt || "",
         error: returns?.error ? "最近一次退货同步未完整完成" : returns?.olderOpenIncomplete ? "部分较早的未结退货未更新" : "" },
-      openingCapturedAt: opening?.warehouseCaptures?.find((item) => item.warehouseId === warehouse.id)?.capturedAt || "",
+      openingCapturedAt: opening.get(warehouse.id)?.capturedAt || "",
+      openingSource: opening.get(warehouse.id)?.source || "",
     }];
   }));
   const data = buildMonthlyConsumption({
