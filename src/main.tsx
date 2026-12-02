@@ -14537,7 +14537,9 @@ function ProductLibrary({
 
   return (
     <main className="library-page">
-      <DataContextBar context={payload?.dataContext} loading={resourceState.phase === "loading"} refreshing={resourceState.phase === "refreshing"} error={resourceState.error} />
+      {payload?.dataContext ? (
+        <DataContextBar context={payload.dataContext} refreshing={resourceState.phase === "refreshing"} error={resourceState.error} />
+      ) : null}
       <section className="catalog-page-heading">
         <div>
           <h1>产品库</h1>
