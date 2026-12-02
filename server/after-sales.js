@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { extname, resolve } from "node:path";
 import { calculatePackagingFeeCny, normalizedCountryKey, normalizePackagingFeeRules } from "./performance-analytics.js";
 import { normalizeMiaoshouPackages } from "./miaoshou-performance.js";
@@ -325,7 +325,12 @@ function createStore(cachePath) {
     createSettlementBatch(batch) {
       const created = { ...batch, id: nextSettlementId() };
       state.settlementBatches.unshift(created);
-      persist();
+      try {
+        persist();
+      } catch (error) {
+        state.settlementBatches.shift();
+        throw error;
+      }
       return created;
     },
     updateSettlementBatch(id, updater) {
@@ -548,6 +553,7 @@ const WAREHOUSE_LIABILITY_SETTLEMENT_METHODS = Object.freeze([
   "accounts_payable_offset",
   "deposit_deduction",
   "warehouse_transfer",
+  "finance_confirmed",
   "other",
 ]);
 
@@ -556,6 +562,7 @@ const WAREHOUSE_LIABILITY_SETTLEMENT_METHOD_LABELS = Object.freeze({
   accounts_payable_offset: "应付账款冲抵",
   deposit_deduction: "保证金扣除",
   warehouse_transfer: "仓库转账赔付",
+  finance_confirmed: "财务对账确认",
   other: "其他",
 });
 
@@ -719,8 +726,9 @@ export function createAfterSalesService({ cachePath, uploadDir, performanceStore
 
   function publicSettlementBatch(batch) {
     const reversal = settlementReversalFor(batch.id);
+    const { agentIdempotencyKey, agentInputHash, ...record } = batch;
     return {
-      ...batch,
+      ...record,
       status: reversal ? "reversed" : batch.status,
       reversal,
       voucherAttachments: (batch.voucherAttachmentIds || []).map(settlementUpload).filter(Boolean),
@@ -785,6 +793,11 @@ export function createAfterSalesService({ cachePath, uploadDir, performanceStore
       const existing = store.findSettlementBatchByIdempotencyKey(idempotencyKey);
       if (existing) return { ok: true, idempotentReplay: true, batch: publicSettlementBatch(existing), summary: settlements({ dataScopes }).summary };
     }
+    const batch = store.createSettlementBatch({ ...prepareSettlementBatch(input, actor, dataScopes), idempotencyKey });
+    return { ok: true, batch: publicSettlementBatch(batch), summary: settlements({ dataScopes }).summary };
+  }
+
+  function prepareSettlementBatch(input, actor, dataScopes) {
     const requestedLines = Array.isArray(input.lines) ? input.lines : [];
     if (!requestedLines.length) throw new Error("请至少选择一笔待核销责任费用。");
     if (requestedLines.length > 200) throw new Error("单个核销批次最多包含 200 笔责任费用。");
@@ -796,6 +809,9 @@ export function createAfterSalesService({ cachePath, uploadDir, performanceStore
       if (!item) throw new Error(`责任费用不存在或不在当前数据范围：${text(requested.sourceId)}`);
       if (["disputed", "written_off", "source_voided"].includes(item.settlementStatus)) throw new Error(`${item.sourceNo} 当前状态不能核销。`);
       const amountCny = money(requested.amountCny ?? item.outstandingCny);
+      if (requested.expectedOutstandingCny !== undefined && requested.expectedOutstandingCny !== item.outstandingCny) {
+        throw Object.assign(new Error(item.sourceNo + " 的待核销余额已变化，请重新核对。"), { statusCode: 409 });
+      }
       if (amountCny <= 0) throw new Error(`${item.sourceNo} 的本次核销金额必须大于 0。`);
       if (amountCny > item.outstandingCny) throw new Error(`${item.sourceNo} 的本次核销金额不能超过待核销余额。`);
       return {
@@ -822,9 +838,8 @@ export function createAfterSalesService({ cachePath, uploadDir, performanceStore
     const settlementDate = text(input.settlementDate) || nowIso().slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(settlementDate)) throw new Error("核销日期格式不正确。");
     const createdAt = nowIso();
-    const batch = store.createSettlementBatch({
+    return {
       status: "draft",
-      idempotencyKey,
       warehouseId: warehouseIds[0],
       warehouseName: lines[0].warehouseName,
       currency: "CNY",
@@ -842,8 +857,76 @@ export function createAfterSalesService({ cachePath, uploadDir, performanceStore
       postedAt: "",
       postedBy: "",
       postedById: "",
-    });
-    return { ok: true, batch: publicSettlementBatch(batch), summary: settlements({ dataScopes }).summary };
+    };
+  }
+
+  function settlementPostingFields(batch, input, actor) {
+    const method = text(input.method || batch.method);
+    if (!WAREHOUSE_LIABILITY_SETTLEMENT_METHODS.includes(method)) throw new Error("请选择有效的核销方式。");
+    const settlementDate = text(input.settlementDate || batch.settlementDate);
+    const date = new Date(settlementDate + "T00:00:00Z");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(settlementDate) || !Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== settlementDate) {
+      throw new Error("核销日期格式不正确。");
+    }
+    const voucherAttachmentIds = validateSettlementVoucherAttachmentIds(input.voucherAttachmentIds ?? batch.voucherAttachmentIds);
+    const voucherNo = text(input.voucherNo ?? batch.voucherNo);
+    const note = text(input.note ?? batch.note);
+    if (method === "finance_confirmed") {
+      if (!note) throw new Error("财务对账确认需要在备注中填写财务确认来源。");
+    } else if (!voucherNo && !voucherAttachmentIds.length) {
+      throw new Error("确认核销前，请填写财务凭证号或上传核销凭证。");
+    }
+    return {
+      status: "posted",
+      settlementDate,
+      method,
+      methodLabel: WAREHOUSE_LIABILITY_SETTLEMENT_METHOD_LABELS[method],
+      voucherNo,
+      voucherAttachmentIds,
+      note,
+      postedAt: nowIso(),
+      postedBy: actorName(actor),
+      postedById: text(actor?.id),
+    };
+  }
+
+  function agentSettlementBatch(input, actor, dataScopes, idempotencyKey) {
+    const dryRun = input.dryRun === true;
+    if (!dryRun && (!idempotencyKey || idempotencyKey.length > 128)) throw new Error("Agent 确认核销需要有效的 Idempotency-Key（最多 128 字符）。");
+    const warehouseId = text(input.warehouseId);
+    const method = text(input.method);
+    const settlementDate = text(input.settlementDate);
+    if (!warehouseId || !method || !settlementDate) throw new Error("请明确仓库、核销方式和登记日期。");
+    const validMoney = (value) => typeof value === "number" && value > 0 &&
+      Number.isSafeInteger(Math.round(value * 100)) && money(value) === value;
+    if (!Array.isArray(input.lines) || input.lines.length < 1 || input.lines.length > 200 ||
+      input.lines.some((line) => !text(line?.sourceId) || !validMoney(line.amountCny) || !validMoney(line.expectedOutstandingCny))) {
+      throw new Error("请提供 1 至 200 笔责任单，逐笔填写责任单号、核销金额和已核对的待核销余额。金额最多两位小数。");
+    }
+    const lines = input.lines.map(({ sourceId, amountCny, expectedOutstandingCny }) => ({
+      sourceId: text(sourceId), amountCny, expectedOutstandingCny,
+    })).sort((a, b) => a.sourceId.localeCompare(b.sourceId));
+    const request = { warehouseId, method, settlementDate, lines, voucherNo: text(input.voucherNo), note: text(input.note) };
+    const storedKey = createHash("sha256").update(JSON.stringify([text(actor?.id), idempotencyKey])).digest("hex");
+    const inputHash = createHash("sha256").update(JSON.stringify(request)).digest("hex");
+    const existing = dryRun ? null : store.listSettlementBatches().find((batch) => batch.agentIdempotencyKey === storedKey);
+    if (existing) {
+      if (existing.agentInputHash !== inputHash || settlementReversalFor(existing.id) ||
+        !existing.lines.every((line) => {
+          const ticket = store.get(line.sourceId);
+          return ticket && isAfterSalesTicketWithinScope(ticket, dataScopes);
+        })) {
+        throw Object.assign(new Error("该幂等键对应不同请求、批次已冲销，或批次已超出当前数据权限。"), { statusCode: 409 });
+      }
+      return { ok: true, idempotentReplay: true, batch: publicSettlementBatch(existing) };
+    }
+    const batch = prepareSettlementBatch(request, actor, dataScopes);
+    if (batch.warehouseId !== warehouseId) throw new Error("责任单必须全部属于指定的仓库。");
+    const posting = settlementPostingFields(batch, request, actor);
+    if (dryRun) return { ok: true, dryRun: true, batch: publicSettlementBatch(batch) };
+    return { ok: true, batch: publicSettlementBatch(store.createSettlementBatch({
+      ...batch, ...posting, agentIdempotencyKey: storedKey, agentInputHash: inputHash,
+    })) };
   }
 
   function postSettlementBatch(id, input = {}, actor, dataScopes = {}) {
@@ -852,33 +935,14 @@ export function createAfterSalesService({ cachePath, uploadDir, performanceStore
     if (settlementReversalFor(batch.id)) throw new Error("该核销批次已经冲销，不能再次确认。");
     if (batch.status === "posted") return { ok: true, idempotentReplay: true, batch: publicSettlementBatch(batch), summary: settlements({ dataScopes }).summary };
     if (batch.status !== "draft") throw new Error("当前批次状态不能确认核销。");
-    const method = text(input.method || batch.method);
-    if (!WAREHOUSE_LIABILITY_SETTLEMENT_METHODS.includes(method)) throw new Error("请选择有效的核销方式。");
-    const settlementDate = text(input.settlementDate || batch.settlementDate);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(settlementDate)) throw new Error("核销日期格式不正确。");
-    const voucherAttachmentIds = validateSettlementVoucherAttachmentIds(input.voucherAttachmentIds ?? batch.voucherAttachmentIds);
-    const voucherNo = text(input.voucherNo ?? batch.voucherNo);
-    if (!voucherNo && !voucherAttachmentIds.length) throw new Error("确认核销前，请填写财务凭证号或上传核销凭证。");
+    const posting = settlementPostingFields(batch, input, actor);
     const currentItems = new Map(warehouseLiabilityItems(store.list(), store.listSettlementBatches(), store.listSettlementReversals()).map((item) => [item.sourceId, item]));
     for (const line of batch.lines || []) {
       const item = currentItems.get(text(line.sourceId));
       if (!item || ["disputed", "source_voided"].includes(item.settlementStatus)) throw new Error(`${line.sourceNo} 已作废、处于争议中或不存在，不能核销。`);
       if (number(line.amountCny) > number(item.outstandingCny)) throw new Error(`${line.sourceNo} 的待核销余额已变化，请重新生成核销批次。`);
     }
-    const postedAt = nowIso();
-    const updated = store.updateSettlementBatch(batch.id, (current) => ({
-      ...current,
-      status: "posted",
-      settlementDate,
-      method,
-      methodLabel: WAREHOUSE_LIABILITY_SETTLEMENT_METHOD_LABELS[method],
-      voucherNo,
-      voucherAttachmentIds,
-      note: text(input.note ?? current.note),
-      postedAt,
-      postedBy: actorName(actor),
-      postedById: text(actor?.id),
-    }));
+    const updated = store.updateSettlementBatch(batch.id, (current) => ({ ...current, ...posting }));
     return { ok: true, batch: publicSettlementBatch(updated), summary: settlements({ dataScopes }).summary };
   }
 
@@ -1679,6 +1743,7 @@ export function createAfterSalesService({ cachePath, uploadDir, performanceStore
     assignWarehouse,
     settlements,
     createSettlementBatch,
+    agentSettlementBatch,
     postSettlementBatch,
     reverseSettlementBatch,
     exportSettlementBatch,

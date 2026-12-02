@@ -167,6 +167,7 @@ async function main() {
   assert.equal(openApi.openapi, "3.1.0");
   assert.ok(openApi.paths["/api/agent/search"]);
   assert.ok(openApi.paths["/api/agent/stockup-request-drafts"]);
+  assert.equal(openApi.paths["/api/agent/warehouse-liability-settlements"].post.operationId, "recordWarehouseLiabilitySettlement");
   assert.equal(openApi.paths["/api/ai/agent/context"], undefined);
   assert.equal(openApi.paths["/api/ai/agent/chat"], undefined);
   assert.equal(openApi.paths["/api/movement-history/compare"].get.operationId, "compareMovementAndInventory");
@@ -249,6 +250,24 @@ async function main() {
     expectedStatus: 403,
   });
   assert.equal(readOnlyDraftDenied.code, "agent_scope_required");
+
+  const settlementPath = "/api/agent/warehouse-liability-settlements";
+  const settlementBody = JSON.stringify({
+    dryRun: true, warehouseId: "id-jkt-test", method: "finance_confirmed", settlementDate: "2026-12-02",
+    note: "本地测试清单", lines: [{ sourceId: "AS-ABSENT", amountCny: 1, expectedOutstandingCny: 1 }],
+  });
+  await request(settlementPath, { token, method: "POST", body: settlementBody, expectedStatus: 403 });
+  await request(settlementPath, { token: createdKey.apiKey, method: "POST", body: settlementBody, expectedStatus: 403 });
+  const financeAgent = await request("/api/agent-keys", {
+    token, method: "POST", body: JSON.stringify({ name: "Finance integration test", scopes: ["warehouse_liability_settlement_write"] }), expectedStatus: 201,
+  });
+  const financeManifest = await request("/api/agent/manifest", { token: financeAgent.apiKey });
+  assert.ok(financeManifest.operations.some((op) => op.id === "record_warehouse_liability_settlement" && op.accessible));
+  const missingSettlement = await request(settlementPath, { token: financeAgent.apiKey, method: "POST", body: settlementBody, expectedStatus: 400 });
+  assert.match(missingSettlement.message, /责任费用不存在/);
+  await request("/api/agent-keys/" + financeAgent.key.id, { token, method: "DELETE", expectedStatus: 200 });
+  console.log("[ok] scoped Agent warehouse settlement route and preview");
+
 
   const stockupDraftKey = await request("/api/agent-keys", {
     token,

@@ -52,7 +52,7 @@ import { authenticateLocalUser, createLocalUser, createSessionToken, jdyUserReco
 import { hasPermission, isWithinDataScope, normalizeDataScopes, projectCatalogProduct, projectProductBase, sanitizePermissionUpdate } from "./access-control.js";
 import { BUILTIN_ROLE_IDS, createUserRole, deleteUserRole, normalizeUserRoles, projectUserRoles, replaceUserRole, resolveUserRole, updateUserRole } from "./user-roles.js";
 import { createAgentIndexLayer } from "./agent-index.js";
-import { AGENT_API_KEY_SCOPES, createAgentApiKeyStore } from "./agent-api-keys.js";
+import { AGENT_API_KEY_SCOPES, createAgentApiKeyStore, WAREHOUSE_LIABILITY_SETTLEMENT_SCOPE } from "./agent-api-keys.js";
 import { createStockupPackingDraftApi } from "./stockup-packing-drafts.js";
 import { updatePackingWmsProgress } from "./stockup-packing-progress.js";
 import { initMiaoshouAutomation } from "./miaoshou-automation.js";
@@ -9946,6 +9946,32 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (url.pathname === "/api/agent/warehouse-liability-settlements" && req.method === "POST") {
+      const auth = getAgentAuth(req);
+      if (auth.credentialType !== "agent_api_key" || !auth.agentScopes?.includes(WAREHOUSE_LIABILITY_SETTLEMENT_SCOPE) ||
+        !hasPermission(auth, "api_access") || !canAccessWarehouseLiabilitySettlements(auth)) {
+        sendJson(res, 403, { ok: false, code: "agent_settlement_permission_required", message: "当前 API Key 缺少核销授权或账号没有费用核销权限。" });
+        return;
+      }
+      try {
+        const payload = await parseRequestBody(req, 128 * 1024);
+        if (!payload || Array.isArray(payload) || typeof payload !== "object" ||
+          typeof payload.dryRun !== "boolean") throw new Error("请明确 dryRun 为 true（预检）或 false（确认）。");
+        const idempotencyKey = String(req.headers["idempotency-key"] || "").trim();
+        const result = afterSalesService.agentSettlementBatch(payload, auth.user, warehouseCollaborationDataScopes(auth), idempotencyKey);
+        if (!result.dryRun && !result.idempotentReplay) {
+          appendActionLog(auth, "Agent 确认仓库责任费用核销", "warehouse_liability_settlement", result.batch.id, {
+            apiKeyId: auth.apiKeyId, warehouseId: result.batch.warehouseId,
+            amountCny: result.batch.totalAmountCny, lineCount: result.batch.lines.length, method: result.batch.method,
+          });
+        }
+        sendJson(res, result.dryRun || result.idempotentReplay ? 200 : 201, result);
+      } catch (error) {
+        sendJson(res, Number(error?.statusCode || 400), { ok: false, message: error?.message || "核销请求失败。" });
+      }
+      return;
+    }
+
     if (await stockupPackingDraftApi(req, res, url)) return;
     if (await agentIndexLayer.handle(req, res, url)) return;
 
@@ -10123,7 +10149,8 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 200, {
         ok: true,
         scope: "agent:read",
-        availableScopes: AGENT_API_KEY_SCOPES,
+        availableScopes: AGENT_API_KEY_SCOPES.filter((scope) =>
+          scope !== WAREHOUSE_LIABILITY_SETTLEMENT_SCOPE || canAccessWarehouseLiabilitySettlements(auth)),
         maxActiveKeys: 5,
         keys: agentApiKeyStore.listForUser(auth.user.id),
       });
@@ -10137,6 +10164,11 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const payload = await parseRequestBody(req);
+      if (Array.isArray(payload.scopes) && payload.scopes.includes(WAREHOUSE_LIABILITY_SETTLEMENT_SCOPE) &&
+        !canAccessWarehouseLiabilitySettlements(auth)) {
+        sendJson(res, 403, { ok: false, message: "当前账号没有费用核销权限。" });
+        return;
+      }
       let created;
       try {
         created = agentApiKeyStore.create({

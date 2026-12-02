@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { STOCKUP_PACKING_DRAFT_SCOPE } from "./agent-api-keys.js";
+import { STOCKUP_PACKING_DRAFT_SCOPE, WAREHOUSE_LIABILITY_SETTLEMENT_SCOPE } from "./agent-api-keys.js";
 import { STOCKUP_PACKING_EDIT_PERMISSIONS } from "./stockup-packing-drafts.js";
 import {
   existsSync,
@@ -1144,6 +1144,35 @@ function openApiDocument() {
           responses: { 200: { description: "预检或幂等重放成功" }, 201: { description: "装箱草稿已保存" }, 400: { description: "SKU、数量、箱规或请求参数无效" }, 403: { description: "权限或数据范围不足" }, 409: { description: "版本变化、状态冲突或已有发运单" } },
         },
       },
+      "/api/agent/warehouse-liability-settlements": {
+        post: {
+          tags: ["Settlements"],
+          operationId: "recordWarehouseLiabilitySettlement",
+          summary: "预检或登记仓库责任费用核销",
+          description: "使用带 warehouse_liability_settlement_write 权限的 Agent API Key。按仓库分批，责任单号和金额须与中台台账一致。dryRun=true 只预检，dryRun=false 确认核销。财务对账确认须注明清单或财务确认来源。",
+          parameters: [{ name: "Idempotency-Key", in: "header", description: "确认核销必填。重试时使用相同的键和请求内容。", schema: { type: "string", minLength: 1, maxLength: 128 } }],
+          requestBody: { required: true, content: { "application/json": { schema: {
+            type: "object",
+            required: ["dryRun", "warehouseId", "settlementDate", "method", "lines"],
+            properties: {
+              dryRun: { type: "boolean" },
+              warehouseId: { type: "string" },
+              settlementDate: { type: "string", format: "date" },
+              method: { type: "string", enum: ["finance_confirmed", "monthly_statement_offset", "accounts_payable_offset", "deposit_deduction", "warehouse_transfer", "other"] },
+              note: { type: "string", description: "财务对账确认必填，填写确认来源和清单信息。" },
+              voucherNo: { type: "string", description: "其他核销方式必填。" },
+              lines: { type: "array", minItems: 1, maxItems: 200, items: {
+                type: "object", required: ["sourceId", "amountCny", "expectedOutstandingCny"], properties: {
+                  sourceId: { type: "string", description: "售后责任单号，例如 AS-20261023-0001。" },
+                  amountCny: { type: "number", exclusiveMinimum: 0, multipleOf: 0.01 },
+                  expectedOutstandingCny: { type: "number", exclusiveMinimum: 0, multipleOf: 0.01 }
+                },
+              } },
+            },
+          } } } },
+          responses: { 200: { description: "预检或重复请求成功" }, 201: { description: "已记入核销台账" }, 400: { description: "仓库、责任单、金额或确认资料不符" }, 403: { description: "无核销权限" }, 409: { description: "余额变化或幂等冲突" } },
+        },
+      },
       "/api/ai/agent/context": {
         get: {
           tags: ["Analytics"],
@@ -1504,6 +1533,19 @@ export function createAgentIndexLayer({
           draft_only: true,
           description: "读取已有备货单版本，把 Excel 按 SKU 和箱规汇总成 JSON，预检差异并保存。由中台用户确认推送 WMS。",
           openapi_operation_id: "saveStockupPackingDraft",
+        },
+        {
+          id: "record_warehouse_liability_settlement",
+          label: "预检或登记仓库责任费用核销",
+          method: "POST",
+          endpoint: "/api/agent/warehouse-liability-settlements",
+          accessible: Boolean(auth?.agentScopes?.includes(WAREHOUSE_LIABILITY_SETTLEMENT_SCOPE) &&
+            auth?.user?.permissions?.includes("api_access") && auth?.user?.permissions?.includes("warehouse_liability_settlement")),
+          required_permissions: ["api_access", "warehouse_liability_settlement"],
+          required_scopes: [WAREHOUSE_LIABILITY_SETTLEMENT_SCOPE],
+          read_only: false,
+          description: "以财务清单为准逐笔校验待核销余额。一家仓库一个批次，确认后记录核销流水。",
+          openapi_operation_id: "recordWarehouseLiabilitySettlement",
         },
         {
           id: "current_page_ai_assistant",

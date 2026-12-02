@@ -448,6 +448,47 @@ try {
   assert.equal(reversed.summary.pendingWriteoffCny, 20.7);
   assert.equal(service.reverseSettlementBatch(secondBatch.batch.id, { reason: "重复冲销" }, actor).idempotentReplay, true);
 
+  const agentInput = {
+    dryRun: true,
+    warehouseId: "warehouse-id",
+    settlementDate: "2026-10-09",
+    method: "finance_confirmed",
+    note: "财务提供对账完成清单",
+    lines: [{ sourceId: created.ticket.id, amountCny: 20.7, expectedOutstandingCny: 20.7 }],
+  };
+  const beforeAgent = service.settlements().batches.length;
+  const preview = service.agentSettlementBatch(agentInput, actor, {}, "");
+  assert.equal(preview.batch.totalAmountCny, 20.7);
+  assert.equal(service.settlements().batches.length, beforeAgent);
+  assert.equal(service.settlements().summary.pendingWriteoffCny, 20.7);
+  const confirmed = { ...agentInput, dryRun: false };
+  assert.throws(() => service.agentSettlementBatch(confirmed, actor, {}, ""), /Idempotency-Key/);
+  assert.throws(() => service.agentSettlementBatch({ ...confirmed, note: "" }, actor, {}, "finance-test"), /财务确认来源/);
+  assert.throws(() => service.agentSettlementBatch({ ...confirmed, method: "warehouse_transfer" }, actor, {}, "finance-test"), /财务凭证号/);
+  assert.throws(() => service.agentSettlementBatch({ ...confirmed, settlementDate: "2026-02-31" }, actor, {}, "finance-test"), /日期格式/);
+  assert.throws(() => service.agentSettlementBatch({ ...confirmed, warehouseId: "warehouse-my" }, actor, {}, "finance-test"), /指定的仓库/);
+  assert.throws(() => service.agentSettlementBatch(confirmed, actor, { warehouseIds: ["warehouse-my"] }, "finance-test"), /数据范围/);
+  assert.throws(() => service.agentSettlementBatch({
+    ...confirmed, lines: [{ ...confirmed.lines[0], expectedOutstandingCny: 30.7 }],
+  }, actor, {}, "finance-test"), { statusCode: 409 });
+  assert.equal(service.settlements().batches.length, beforeAgent);
+  const agentPosted = service.agentSettlementBatch(confirmed, actor, {}, "finance-test");
+  assert.equal(agentPosted.batch.status, "posted");
+  assert.equal(agentPosted.batch.methodLabel, "财务对账确认");
+  assert.equal(agentPosted.batch.voucherNo, "");
+  assert.equal(agentPosted.batch.agentIdempotencyKey, undefined);
+  assert.equal(service.settlements().summary.pendingWriteoffCny, 0);
+  assert.equal(service.agentSettlementBatch(confirmed, actor, {}, "finance-test").batch.id, agentPosted.batch.id);
+  assert.throws(() => service.agentSettlementBatch({ ...confirmed, note: "不同请求" }, actor, {}, "finance-test"), { statusCode: 409 });
+  assert.throws(() => service.agentSettlementBatch(confirmed, actor, { warehouseIds: ["warehouse-my"] }, "finance-test"), { statusCode: 409 });
+  assert.equal(service.settlements().batches.length, beforeAgent + 1);
+  service.reverseSettlementBatch(agentPosted.batch.id, { reason: "测试恢复原余额" }, actor);
+  assert.throws(() => service.agentSettlementBatch(confirmed, actor, {}, "finance-test"), { statusCode: 409 });
+
+  const financeDesk = service.createSettlementBatch({ ...confirmed, lines: [{ sourceId: created.ticket.id, amountCny: 20.7 }] }, actor);
+  assert.equal(service.postSettlementBatch(financeDesk.batch.id, {}, actor).summary.pendingWriteoffCny, 0);
+  service.reverseSettlementBatch(financeDesk.batch.id, { reason: "测试恢复原余额" }, actor);
+
   assert.equal(service.deleteDraft(draft.id, actor).id, draft.id);
   assert.equal(service.listDrafts(actor).length, 0);
 
