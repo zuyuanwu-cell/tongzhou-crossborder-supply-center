@@ -77,16 +77,18 @@ export function updatePackingWmsProgress(store, warehouseIds, orders) {
 }
 
 export function applyPackingFlow(store, request, context) {
-  if (!PACKING_REQUEST_STATES.has(request.status)) return null;
+  if (!PACKING_REQUEST_STATES.has(request.status) && request.status !== "submitted") return null;
   const row = packingRow(store, request.id);
   if (!row) return null;
   const packing = packingData(row);
+  if (request.status === "submitted" && packing.providerId !== "yunwms_ru") return null;
+  const yun = packing.providerId === "yunwms_ru";
   const pushed = row.status === "pushed" && Boolean(row.wms_order_no);
   const pending = ["pushing", "needs_manual_check"].includes(row.status);
   const progress = packing.wmsProgress || {};
   const reviewPhase = row.request_version === request.version ? "review" : "stale";
   const phase = pushed ? progress.phase || "unknown" : row.status === "draft" ? reviewPhase : row.status;
-  const [label, nextStep] = pushed ? PHASE_LABELS[phase] || PHASE_LABELS.unknown
+  const [label, nextStep] = pushed ? (yun && phase === "draft" ? ["WMS 入库单 · 新建", "在 WMS 核对入库单"] : PHASE_LABELS[phase] || PHASE_LABELS.unknown)
     : phase === "stale" ? ["发货表待重新核对", "重新导入并核对最终发货表"]
     : pending ? ["WMS 建单待核对", "核对 WMS 建单结果"] : ["待核对最终发货表", "核对明细后推送 WMS"];
   const scopes = new Set((context.skus || []).map((sku) => String(sku).trim().toUpperCase()));
@@ -100,7 +102,7 @@ export function applyPackingFlow(store, request, context) {
   request.packingFlow = { phase, label, nextStep, stats, checkedAt: progress.checkedAt || "", orderNo: canSeeOrderNo ? row.wms_order_no : "" };
   request.status = pushed ? "wms_created" : "waiting_shipment";
   const stages = [
-    ["packing_wms_created", "WMS 草稿已创建", progress.createdAt || (pushed ? row.updated_at : "")],
+    ["packing_wms_created", yun ? "WMS 入库单已创建" : "WMS 草稿已创建", progress.createdAt || (pushed ? row.updated_at : "")],
     ["packing_wms_submitted", "WMS 已提交备货单", progress.submittedAt],
     ["packing_wms_signing", "海外仓开始签收", progress.signingAt],
     ["packing_wms_signed", "海外仓已签收", progress.signedAt],
@@ -110,7 +112,7 @@ export function applyPackingFlow(store, request, context) {
   ];
   const milestones = stages.filter(([, , occurredAt]) => occurredAt).map(([eventType, title, occurredAt]) => ({
     id: request.id + ":" + eventType, requestId: request.id, lineId: "", taskId: "", shipmentId: "", receiptId: "",
-    eventType, title, description: canSeeOrderNo ? row.wms_order_no : "", actorName: "神牛 WMS", occurredAt,
+    eventType, title, description: canSeeOrderNo ? row.wms_order_no : "", actorName: yun ? "YunWMS" : "神牛 WMS", occurredAt,
   }));
   if (request.events) request.events = [...milestones, ...request.events].sort((a, b) => Date.parse(b.occurredAt) - Date.parse(a.occurredAt));
   if (request.latestEvent !== undefined && milestones.length) {

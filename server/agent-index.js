@@ -1103,7 +1103,7 @@ function openApiDocument() {
           tags: ["Drafts"],
           operationId: "saveStockupPackingDraft",
           summary: "预检或保存已有备货单的 Excel 最终发货数据",
-          description: "Agent 先读取 Excel，再逐 SKU 汇总成 JSON。每件实物只计一次，重复箱型可合并，尾数箱单独列。dryRun=true 返回差异且不写入；保存后到备货单详情人工核对并推送 SEA WMS。",
+          description: "Agent 先读取 Excel，再逐 SKU 汇总成 JSON。每件实物只计一次，重复箱型可合并，尾数箱单独列。dryRun=true 返回差异且不写入；保存后在备货单详情核对并推送 SEA WMS 或 YunWMS。",
           parameters: [{ name: "Idempotency-Key", in: "header", schema: { type: "string", maxLength: 180 }, description: "保存必填。重试沿用同一个键和请求体；修改数据时换新键。" }],
           requestBody: { required: true, content: { "application/json": { schema: {
             type: "object",
@@ -1127,6 +1127,8 @@ function openApiDocument() {
                   cartonWidthCm: { type: "number", exclusiveMinimum: 0 },
                   cartonHeightCm: { type: "number", exclusiveMinimum: 0 },
                   cartonWeightKg: { type: "number", exclusiveMinimum: 0 },
+                  productionDate: { type: "string", format: "date" },
+                  expiryDate: { type: "string", format: "date" },
                 } } },
               } } },
             },

@@ -861,7 +861,7 @@ async function generateYunPendingPlatformOrder(connection, credentials, input = 
   };
 }
 
-async function fetchYunPageList(credentials, service, params = {}, pageSize = 200, maxPages = 20) {
+async function fetchYunPageList(credentials, service, params = {}, pageSize = 200, maxPages = 20, requireComplete = false) {
   const items = [];
   for (let page = 1; page <= maxPages; page += 1) {
     const payload = await postYun(credentials, service, { pageSize, page, ...params });
@@ -870,6 +870,7 @@ async function fetchYunPageList(credentials, service, params = {}, pageSize = 20
     }
     items.push(...(Array.isArray(payload.data) ? payload.data : []));
     if (String(payload.nextPage || "").toLowerCase() !== "true") break;
+    if (requireComplete && page === maxPages) throw new Error("YunWMS " + service + " 返回的列表未完整读取。");
   }
   return items;
 }
@@ -1312,12 +1313,60 @@ async function getYunAsnByReceivingCode(credentials, receivingCode) {
 
 async function getYunAsnRowsByReference(credentials, referenceNo) {
   try {
-    const rows = await fetchYunPageList(credentials, "getAsnList", { reference_no: referenceNo }, 50, 4);
+    const rows = await fetchYunPageList(credentials, "getAsnList", { reference_no: referenceNo }, 50, 4, true);
     return rows.filter((row) => firstText(row?.reference_no) === referenceNo);
   } catch (error) {
     if (/没有数据|no data/i.test(String(error?.message || ""))) return [];
     throw error;
   }
+}
+
+function yunPackingProgress(row, checkedAt) {
+  const status = firstText(row.receiving_status).toUpperCase();
+  const timestamp = (value) => {
+    const source = firstText(value);
+    if (!source || /^0000-/.test(source)) return "";
+    const date = new Date(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(source) ? source.replace(" ", "T") + "+08:00" : source);
+    return Number.isFinite(date.getTime()) ? date.toISOString() : "";
+  };
+  const receivingAt = timestamp(row.warehouse_receiving_time);
+  const receivedAt = timestamp(row.warehouse_shelf_time);
+  const phase = status === "X" ? "cancelled" : status === "C" ? "draft"
+    : receivedAt ? "received" : receivingAt ? "receiving" : status === "W" ? "in_transit" : "unknown";
+  return {
+    referenceNo: firstText(row.reference_no), orderNo: firstText(row.receiving_code),
+    phase, providerStatus: status, checkedAt, createdAt: timestamp(row.receiving_add_time), receivingAt, receivedAt,
+    cancelledAt: status === "X" ? timestamp(row.receiving_modify_time) : "",
+  };
+}
+
+export async function lookupYunPackingStockupProgress(connection, { referenceNo, wmsOrderNo, lines }) {
+  const credentials = yunCredentials(connection);
+  const warehouseCode = await resolveYunWarehouseCode(credentials, connection);
+  const row = await getYunAsnByReceivingCode(credentials, wmsOrderNo);
+  if (firstText(row.reference_no) !== referenceNo || firstText(row.warehouse_code) !== warehouseCode) {
+    throw new Error("YunWMS 入库单的参考号或仓库与中台草稿不一致。");
+  }
+  if (firstText(row.receiving_status).toUpperCase() !== "X" && !yunAsnRowsMatch(row, buildYunAsnItems({ lines }))) {
+    throw new Error("YunWMS 入库单逐箱数量与中台草稿不一致。");
+  }
+  return yunPackingProgress(row, new Date().toISOString());
+}
+
+export async function checkYunPackingStockup(connection, { referenceNo, lines }) {
+  const credentials = yunCredentials(connection);
+  const rows = (await getYunAsnRowsByReference(credentials, referenceNo))
+    .filter((row) => firstText(row.receiving_status).toUpperCase() !== "X");
+  if (rows.length > 1) throw new Error("YunWMS 按参考号查询到多个有效入库单。");
+  if (rows.length === 1) {
+    const orderNo = firstText(rows[0].receiving_code);
+    if (!orderNo) throw new Error("YunWMS 已有同参考号单据，但未返回入库单号。");
+    const wmsProgress = await lookupYunPackingStockupProgress(connection, { referenceNo, wmsOrderNo: orderNo, lines });
+    return { orderNo, wmsProgress, missingSkus: [] };
+  }
+  const products = await fetchYunPageList(credentials, "getProductList", {}, 200, 30, true);
+  const available = new Set(products.map((row) => firstText(row.product_sku).toUpperCase()));
+  return { orderNo: "", missingSkus: lines.map((line) => line.sku).filter((sku) => !available.has(sku)) };
 }
 
 function yunAsnSummary(row) {

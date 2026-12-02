@@ -30,6 +30,12 @@ function positive(value, max, label, { integer = false, optional = false } = {})
   return value;
 }
 
+function packingDate(value, label) {
+  const date = new Date(typeof value === "string" ? value + "T00:00:00Z" : NaN);
+  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value) fail(label + "无效。", "packing_invalid_input");
+  return value;
+}
+
 function parsePackingInput(input) {
   if (!Number.isSafeInteger(input?.expectedRequestVersion) || input.expectedRequestVersion < 1
     || !Number.isSafeInteger(input.expectedDraftVersion) || input.expectedDraftVersion < 0) {
@@ -68,6 +74,8 @@ function parsePackingInput(input) {
         cartonWidthCm: positive(group.cartonWidthCm, 2000, sku + " 箱宽", { optional: true }),
         cartonHeightCm: positive(group.cartonHeightCm, 2000, sku + " 箱高", { optional: true }),
         cartonWeightKg: positive(group.cartonWeightKg, 2000, sku + " 单箱重量", { optional: true }),
+        ...(group.productionDate ? { productionDate: packingDate(group.productionDate, sku + " 生产日期") } : {}),
+        ...(group.expiryDate ? { expiryDate: packingDate(group.expiryDate, sku + " 到期日期") } : {}),
       };
     });
     const packedQty = packagingGroups.reduce((sum, group) => sum + group.cartonCount * group.unitsPerCarton, 0);
@@ -123,18 +131,21 @@ export function createStockupPackingDraftApi({ store, getRequest, listProducts, 
   }
 
   function ensureEligible(request) {
-    if (request.workflowVersion !== 2 || !OPEN_STATUSES.has(request.status)) {
+    if (request.workflowVersion !== 2 || !(OPEN_STATUSES.has(request.status) || request.status === "submitted")) {
       fail("当前备货单阶段不支持录入或推送最终发货表。", "packing_request_state", 409);
     }
     if (store.first("SELECT 1 FROM stockup_shipments WHERE status NOT IN ('cancelled','voided') AND (request_id=? OR id IN (SELECT shipment_id FROM stockup_shipment_request_links WHERE request_id=?)) LIMIT 1", [request.id, request.id])) {
       fail("该需求已有活动发运单，请在原发运单核对，避免重复建单。", "packing_existing_shipment", 409);
     }
     const connection = getWmsConnection(request);
-    if (connection.providerId !== "sea_wms") {
-      fail("最终发货表建单目前支持 SEA WMS 仓库。", "packing_warehouse_unsupported", 409);
+    if (!["sea_wms", "yunwms_ru"].includes(connection.providerId)) {
+      fail("该仓库暂不支持按最终发货表建单。", "packing_warehouse_unsupported", 409);
+    }
+    if (request.status === "submitted" && connection.providerId !== "yunwms_ru") {
+      fail("请先受理该备货需求。", "packing_request_state", 409);
     }
     if (!warehouseStockupCreateCapability(connection).configured) {
-      fail("目的仓的 SEA WMS 建单连接尚未配置。", "packing_warehouse_not_configured", 409);
+      fail("目的仓的 WMS 建单连接尚未配置。", "packing_warehouse_not_configured", 409);
     }
     return connection;
   }
@@ -161,7 +172,7 @@ export function createStockupPackingDraftApi({ store, getRequest, listProducts, 
         return { ok: true, idempotentReplay: true, draft, savedVersion: receipt.version };
       }
     }
-    ensureEligible(request);
+    const connection = ensureEligible(request);
     if (draft && draft.status !== "draft") fail("当前草稿已进入 WMS 建单流程。", "packing_draft_state", 409);
     if (parsed.expectedRequestVersion !== request.version || parsed.expectedDraftVersion !== (draft?.version || 0)) {
       fail("备货单或装箱草稿已更新，请刷新后重新预览。", "packing_stale_version", 409);
@@ -186,7 +197,8 @@ export function createStockupPackingDraftApi({ store, getRequest, listProducts, 
     const boxes = buildSeaStockupItems({ lines });
     const packing = {
       source: parsed.source, transportMode: parsed.transportMode, carrier: parsed.carrier, trackingNo: parsed.trackingNo,
-      requestNo: request.requestNo, destinationWarehouseName: request.destinationWarehouseName, destinationWarehouseId: request.destinationWarehouseId,
+      requestNo: request.requestNo, ...(connection.providerId === "yunwms_ru" ? { providerId: connection.providerId } : {}),
+      destinationWarehouseName: request.destinationWarehouseName, destinationWarehouseId: request.destinationWarehouseId,
       lines, omitted, stats: { skuCount: lines.length, cartonCount: boxes.length, quantity: lines.reduce((sum, line) => sum + line.quantity, 0) },
     };
     if (!key) return { ok: true, dryRun: true, preview: packing, requestVersion: request.version, draftVersion: draft?.version || 0 };
@@ -212,7 +224,7 @@ export function createStockupPackingDraftApi({ store, getRequest, listProducts, 
     store.transaction(() => {
       store.run("UPDATE stockup_packing_drafts SET status=?,wms_order_no=?,packing_json=?,updated_by=?,updated_at=? WHERE request_id=?",
         [status, orderNo, JSON.stringify(packing), context.auth.user.id, now, request.id]);
-      if (status === "pushed" && OPEN_STATUSES.has(request.status)) {
+      if (status === "pushed" && (OPEN_STATUSES.has(request.status) || (request.status === "submitted" && packing.providerId === "yunwms_ru"))) {
         store.run("UPDATE stockup_requests SET status='wms_created',journey_stage='shipment_planning',version=version+1,updated_at=? WHERE id=? AND version=?",
           [now, request.id, request.version]);
       }
@@ -276,21 +288,25 @@ export function createStockupPackingDraftApi({ store, getRequest, listProducts, 
     }
     recordWmsStatus(request, context, "pushing");
     let created;
+    let progress;
     try {
       created = await createWmsOrder(verified.connection, {
         referenceNo: draft.referenceNo,
         customerNote: "同舟中台最终发货表 " + request.requestNo,
-        transportMode: draft.transportMode, carrier: draft.carrier, trackingNo: draft.trackingNo, lines: draft.lines,
+        transportMode: draft.transportMode, carrier: draft.carrier, trackingNo: draft.trackingNo, eta: request.expectedArrivalAt, lines: draft.lines,
       });
       if (!created?.orderNo) throw new Error("Missing WMS order number");
+      if (verified.connection.providerId === "yunwms_ru") {
+        progress = await lookupWmsProgress(verified.connection, { ...draft, wmsOrderNo: created.orderNo });
+      }
     } catch (error) {
       const reason = String(error?.message || "").split(/[\r\n]/, 1)[0].slice(0, 180);
-      const rejection = reason.startsWith("SEA WMS 创建草稿备货单失败：") ? reason : "";
+      const rejection = /^(SEA WMS 创建草稿备货单失败：|YunWMS )/.test(reason) ? reason : "";
       recordWmsStatus(request, context, "needs_manual_check", "", rejection || "WMS 尚未返回可确认的备货单号。");
       fail("请在 WMS 按参考单号 " + draft.referenceNo + " 核对订单结果，再处理该草稿。", "packing_wms_manual_check", 502);
     }
     const now = new Date().toISOString();
-    const progress = { phase: "draft", providerStatus: "draft", checkedAt: now, createdAt: now };
+    progress ||= { phase: "draft", providerStatus: "draft", checkedAt: now, createdAt: now };
     return { ok: true, draft: recordWmsStatus(request, context, "pushed", String(created.orderNo), "", progress) };
   }
 

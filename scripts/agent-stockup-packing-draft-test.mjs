@@ -13,11 +13,14 @@ const cache = mkdtempSync(join(tmpdir(), "tongzhou-agent-packing-"));
 const dbPath = join(cache, "stockup.sqlite");
 const accessCode = "packing-draft-integration";
 const warehouseId = "fixture-sea-id";
+const yunWarehouseId = "fixture-yun-id";
 const project = "装箱导入测试";
 const product = (sku) => ({ id: sku, sku, name: "商品 " + sku, unit: "盒" });
 const products = ["PACK-A","PACK-B","PACK-C"].map(product);
 const pushes = [];
 const remoteOrders = [];
+let yunOrder;
+let yunPushCount = 0;
 let missingSku = "";
 let releasePush;
 let pushStarted;
@@ -27,6 +30,30 @@ const wms = createServer(async (req, res) => {
   for await (const chunk of req) body.push(chunk);
   res.setHeader("Content-Type", "application/json");
   const path = new URL(req.url, "http://localhost").pathname;
+  if (path.endsWith("/default/svc/web-service")) {
+    const xml = Buffer.concat(body).toString("utf8");
+    const service = xml.match(/<service>([^<]+)<\/service>/)?.[1];
+    const params = JSON.parse(xml.match(/<paramsJson>([\s\S]+?)<\/paramsJson>/)[1]
+      .replaceAll("&quot;", '"').replaceAll("&apos;", "'").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&"));
+    const result = { ask: "Success", nextPage: "false", data: [] };
+    if (service === "getProductList") result.data = products.map(({ sku }) => ({ product_sku: sku }));
+    if (service === "getAsnList" && yunOrder &&
+      (yunOrder.reference_no === params.reference_no || yunOrder.receiving_code === params.receiving_code)) result.data = [yunOrder];
+    if (service === "createAsn") {
+      yunPushCount += 1;
+      assert.equal(params.verify, 0);
+      assert.equal(params.warehouse_code, "DD001");
+      assert.equal(params.eta_date, "2026-12-01");
+      yunOrder = {
+        ...params, receiving_code: "YUN-FIXTURE-001", receiving_status: "C",
+        box_total: params.items.length, sku_total: params.items.reduce((n, row) => n + row.quantity, 0),
+      };
+      result.data = { receiving_code: yunOrder.receiving_code };
+    }
+    res.setHeader("Content-Type", "text/xml");
+    res.end("<response>" + JSON.stringify(result).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;") + "</response>");
+    return;
+  }
   if (path.endsWith("/goods/search_goods_sku_page")) {
     const data = products.filter(({ sku }) => sku !== missingSku).map(({ sku }) => ({ goodsSkuOuterId: sku, goodsSkuId: sku }));
     res.end(JSON.stringify({ code: 0, success: true, data }));
@@ -64,6 +91,11 @@ writeFileSync(join(cache, "warehouse-connections.json"), JSON.stringify([{
   providerId: "sea_wms", warehouseId: "56064",
   baseUrl: "http://127.0.0.1:" + wms.address().port,
   credentials: { appKey: "fixture-wms", appSecret: "fixture-wms-secret" },
+}, {
+  id: yunWarehouseId, name: "俄罗斯测试仓", country: "俄罗斯", status: "active",
+  providerId: "yunwms_ru", warehouseCode: "DD001", warehouseId: "DD001",
+  baseUrl: "http://127.0.0.1:" + wms.address().port,
+  credentials: { appKey: "fixture-yun", token: "fixture-yun-token" },
 }]));
 
 const store = await initStockupCollaborationStore(dbPath);
@@ -80,6 +112,11 @@ function makeRequest() {
 }
 const main = makeRequest();
 const ambiguous = makeRequest();
+const yunRequest = service.createSpotRequest({
+  project, destinationCountry: "俄罗斯", destinationWarehouseId: yunWarehouseId, destinationWarehouseName: "俄罗斯测试仓",
+  expectedArrivalAt: "2026-12-01", reason: "线下装箱表录入", submit: true,
+  lines: [{ sku: "PACK-A", productName: "商品 A", requestedQty: 89 }, { sku: "PACK-B", productName: "商品 B", requestedQty: 20 }],
+}, fixtureContext);
 const historicOrderId = "packing-test-warehouse-order";
 store.transaction(() => {
   const now = new Date().toISOString();
@@ -146,6 +183,26 @@ try {
   assert.equal(catalog.operations.find((x) => x.id === "save_stockup_packing_draft").accessible, true);
   assert.ok((await call("/api/agent/openapi.json", { auth: writer })).paths["/api/agent/stockup-packing-drafts/{requestNo}"]);
   await call(agentPath(main), { auth: readonly, status: 403 });
+  const yunState = await call(agentPath(yunRequest), { auth: writer });
+  const yunPacking = input(yunState);
+  yunPacking.lines[0].packagingGroups[0].productionDate = "2026-10-26";
+  yunPacking.lines[0].packagingGroups[0].expiryDate = "2029-10-25";
+  const yunSaved = await call(agentPath(yunRequest), { auth: writer, method: "POST", data: yunPacking, key: "yun-final", status: 201 });
+  assert.equal(yunSaved.draft.providerId, "yunwms_ru");
+  assert.equal(yunSaved.draft.lines[0].packagingGroups[0].productionDate, "2026-10-26");
+  assert.equal((await call(baseRequest(yunRequest), { auth: admin })).request.status, "waiting_shipment");
+  const yunPush = { confirmed: true, expectedDraftVersion: yunSaved.draft.version };
+  const yunPath = uiPath(yunRequest) + "/wms-order";
+  const yunPushed = await call(yunPath, { auth: admin, method: "POST", data: yunPush });
+  assert.equal(yunPushed.draft.wmsOrderNo, "YUN-FIXTURE-001");
+  assert.deepEqual(yunOrder.items.map(({ quantity, box_no }) => [quantity, box_no]), [[40, "1"], [40, "2"], [9, "3"], [20, "4"]]);
+  const yunJourney = (await call(baseRequest(yunRequest), { auth: admin })).request;
+  assert.equal(yunJourney.status, "wms_created");
+  assert.equal(yunJourney.version, yunState.requestVersion + 1);
+  assert.equal(yunJourney.packingFlow.label, "WMS 入库单 · 新建");
+  assert.equal((await call(yunPath, { auth: admin, method: "POST", data: yunPush })).alreadyCreated, true);
+  assert.equal(yunPushCount, 1);
+
   const state = await call(agentPath(main), { auth: writer });
   assert.equal(state.draftVersion, 0);
   const packing = input(state);
