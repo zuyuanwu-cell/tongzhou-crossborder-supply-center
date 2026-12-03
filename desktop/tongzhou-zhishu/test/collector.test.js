@@ -958,19 +958,36 @@ test("采集断点：已成功上传的店铺日期不会重新打开紫鸟或�
     },
   });
   const collector = new Collector({ cli: noCollectionCli, store, zhongtaiFactory: () => ({}) });
-  const result = await collector.collectStore({
+  const target = {
     store: { storeId: "store-done", storeName: "已完成店铺" },
     targets: [{ id: "target-done", shopName: "已完成店铺", shopKey: "shop-done", country: "ID" }],
     template: {},
     platform: {},
     origin: "https://seller.shopee.co.id",
-  }, {
+  };
+  const request = {
     dates: { ID: ["2026-10-03"] },
     mode: "upload",
-  });
+  };
+  const result = await collector.collectStore(target, request);
   assert.equal(result.ok, true);
   assert.equal(result.rows.length, 0);
   assert.equal(result.skippedCheckpoints, 1);
+  await assert.rejects(collector.collectStore(target, { ...request, refresh: true }), /windowIsOpen/);
+  assert.equal(store.collectionCheckpoints()[checkpointKey]?.runId, "run-done");
+});
+
+test("Shopee 历史取消数必须覆盖目标日期的完整小时并与总数相符", () => {
+  const { parseHistoricalCancelledOrders } = require("../core/platforms/shopee");
+  const day = placeholderValues({ date: "2026-11-01", site: "MY" });
+  const points = Array.from({ length: 24 }, (_, hour) => ({ timestamp: Number(day.startTs) + hour * 3600, value: hour === 14 ? 2 : 0 }));
+  const result = (value, series = points) => ({ result: { cancelled_orders: { value, points: series } } });
+  assert.equal(parseHistoricalCancelledOrders(result(2), day, 26), 2);
+  assert.equal(parseHistoricalCancelledOrders(result(0, points.map(point => ({ ...point, value: 0 }))), day, 26), 0);
+  assert.equal(parseHistoricalCancelledOrders(result(2, points.slice(1)), day, 26), null);
+  assert.equal(parseHistoricalCancelledOrders(result(2), placeholderValues({ date: "2026-11-02", site: "MY" }), 26), null);
+  assert.equal(parseHistoricalCancelledOrders(result(3), day, 26), null);
+  assert.equal(parseHistoricalCancelledOrders(result(2), day, 1), null);
 });
 
 test("定时：到点触发一次、错过 2 小时内补跑、不重复", () => {

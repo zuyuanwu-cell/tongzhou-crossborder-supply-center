@@ -237,7 +237,7 @@ class NodeAgent {
       }
       if (command.type === "collect") {
         await ack("running");
-        const result = await this.runCollect({ storeIds: command.storeIds || null, dates: command.dates || null, mode: command.mode || "upload", trigger: command.source === "quality" ? "auto" : "command", commandId: command.id });
+        const result = await this.runCollect({ storeIds: command.storeIds || null, dates: command.dates || null, mode: command.mode || "upload", refresh: command.refresh === true, trigger: command.source === "quality" ? "auto" : "command", commandId: command.id });
         const completed = ["ok", "partial"].includes(result.status);
         await ack(completed ? "done" : "failed", {
           runId: result.id,

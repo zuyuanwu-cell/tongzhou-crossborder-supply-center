@@ -1343,7 +1343,7 @@ class Collector {
     return { plan, skipped };
   }
 
-  async collectStore({ store, targets, template, platform, origin }, { dates, mode = "upload", onProgress = () => {} }) {
+  async collectStore({ store, targets, template, platform, origin }, { dates, mode = "upload", refresh = false, onProgress = () => {} }) {
     const { closeAfter, storeTimeoutSec } = this.config().ziniao;
     const page = `${origin}${template.collectPath || "/"}`;
     const rows = [];
@@ -1354,7 +1354,7 @@ class Collector {
       const requested = dates[target.country] || dates.default || [];
       const shopeeCancellationDay = platform.id === "shopee" && template.builtin === true && Number(template.version) >= 4
         ? addDays(siteToday(target.country), -1) : "";
-      const pending = mode === "upload"
+      const pending = mode === "upload" && !refresh
         ? requested.filter((date) => {
           const key = collectionCheckpointKey({ storeId: store.storeId, targetId: target.id, country: target.country, date });
           // A successful upload from the older Shopee definition did not include cancellations.
@@ -1376,7 +1376,7 @@ class Collector {
     try {
       onProgress({ storeId: store.storeId, phase: "preflight", message: `${store.storeName}：预检模板、店铺映射与历史断点` });
       onProgress({ storeId: store.storeId, phase: "open", message: `打开 ${store.storeName}` });
-      if (closeAfter) {
+      if (closeAfter || refresh) {
         const wasOpen = await this.cli.windowIsOpen(store.storeId);
         if (wasOpen) throw collectionError("STORE_ALREADY_OPEN", "店铺窗口已打开，已保留该窗口并跳过", stage);
         lease = { storeId: store.storeId, storeName: store.storeName, owned: false, wasOpen };
@@ -1415,11 +1415,13 @@ class Collector {
         throw error;
       }
       const requests = [];
+      const historicalCancellations = refresh ? platform.historyCancellationEndpoint : null;
+      const endpointsForCollection = historicalCancellations ? [...template.endpoints, historicalCancellations] : template.endpoints;
       for (const target of targets) {
         const targetDates = pendingDates.get(target.id) || [];
         for (const date of targetDates) {
           const values = placeholderValues({ date, site: target.country, shopId: target.shopId || "", origin });
-          for (const endpoint of template.endpoints) requests.push({ key: `${target.id}|${date}|${endpoint.id}`, ...fillRequest(endpoint, values) });
+          for (const endpoint of endpointsForCollection) requests.push({ key: `${target.id}|${date}|${endpoint.id}`, ...fillRequest(endpoint, values) });
         }
       }
       if (platform.identityRequests) requests.push(...platform.identityRequests(origin));
@@ -1457,7 +1459,7 @@ class Collector {
       const targetForOrderReport = targets[0];
       const shouldFetchShopeeReport = platform.id === "shopee" && template.builtin === true && targets.length === 1;
       // Previous uploads already include the official paid orders. Enrich them without requesting another order workbook.
-      const enrichShopeeOrders = shouldFetchShopeeReport && mode === "upload"
+      const enrichShopeeOrders = shouldFetchShopeeReport && mode === "upload" && !refresh
         && (pendingDates.get(targetForOrderReport.id) || []).every((date) =>
           this.store.hasCollectionCheckpoint(collectionCheckpointKey({
             storeId: store.storeId, targetId: targetForOrderReport.id, country: targetForOrderReport.country, date,
@@ -1482,8 +1484,11 @@ class Collector {
               stage,
               message: `Shopee 官方订单表已完成 ${partial.reports.length} 个日期分片；${failedWindow.startDate || "后续日期"} 至 ${failedWindow.endDate || "末日"} 采集失败，本次先保存已成功日期，剩余日期下次自动续采：${error.message}`,
             });
-          } else {
+          } else if (!refresh) {
             throw new Error(`Shopee 官方订单导表失败，已停止本店采集以避免写入错误支付口径：${error.message}`, { cause: error });
+          } else {
+            issues.push({ level: "error", storeName: store.storeName, shopName: target.shopName, stage,
+              message: `Shopee 官方订单导表失败，已有支付数据保留，本次只更新可核对的经营指标：${error.message}` });
           }
         }
       }
@@ -1494,7 +1499,7 @@ class Collector {
         for (const date of targetDates) {
           const responses = {};
           const notReadyEndpoints = new Set();
-          for (const endpoint of template.endpoints) {
+          for (const endpoint of endpointsForCollection) {
             const result = replay.results?.[`${target.id}|${date}|${endpoint.id}`] || { status: 0, error: "无返回" };
             const error = result.error || (result.status !== 200 ? `HTTP ${result.status}` : businessError(result.json));
             responses[endpoint.id] = { ...result, error };
@@ -1507,9 +1512,19 @@ class Collector {
             }
           }
           const { values, missing: allMissing } = extractMetrics(template, responses);
+          if (historicalCancellations) {
+            const response = responses[historicalCancellations.id];
+            const day = placeholderValues({ date, site: target.country });
+            const cancelled = response.error ? null : platform.parseHistoricalCancelledOrders(response.json, day, values.confirmedOrderCount);
+            if (cancelled === null) {
+              issues.push({ level: "warn", storeName: store.storeName, shopName: target.shopName, date, message: "取消订单接口未返回可核对的指定日期与完整数量，保留已核对数据" });
+            } else {
+              values.cancelledOrderCount = cancelled;
+            }
+          }
           const dashboard = { payAmount: values.payAmount, orderCount: values.orderCount };
           const reportDay = orderReport?.days?.[date] || null;
-          if (orderReport && !reportDay) {
+          if (orderReport && !reportDay && !refresh) {
             issues.push({
               level: "warn",
               storeName: store.storeName,
@@ -1533,6 +1548,10 @@ class Collector {
               });
             }
           }
+          if (refresh && shouldFetchShopeeReport && !reportDay) {
+            delete values.payAmount;
+            delete values.orderCount;
+          }
           if (enrichShopeeOrders) {
             for (const field of Object.keys(values)) {
               if (!["confirmedOrderCount", "productClicks", "impressions"].includes(field)) delete values[field];
@@ -1547,7 +1566,7 @@ class Collector {
           }
           if (missing.length) issues.push({ level: "warn", storeName: store.storeName, shopName: target.shopName, date, message: `缺少字段：${missing.join("、")}` });
           const endpoints = {};
-          for (const endpoint of template.endpoints) endpoints[endpoint.id] = evidenceEndpoint(endpoint, responses[endpoint.id]);
+          for (const endpoint of endpointsForCollection) endpoints[endpoint.id] = evidenceEndpoint(endpoint, responses[endpoint.id]);
           const salesChannel = String(target.salesChannel || template.salesChannel || platform.defaultSalesChannel?.(target.country) || "").trim().toUpperCase();
           const metadataMissing = [
             ...missing,
@@ -1576,7 +1595,8 @@ class Collector {
             _storeId: store.storeId,
             _targetId: target.id,
             _targetCountry: target.country,
-            _checkpointKey: collectionCheckpointKey({ storeId: store.storeId, targetId: target.id, country: target.country, date }),
+            _checkpointKey: refresh && shouldFetchShopeeReport && !reportDay ? undefined :
+              collectionCheckpointKey({ storeId: store.storeId, targetId: target.id, country: target.country, date }),
             evidence: {
               storeId: store.storeId,
               storeName: store.storeName,
@@ -1652,6 +1672,10 @@ class Collector {
     if (confirmed && cancelled && !confirmed.approx && !cancelled.approx && page.period === pageDateText(yesterday)
       && confirmed.value === row.confirmedOrderCount && Number.isInteger(cancelled.value) && cancelled.value >= 0
       && cancelled.value <= confirmed.value) {
+      if (row.cancelledOrderCount != null && row.cancelledOrderCount !== cancelled.value) {
+        issues.push({ level: "warn", storeName: store.storeName, shopName: target.shopName, date: yesterday,
+          message: `Shopee 取消订单接口 ${row.cancelledOrderCount} 与后台页面 ${cancelled.value} 不一致，采用同日期的已确认订单页面数据。` });
+      }
       row.cancelledOrderCount = cancelled.value;
       row.evidence.values.cancelledOrderCount = cancelled.value;
     }
@@ -1680,7 +1704,7 @@ class Collector {
    * 执行采集。dates：日期数组（所有站点相同）或 null（按各店铺站点时区自动取最近 N 天）。
    * mode：upload（写入中台）| preview（中台试匹配，不写入）| local（只采集不连中台）。
    */
-  async collect({ storeIds = null, dates = null, mode = "upload", trigger = "manual", commandId = "", onProgress = () => {} } = {}) {
+  async collect({ storeIds = null, dates = null, mode = "upload", refresh = false, trigger = "manual", commandId = "", onProgress = () => {} } = {}) {
     if (this.running) throw new Error("已有采集任务在运行");
     const config = this.config();
     const selectedDates = requestedDates(dates);
@@ -1693,6 +1717,10 @@ class Collector {
       requireShopeeMapping: trigger === "schedule" && mode === "upload" && (config.zhongtaiShops || []).length > 0,
     });
     validateBackfillScope(selectedDates, plan);
+    if (refresh && (mode !== "upload" || !selectedDates || storeIds?.length !== 1 ||
+      plan.some(item => item.platform.id !== "shopee" || !item.template.builtin || item.targets.length !== 1))) {
+      throw new Error("重新采集需要明确指定一家使用内置模板的 Shopee 店铺和日期。");
+    }
     const entry = {
       id: runId,
       trigger,
@@ -1756,7 +1784,7 @@ class Collector {
         let lastError = null;
         for (let attempt = 1; attempt <= attempts && !result; attempt += 1) {
           try {
-            result = await this.collectStore(item, { dates: dateMap, mode, onProgress });
+            result = await this.collectStore(item, { dates: dateMap, mode, refresh, onProgress });
           } catch (error) {
             lastError = error;
             const category = classifyFailure(error);
