@@ -29,10 +29,10 @@ function calculate(amount, overrides = {}) {
   const {
     details = [{ ...line, amount }], bills = [{ ...bill, amount }], lots = [lot], warehouseOverrides = {},
     orders = [], reviews = new Set(), rateFor = (currency) => currency === "CNY" ? { rateToCny: 1, effectiveDate: "2000-01-01" } : null,
-    stock = inventory, costFor = () => ({ unitCostCny: 10 }), allowWarehouseTotals = true, rentMonth,
+    stock = inventory, costFor = () => ({ unitCostCny: 10 }), allowWarehouseTotals = true, rentMonth, rentFacts = {},
   } = overrides;
   return buildSlowMovingRisk({
-    warehouses: [{ ...warehouse, ...warehouseOverrides, facts: { bills, lines: details, lots } }],
+    warehouses: [{ ...warehouse, ...warehouseOverrides, facts: { bills, lines: details, lots, ...rentFacts } }],
     inventory: stock, orders, now, costFor, rateFor, reviewOrders: reviews, allowWarehouseTotals, rentMonth,
   });
 }
@@ -72,6 +72,31 @@ const nov = calculate(800, {
 assert.equal(nov.rows[0].periodRent, 800);
 assert.equal(nov.warehouses[0].periodRent, 800);
 assert.equal(nov.rows[0].ratio, null);
+
+const ledgerOptions = {
+  warehouseOverrides: { providerId: "sea_wms" },
+  details: [],
+  bills: [],
+  lots: [],
+  rentFacts: { monthlyRentReconciliation: [{
+    month: "2026-11", through: "2026-11-30", amount: 1122.0229, currency: "CNY", account: "总账户",
+    source: "topwms_reconciliation", observedAt: now.toISOString(),
+  }] },
+};
+const ledgerMonth = calculate(0, { ...ledgerOptions, rentMonth: "2026-11" });
+assert.equal(ledgerMonth.warehouses[0].periodRent, 1122.0229);
+assert.equal(ledgerMonth.warehouses[0].rentCovered, true);
+assert.equal(ledgerMonth.warehouses[0].bills[0].source, "topwms_reconciliation");
+assert.equal(ledgerMonth.rows[0].periodRent, null);
+assert.equal(ledgerMonth.rows[0].ratio, null);
+const ledgerRecent = calculate(0, ledgerOptions).warehouses[0];
+assert.equal(ledgerRecent.periodRent, null);
+assert.equal(ledgerRecent.rentCovered, false);
+assert.match(ledgerRecent.rentSource, /2026-11/);
+const limitedLedger = calculate(0, { ...ledgerOptions, rentMonth: "2026-11", allowWarehouseTotals: false }).warehouses[0];
+assert.equal(limitedLedger.periodRent, null);
+assert.equal(limitedLedger.bills.length, 0);
+assert.doesNotMatch(limitedLedger.rentSource, /1,122/);
 
 
 const vendorHeader = ["仓租类型", "SKU", "入库单(Receiving)", "上架时间(Putaway Date)", "计费时间(Charge Date)",

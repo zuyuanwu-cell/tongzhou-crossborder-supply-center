@@ -132,6 +132,20 @@ function matchedRent(lots, lines, unitCost, onHand, locked, today, yunBilling) {
 const totalMoney = (entries) => entries.length && entries.every((entry) => entry.amountCny !== null)
   ? rentRound(entries.reduce((sum, row) => sum + row.amountCny, 0)) : null;
 
+const cnyDisplay = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY" });
+
+function monthlyRentReconciliation(records, rentMonth, billingWindow) {
+  const valid = (records || []).filter((row) => row.source === "topwms_reconciliation" && row.currency === "CNY"
+    && Number.isFinite(row.amount) && /^20\d{2}-(0[1-9]|1[0-2])$/.test(row.month)
+    && rentDay(row.through) === row.through && row.through.slice(0, 7) === row.month && row.through <= billingWindow.to);
+  if (rentMonth) return {
+    current: valid.filter((row) => row.month === rentMonth).sort((a, b) => b.through.localeCompare(a.through))[0],
+  };
+  const prior = valid.filter((row) => monthlyPeriod(row.month).to === row.through).sort((a, b) => b.through.localeCompare(a.through))[0];
+  const current = valid.find((row) => billingWindow.from === row.month + "-01" && billingWindow.to === row.through);
+  return { current, prior };
+}
+
 function withRate(row, rateFor) {
   const rate = rateFor(row.currency, row.to || row.chargeOn);
   return { ...row, amountCny: rate ? rentRound(row.amount * rate.rateToCny) : null, rate: rate?.rateToCny ?? null, rateDate: rate?.effectiveDate || "" };
@@ -265,16 +279,29 @@ export function buildSlowMovingRisk({ warehouses, inventory, orders, costFor, ra
     const periodBills = allowWarehouseTotals ? acceptedBills.filter((bill) => bill.chargeOn >= billingWindow.from && bill.chargeOn <= billingWindow.to).map((bill) => withRate(bill, rateFor)) : [];
     const pendingBills = allowWarehouseTotals ? (facts.bills || []).filter((bill) => !bill.confirmed && !bill.withdrawn && bill.chargeOn >= billingWindow.from && bill.chargeOn <= billingWindow.to).map((bill) => withRate(bill, rateFor)) : [];
     const clearance = warehouseRows.filter((row) => row.level === "clearance");
-    const covered = rentWindowCovered(facts.windows || [], billingWindow.from, billingWindow.to);
+    const billedCoverage = rentWindowCovered(facts.windows || [], billingWindow.from, billingWindow.to);
+    const ledger = allowWarehouseTotals && warehouse.providerId === "sea_wms" && !billedCoverage
+      ? monthlyRentReconciliation(facts.monthlyRentReconciliation, rentMonth, billingWindow) : {};
+    const ledgerSummary = ledger.current ? {
+      billNo: `WMS 财务对账月汇总 ${ledger.current.month}（${ledger.current.account}）`,
+      from: ledger.current.month + "-01", chargeOn: ledger.current.through, currency: "CNY",
+      amount: ledger.current.amount, amountCny: ledger.current.amount, rate: 1, rateDate: "",
+      source: "topwms_reconciliation", confirmed: true,
+    } : null;
+    const covered = billedCoverage || Boolean(ledgerSummary && ledgerSummary.chargeOn === billingWindow.to);
     const detailedDays = new Set(lines.filter((line) => line.source === "wms" && inWindow(line.from, line.to, billingWindow)).map((line) => line.to)).size;
+    const ledgerSource = ledger.current
+      ? `WMS 财务仓租对账汇总 · 截至 ${ledger.current.through} · SKU 明细待核对`
+      : ledger.prior ? `WMS ${ledger.prior.month} 仓租已扣 ${cnyDisplay.format(ledger.prior.amount)} · 选择该月查看` : "";
     summaries.push({
       id: warehouse.id, name: warehouse.name, country: warehouse.country, timezone, window: billingWindow, stockKnown, stockAt: warehouse.inventoryAt || "",
-      orderAt: warehouse.orderAt || "", salesComplete: sales.complete, rentAt: facts.syncedAt || facts.importedAt || "",
+      orderAt: warehouse.orderAt || "", salesComplete: sales.complete, rentAt: (ledger.current || ledger.prior)?.observedAt || facts.syncedAt || facts.importedAt || "",
       rentSource: facts.error || (detailedDays ? `WMS 已核对 ${detailedDays} 天 SKU 仓租明细`
-        : facts.detailError || (facts.syncedAt ? (lines.length ? "WMS 仓租账单及已核对明细" : "WMS 仓级账单，明细待同步")
+        : ledgerSource || facts.detailError || (facts.syncedAt ? (lines.length ? "WMS 仓租账单及已核对明细" : "WMS 仓级账单，明细待同步")
           : facts.importedAt ? "已导入仓库原始明细" : warehouse.rentNote || "待接入仓租明细")),
-      rentCovered: covered, bills: [...periodBills, ...pendingBills],
-      periodRent: allowWarehouseTotals ? (covered && !periodBills.length ? 0 : totalMoney(periodBills)) : totalMoney(warehouseRows.filter((row) => row.periodRent !== null).map((row) => ({ amountCny: row.periodRent }))),
+      rentCovered: covered, bills: [...(ledgerSummary ? [ledgerSummary] : periodBills), ...pendingBills],
+      periodRent: allowWarehouseTotals ? (ledgerSummary?.amountCny ?? (covered && !periodBills.length ? 0 : totalMoney(periodBills)))
+        : totalMoney(warehouseRows.filter((row) => row.periodRent !== null).map((row) => ({ amountCny: row.periodRent }))),
       pendingRent: totalMoney(pendingBills), hasRestrictedTotals: !allowWarehouseTotals,
       clearanceCount: clearance.length, clearanceQty: clearance.reduce((sum, row) => sum + row.clearanceQty, 0),
       clearanceValue: rentRound(clearance.reduce((sum, row) => sum + row.clearanceValue, 0)),

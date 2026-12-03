@@ -27,8 +27,9 @@ function workbookForRisk(warehouses, rows) {
     ]],
     ["仓租明细", [
       ["仓库", "SKU", "账单号", "明细号", "批次", "计租起日", "计租止日", "原币", "原币金额", "CNY", "汇率", "汇率生效日", "来源", "账单状态"],
-      ...warehouses.flatMap((warehouse) => warehouse.bills.map((bill) => [billLabels.get(warehouse.id), "", bill.billNo, "", "", "", bill.chargeOn,
-        bill.currency, bill.amount, bill.amountCny, bill.rate, bill.rateDate, bill.source, statuses[bill.confirmed ? "confirmed" : "pending"]])),
+      ...warehouses.flatMap((warehouse) => warehouse.bills.map((bill) => [billLabels.get(warehouse.id), "", bill.billNo, "", "", bill.from || "", bill.chargeOn,
+        bill.currency, bill.amount, bill.amountCny, bill.rate, bill.rateDate, bill.source === "topwms_reconciliation" ? "WMS 财务对账" : bill.source,
+        statuses[bill.confirmed ? "confirmed" : "pending"]])),
       ...rows.flatMap((row) => row.rentLines.map((line) => [row.warehouseName, row.sku, line.billNo, line.lineId, line.lotId, line.from, line.to,
         line.currency, line.amount, line.amountCny, line.rate, line.rateDate, line.source, statuses.confirmed])),
     ]],
