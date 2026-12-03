@@ -92,6 +92,33 @@ assert.equal(calculate(0, { details: vendorRent, bills: [vendorBill] }).rows[0].
 assert.throws(() => decodeYunDailyRentWorkbook(vendorFile, { ...vendorBill, amount: 0.603 }), /未对上/);
 assert.throws(() => decodeYunDailyRentWorkbook(vendorFile, { ...vendorBill, chargeOn: "2026-11-30" }), /日期/);
 
+const dailyLot = { ...lot, shelvedOn: "2026-11-28", source: "wms" };
+const dailyFees = [
+  ["2026-11-29", 120, 120],
+  ["2026-11-30", 80, 80],
+  ["2026-12-01", 100, 0],
+].map(([day, billedQty, amount]) => ({
+  ...vendorRent[0], billNo: "bill-" + day, lineId: "yun:" + day,
+  from: day, to: day, billedQty, amount, shelvedOn: dailyLot.shelvedOn,
+}));
+const dailyBills = dailyFees.map((row) => ({ ...vendorBill, billNo: row.billNo, chargeOn: row.to, amount: row.amount }));
+const daily = calculate(0, { lots: [dailyLot], details: dailyFees, bills: dailyBills }).rows[0];
+assert.equal(daily.activeRent, 180);
+assert.equal(daily.ratio, 0.18);
+assert.equal(daily.through, "2026-12-01");
+assert.match(daily.rentBasis, /分摊/);
+const gap = calculate(0, { lots: [dailyLot], details: [dailyFees[0], { ...dailyFees[2], sku: "SKU-B" }], bills: dailyBills }).rows[0];
+assert.equal(gap.activeRent, null);
+assert.ok(gap.reasons.some((reason) => reason.includes("2026-11-30")));
+const absentFromBill = calculate(0, { lots: [dailyLot], details: [dailyFees[0], { ...dailyFees[1], sku: "SKU-B" }, dailyFees[2]], bills: dailyBills }).rows[0];
+assert.equal(absentFromBill.activeRent, 100);
+const mismatch = calculate(0, { lots: [{ ...dailyLot, availableQty: 71 }], details: dailyFees, bills: dailyBills }).rows[0];
+assert.equal(mismatch.activeRent, null);
+assert.match(mismatch.reasons[0], /库存 70\/100，批次 71\/100/);
+const noCost = calculate(0, { lots: [dailyLot], details: dailyFees, bills: dailyBills, costFor: () => ({}) }).rows[0];
+assert.equal(noCost.activeRent, 180);
+assert.equal(noCost.ratio, null);
+
 const directory = mkdtempSync(join(tmpdir(), "warehouse-rent-test-"));
 const store = createWarehouseRentStore(directory);
 const detailRow = (amount = 800, select = "DD001") => [

@@ -20,10 +20,10 @@ function workbookForRisk(warehouses, rows) {
     ]],
     ["SKU 滞销预警", [
       ["仓库", "SKU", "商品", "可售", "锁定", "最老库龄", "最近有效出库", "近30天有效出库", "成本来源", "单件成本CNY", "库存货值CNY",
-        "选定期间已确认账单CNY（按账单日期）", "当前库存累计仓租CNY", "累计计租截至", "仓租占货值", "风险", "建议处理量", "建议", "数据待核实原因"],
+        "选定期间已确认账单CNY（按账单日期）", "当前库存累计仓租CNY", "累计计租截至", "仓租占货值", "风险", "建议处理量", "建议", "数据待核实原因", "累计仓租计算口径"],
       ...rows.map((row) => [row.warehouseName, row.sku, row.name, row.available, row.locked, row.maxAge, row.lastSale, row.sales30,
         row.costSource, row.unitCost, row.value, row.periodRent, row.activeRent, row.through,
-        row.ratio === null ? "" : (row.ratio * 100).toFixed(2) + "%", rentLevels[row.level], row.clearanceQty, row.recommendation, row.reasons.join("；")]),
+        row.ratio === null ? "" : (row.ratio * 100).toFixed(2) + "%", rentLevels[row.level], row.clearanceQty, row.recommendation, row.reasons.join("；"), row.rentBasis]),
     ]],
     ["仓租明细", [
       ["仓库", "SKU", "账单号", "明细号", "批次", "计租起日", "计租止日", "原币", "原币金额", "CNY", "汇率", "汇率生效日", "来源", "账单状态"],

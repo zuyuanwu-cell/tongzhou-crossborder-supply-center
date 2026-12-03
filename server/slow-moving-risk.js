@@ -28,6 +28,8 @@ const keyed = (rows, selector) => {
   return index;
 };
 const excludedSku = (sku) => sku === "KONGBAO-001";
+const yunDailyLine = (row) => row.source === "wms" && text(row.lineId).startsWith("yun:") && row.from === row.to;
+const latestRentDay = (lines) => lines.reduce((latest, line) => line.to > latest ? line.to : latest, "");
 export const rentLevels = {
   clearance: "优先清仓评估", watch: "优先关注", verify: "待核实", normal: "常规跟踪", supplies: "测评耗材",
 };
@@ -58,39 +60,73 @@ function inWindow(from, to, window) {
   return from >= window.from && to <= window.to;
 }
 
-function matchedRent(lots, lines, unitCost, onHand, locked, today) {
-  if (!onHand) return { reasons: [], lots: [], rent: null, ratio: null, aged: null, through: "" };
+function dailyLotRent(lot, fees, { days, through }) {
+  // The daily statement starts on the day following putaway. Include a posted putaway-day charge if present.
+  const first = addBusinessDays(lot.shelvedOn, 1);
+  const seen = new Set();
+  let amount = 0;
+  for (const row of fees) {
+    if (row.to > through) continue;
+    if (!yunDailyLine(row) || row.shelvedOn !== lot.shelvedOn || row.from < lot.shelvedOn || seen.has(row.from)) {
+      return { rent: null, reason: "仓租明细的批次、上架日或账单日期冲突" };
+    }
+    if (row.amountCny === null) return { rent: null, reason: "该批仓租缺计费日折算汇率" };
+    if (!Number.isSafeInteger(row.billedQty) || row.billedQty < 0 || (!row.billedQty && row.amountCny)) {
+      return { rent: null, reason: "仓租明细缺有效计费数量" };
+    }
+    seen.add(row.from);
+    // Attribute the actual charge by weighted average per piece within this receiving lot and billing day.
+    if (row.billedQty) amount += row.amountCny * Math.min(lot.qty, row.billedQty) / row.billedQty;
+  }
+  for (let day = first; day <= through; day = addBusinessDays(day, 1)) {
+    if (!days.has(day)) return { rent: null, reason: "该批缺 " + day + " 起的已核对日账单" };
+  }
+  return { rent: rentRound(amount) };
+}
+
+function matchedRent(lots, lines, unitCost, onHand, locked, today, yunBilling) {
+  const empty = { lots: [], rent: null, ratio: null, aged: null, through: "", basis: "" };
+  if (!onHand) return { ...empty, reasons: [] };
   const lotQty = lots.reduce((sum, lot) => sum + lot.qty, 0);
   const lotAvailable = lots.reduce((sum, lot) => sum + lot.availableQty, 0);
-  const reasons = [];
-  if (!lots.length || lotQty !== onHand || lotAvailable !== onHand - locked
-    || lots.some((lot) => !lot.shelvedOn || !lot.observedOn || lot.shelvedOn > today || dateDistanceInDays(lot.observedOn, today) > 2 || lot.observedOn > today)) {
-    return { reasons: ["缺与当前库存数量一致的在库批次"], lots: [], rent: null, ratio: null, aged: null, through: "" };
+  if (!lots.length || lots.some((lot) => !lot.shelvedOn || !lot.observedOn || lot.shelvedOn > today
+    || dateDistanceInDays(lot.observedOn, today) > 2 || lot.observedOn > today)) {
+    return { ...empty, reasons: ["缺近期可核对的在库批次"] };
   }
+  if (lotQty !== onHand || lotAvailable !== onHand - locked) return { ...empty,
+    reasons: [`库存与批次可售/在库数不一致（库存 ${onHand - locked}/${onHand}，批次 ${lotAvailable}/${lotQty}）`] };
   const aged = lots.filter((lot) => dateDistanceInDays(lot.shelvedOn, today) >= 30)
     .reduce((sum, lot) => sum + lot.availableQty, 0);
-  const through = lines.reduce((latest, line) => line.to > latest ? line.to : latest, "");
+  const useYunDaily = Boolean(yunBilling.through) && lots.every((lot) => lot.source === "wms")
+    && lines.filter((line) => line.lotId).every(yunDailyLine);
+  const through = useYunDaily ? yunBilling.through : latestRentDay(lines);
   const byLot = keyed(lines, (line) => line.lotId);
-  const attributed = [];
-  for (const lot of lots) {
+  const reasons = new Set();
+  const attributed = lots.map((lot) => {
     const fees = byLot.get(lot.id) || [];
-    const valid = fees.length && fees.every((row) => row.from >= lot.shelvedOn && (!row.shelvedOn || row.shelvedOn === lot.shelvedOn)
-      && row.billedQty === lot.qty && row.amountCny !== null)
-      && rentWindowCovered(fees, lot.shelvedOn, through);
-    attributed.push({
+    const matchesOriginal = !useYunDaily && fees.length && rentWindowCovered(fees, lot.shelvedOn, through)
+      && fees.every((row) => row.from >= lot.shelvedOn && (!row.shelvedOn || row.shelvedOn === lot.shelvedOn)
+        && row.billedQty === lot.qty && row.amountCny !== null);
+    const result = useYunDaily ? dailyLotRent(lot, fees, yunBilling) : {
+      rent: matchesOriginal ? rentRound(fees.reduce((sum, row) => sum + row.amountCny, 0)) : null,
+      reason: matchesOriginal ? "" : "在库批次的计租期间、计费数量或折算金额不足",
+    };
+    if (result.reason) reasons.add(result.reason);
+    return {
       ...lot,
       age: dateDistanceInDays(lot.shelvedOn, today),
-      rent: valid ? rentRound(fees.reduce((sum, row) => sum + row.amountCny, 0)) : null,
-    });
-  }
+      rent: result.rent,
+    };
+  });
   // SKU-level charges since the current batches arrived may belong to any batch.
   const earliest = lots.reduce((date, lot) => lot.shelvedOn < date ? lot.shelvedOn : date, today);
-  if (lines.some((line) => !line.lotId && line.to >= earliest) || attributed.some((lot) => lot.rent === null)) {
-    reasons.push("在库批次的计租期间、计费数量或折算金额不足");
+  if (lines.some((line) => !line.lotId && line.to >= earliest && line.to <= through && line.amount !== 0)) {
+    reasons.add("仓租明细有未归属到批次的费用");
   }
-  if (!(unitCost > 0)) reasons.push("缺仓库货值成本或折算汇率");
-  const rent = reasons.some((reason) => reason.startsWith("在库批次")) ? null : rentRound(attributed.reduce((sum, lot) => sum + lot.rent, 0));
-  return { reasons, lots: attributed, rent, ratio: rent === null || !unitCost ? null : rent / (onHand * unitCost), aged, through: rent === null ? "" : through };
+  const rent = reasons.size ? null : rentRound(attributed.reduce((sum, lot) => sum + lot.rent, 0));
+  if (!(unitCost > 0)) reasons.add("缺仓库货值成本或折算汇率");
+  return { reasons: [...reasons], lots: attributed, rent, ratio: rent === null || !(unitCost > 0) ? null : rent / (onHand * unitCost),
+    aged, through: rent === null ? "" : through, basis: rent === null ? "" : useYunDaily ? "WMS 实际日仓租按同批计费数量分摊至现存件数" : "原始账单按在库批次核对" };
 }
 
 const totalMoney = (entries) => entries.length && entries.every((entry) => entry.amountCny !== null)
@@ -156,6 +192,13 @@ export function buildSlowMovingRisk({ warehouses, inventory, orders, costFor, ra
       return entries && warehouseRentMatchesBill(entries, bill);
     }).map(rentBillKey));
     const lines = (facts.lines || []).filter((line) => reconciledBills.has(rentBillKey(line)) && line.to <= window.to).map((line) => withRate(line, rateFor));
+    const dailyBills = keyed((facts.bills || []).filter((bill) => bill.source === "wms" &&
+      bill.settlementCycle === "0" && !bill.withdrawn && bill.chargeOn <= window.to), (bill) => bill.chargeOn);
+    const yunDays = new Set([...dailyBills].filter(([, bills]) => bills.every((bill) => {
+      const id = rentBillKey(bill);
+      return reconciledBills.has(id) && byBill.get(id).every(yunDailyLine);
+    })).map(([day]) => day));
+    const yunBilling = { days: yunDays, through: [...yunDays].sort().at(-1) || "" };
     const disputedSkus = new Set((facts.lines || []).filter((line) => !reconciledBills.has(rentBillKey(line))).map((line) => line.sku));
     const detailsBySku = keyed(lines, (line) => line.sku);
     const stockBySku = keyed(inventoryIndex.get(warehouse.id) || [], (row) => rentSku(row.sku || row.countrySku));
@@ -181,7 +224,7 @@ export function buildSlowMovingRisk({ warehouses, inventory, orders, costFor, ra
       const movement = sales.rows.get(sku);
       const salesComplete = sales.complete && !sales.unresolved.has(sku);
       const sales30 = movement?.sales30 || (salesComplete ? 0 : null);
-      const carrying = matchedRent(lotsBySku.get(sku) || [], detailsBySku.get(sku) || [], cost.unitCostCny, onHand, locked, window.today);
+      const carrying = matchedRent(lotsBySku.get(sku) || [], detailsBySku.get(sku) || [], cost.unitCostCny, onHand, locked, window.today, yunBilling);
       const reasons = [...carrying.reasons];
       if (!salesComplete && onHand) reasons.push("近 30 天销售出库覆盖不足");
       if (onHand && !cost.unitCostCny && !reasons.some((reason) => reason.includes("成本"))) reasons.push("缺仓库货值成本或折算汇率");
@@ -190,13 +233,16 @@ export function buildSlowMovingRisk({ warehouses, inventory, orders, costFor, ra
         carrying.rent = null;
         carrying.ratio = null;
         carrying.through = "";
+        carrying.basis = "";
         for (const lot of carrying.lots) lot.rent = null;
       }
       if (!stockKnown) reasons.push("缺近期成功的库存同步");
       const agedLots = carrying.lots.filter((lot) => lot.age >= 30 && lot.availableQty > 0);
       const clearanceLots = carrying.ratio === null ? [] : agedLots.filter((lot) => lot.rent !== null
         && lot.rent / (lot.qty * cost.unitCostCny) >= 0.8);
-      const eligible = salesComplete && sales30 === 0 && clearanceLots.length > 0;
+      const freshRent = !yunBilling.through || (carrying.through && dateDistanceInDays(carrying.through, window.to) <= 1);
+      if (carrying.rent !== null && !freshRent) reasons.push("最新已核对日账单截至 " + carrying.through);
+      const eligible = freshRent && salesComplete && sales30 === 0 && clearanceLots.length > 0;
       const clearanceQty = eligible ? clearanceLots.reduce((sum, lot) => sum + lot.availableQty, 0) : 0;
       const highRent = carrying.ratio !== null && carrying.ratio >= 1;
       const watch = carrying.ratio >= 0.5 || (salesComplete && sales30 === 0 && carrying.lots.some((lot) => lot.age >= 30));
@@ -209,7 +255,7 @@ export function buildSlowMovingRisk({ warehouses, inventory, orders, costFor, ra
         available, locked, onHand, value, unitCost: cost.unitCostCny ?? null, costSource: cost.sourceLabel || "",
         costEffectiveOn: cost.costEffectiveDate || "", sales30, salesComplete, lastSale: movement?.lastSale || "",
         maxAge: carrying.lots.length ? Math.max(...carrying.lots.map((lot) => lot.age)) : null,
-        agedAvailable: carrying.aged, activeRent: carrying.rent, ratio: carrying.ratio, through: carrying.through, highRent,
+        agedAvailable: carrying.aged, activeRent: carrying.rent, ratio: carrying.ratio, through: carrying.through, rentBasis: carrying.basis, highRent,
         periodRent: totalMoney(periodLines), recentPeriodRent: totalMoney(nearRent), level, reasons, recommendation, clearanceQty: level === "clearance" ? clearanceQty : 0,
         clearanceLotIds: level === "clearance" ? clearanceLots.map((lot) => lot.id) : [],
         clearanceValue: level === "clearance" ? rentRound(clearanceLots.reduce((sum, lot) => sum + lot.availableQty, 0) * cost.unitCostCny) : null,

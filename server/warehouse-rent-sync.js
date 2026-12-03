@@ -145,13 +145,26 @@ export function createWarehouseRentSync({ getConnections, getInventory, rentStor
     const customerCodes = Array.from(new Set(latest.bills.map((row) => row.customerCode).filter(Boolean)));
     if (customerCodes.length !== 1) return;
     const inventory = connection.rentAccountScope && latest.accountStock ? latest.accountStock.rows : getInventory();
-    const current = new Set(inventory.filter((item) => item.warehouseId === connection.id
-      && Number(item.availableQty || 0) + Number(item.lockedQty || 0) > 0).map((item) => rentSku(item.sku)));
-    const observed = new Set(latest.lots.filter((lot) => lot.observedOn >= today).map((lot) => lot.sku));
+    const quantities = (rows, available, total) => {
+      const bySku = new Map();
+      for (const row of rows) {
+        const sku = rentSku(row.sku);
+        const qty = bySku.get(sku) || { available: 0, total: 0 };
+        qty.available += available(row);
+        qty.total += total(row);
+        bySku.set(sku, qty);
+      }
+      return bySku;
+    };
+    const current = quantities(inventory.filter((item) => item.warehouseId === connection.id),
+      (row) => Number(row.availableQty || 0), (row) => Number(row.availableQty || 0) + Number(row.lockedQty || 0));
+    const counted = quantities(latest.lots.filter((lot) => lot.observedOn >= today), (lot) => lot.availableQty, (lot) => lot.qty);
+    const observed = new Set([...counted].filter(([sku, lot]) => lot.available === current.get(sku)?.available
+      && lot.total === current.get(sku)?.total).map(([sku]) => sku));
     const retryAt = { ...latest.lotRetryAt };
     const priorities = new Map();
     for (const line of latest.lines) {
-      if (!current.has(line.sku) || observed.has(line.sku) || retryAt[line.sku] > at) continue;
+      if (!current.get(line.sku)?.total || observed.has(line.sku) || retryAt[line.sku] > at) continue;
       const entry = priorities.get(line.sku) || { sku: line.sku, day: start, rent: 0 };
       entry.rent += line.amount;
       if (line.shelvedOn && line.shelvedOn < entry.day) entry.day = line.shelvedOn;
@@ -166,7 +179,10 @@ export function createWarehouseRentSync({ getConnections, getInventory, rentStor
         if (!read.length) throw new Error("云仓未返回在库批次。");
         lots.push(...read);
         lotSkus.push(sku);
-        delete retryAt[sku];
+        const stock = current.get(sku);
+        if (read.reduce((sum, lot) => sum + lot.qty, 0) === stock.total
+            && read.reduce((sum, lot) => sum + lot.availableQty, 0) === stock.available) delete retryAt[sku];
+        else retryAt[sku] = new Date(Date.parse(at) + 20 * 60_000).toISOString();
       } catch {
         retryAt[sku] = new Date(Date.parse(at) + 20 * 60_000).toISOString();
       }
