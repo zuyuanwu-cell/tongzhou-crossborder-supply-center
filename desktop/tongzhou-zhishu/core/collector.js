@@ -1464,7 +1464,7 @@ class Collector {
           this.store.hasCollectionCheckpoint(collectionCheckpointKey({
             storeId: store.storeId, targetId: targetForOrderReport.id, country: targetForOrderReport.country, date,
           })));
-      if (shouldFetchShopeeReport && !enrichShopeeOrders) {
+      if (shouldFetchShopeeReport && !enrichShopeeOrders && !refresh) {
         stage = "order_report";
         const target = targets[0];
         const targetDates = pendingDates.get(target.id) || [];
@@ -1484,11 +1484,8 @@ class Collector {
               stage,
               message: `Shopee 官方订单表已完成 ${partial.reports.length} 个日期分片；${failedWindow.startDate || "后续日期"} 至 ${failedWindow.endDate || "末日"} 采集失败，本次先保存已成功日期，剩余日期下次自动续采：${error.message}`,
             });
-          } else if (!refresh) {
-            throw new Error(`Shopee 官方订单导表失败，已停止本店采集以避免写入错误支付口径：${error.message}`, { cause: error });
           } else {
-            issues.push({ level: "error", storeName: store.storeName, shopName: target.shopName, stage,
-              message: `Shopee 官方订单导表失败，已有支付数据保留，本次只更新可核对的经营指标：${error.message}` });
+            throw new Error(`Shopee 官方订单导表失败，已停止本店采集以避免写入错误支付口径：${error.message}`, { cause: error });
           }
         }
       }
@@ -1524,7 +1521,7 @@ class Collector {
           }
           const dashboard = { payAmount: values.payAmount, orderCount: values.orderCount };
           const reportDay = orderReport?.days?.[date] || null;
-          if (orderReport && !reportDay && !refresh) {
+          if (orderReport && !reportDay) {
             issues.push({
               level: "warn",
               storeName: store.storeName,
@@ -1548,7 +1545,9 @@ class Collector {
               });
             }
           }
-          if (refresh && shouldFetchShopeeReport && !reportDay) {
+          // Historical report corrections use the verified analytics channels.
+          // Payment remains on the independently collected official order export.
+          if (refresh) {
             delete values.payAmount;
             delete values.orderCount;
           }
@@ -1595,7 +1594,7 @@ class Collector {
             _storeId: store.storeId,
             _targetId: target.id,
             _targetCountry: target.country,
-            _checkpointKey: refresh && shouldFetchShopeeReport && !reportDay ? undefined :
+            _checkpointKey: refresh ? undefined :
               collectionCheckpointKey({ storeId: store.storeId, targetId: target.id, country: target.country, date }),
             evidence: {
               storeId: store.storeId,
