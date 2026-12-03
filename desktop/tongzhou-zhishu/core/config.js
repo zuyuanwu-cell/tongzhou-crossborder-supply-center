@@ -205,8 +205,9 @@ class ConfigStore {
     }
   }
 
-  hasCollectionCheckpoint(key) {
-    return Boolean(key && this.collectionCheckpoints()[key]);
+  hasCollectionCheckpoint(key, minimumTemplateVersion = 0) {
+    const checkpoint = key && this.collectionCheckpoints()[key];
+    return Boolean(checkpoint) && Number(checkpoint.templateVersion || 0) >= minimumTemplateVersion;
   }
 
   markCollectionCheckpoints(entries) {

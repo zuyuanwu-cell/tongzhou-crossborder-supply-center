@@ -9,6 +9,8 @@ const { addDays, dayRange, siteInfo } = require("./sites");
 const METRIC_FIELDS = Object.freeze([
   { key: "payAmount", label: "支付金额（当地币）" },
   { key: "orderCount", label: "订单数" },
+  { key: "confirmedOrderCount", label: "Shopee 已确认订单数" },
+  { key: "productClicks", label: "Shopee 商品卡点击数" },
   { key: "impressions", label: "曝光量" },
   { key: "visitors", label: "访客数" },
   { key: "addToCart", label: "加购数" },
@@ -286,6 +288,8 @@ const HINTS = {
   impressions: [/(^|[._])(impressions?|exposures?|product_impressions?|imp|pv|page_views?|views?)($|[._])/i, /impression|exposure/i],
   addToCart: [/(add_?to_?cart|atc|cart_add|add_cart)(_?(users?|units?|cnt|count|buyers?))?/i, /cart/i],
   payAmount: [/(^|[._])(paid_?sales|confirmed_?sales|sales|gmv|paid_?gmv|revenue|order_?amount)($|[._])/i, /sales|gmv/i],
+  confirmedOrderCount: [/(^|[._])confirmed_?orders?($|[._])/i],
+  productClicks: [/(^|[._])product_?clicks?($|[._])/i],
   orderCount: [/(^|[._])(paid_?orders?|confirmed_?orders?|orders?|order_?cnt|order_?count|placed_?orders?)($|[._])/i, /order/i],
   adOnsite: [/(^|[._])(expense|cost|spend|ads_?expense|ads_?cost)($|[._])/i, /expense|cost|spend/i],
   adOffsite: [/(offsite|affiliate|ams).*(expense|cost|spend|commission)/i],
@@ -359,7 +363,7 @@ function extractMetrics(template, responsesByEndpoint) {
       missing.push(field);
       continue;
     }
-    values[field] = ["orderCount", "impressions", "visitors", "addToCart"].includes(field) ? Math.round(total) : Math.round(total * 100) / 100;
+    values[field] = ["orderCount", "confirmedOrderCount", "productClicks", "impressions", "visitors", "addToCart"].includes(field) ? Math.round(total) : Math.round(total * 100) / 100;
   }
   return { values, missing };
 }

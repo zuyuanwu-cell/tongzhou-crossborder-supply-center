@@ -6,7 +6,7 @@ const crypto = require("node:crypto");
 const { getPlatform, guessPlatform, allTemplates } = require("./platforms");
 const { hookBody, probeBody, pageInfoBody, replayBody, orderReportBody, loginRecoveryBody, pageCheckBody, restoreOrderTypeBody } = require("./page-scripts");
 const { templatizeRequest, flattenNumbers, suggestMetrics, extractMetrics, mappingParts, fillRequest, placeholderValues, validateTemplate, METRIC_KEYS } = require("./recipe");
-const { comparePageCheck, evidenceEndpoint, pageDateText } = require("./quality");
+const { comparePageCheck, evidenceEndpoint, pageDateText, parsePageNumber } = require("./quality");
 const { siteInfo, siteToday, addDays, dateList } = require("./sites");
 const { newId } = require("./config");
 const { ORDER_REPORT_LOOKBACK_DAYS, emptyDay, orderReportWindows, parseShopeeOrderReport } = require("./shopee-order-report");
@@ -400,6 +400,7 @@ class Collector {
           country: row._targetCountry || "",
           date: row.date || "",
           runId: job.runId,
+          templateVersion: Number(row.evidence?.templateVersion) || 0,
         }));
       this.store.markCollectionCheckpoints(checkpoints);
       const upload = {
@@ -1351,10 +1352,14 @@ class Collector {
     const pendingDates = new Map();
     for (const target of targets) {
       const requested = dates[target.country] || dates.default || [];
+      const shopeeCancellationDay = platform.id === "shopee" && template.builtin === true && Number(template.version) >= 4
+        ? addDays(siteToday(target.country), -1) : "";
       const pending = mode === "upload"
         ? requested.filter((date) => {
           const key = collectionCheckpointKey({ storeId: store.storeId, targetId: target.id, country: target.country, date });
-          const completed = this.store.hasCollectionCheckpoint(key);
+          // A successful upload from the older Shopee definition did not include cancellations.
+          const minimumVersion = date === shopeeCancellationDay ? 4 : 0;
+          const completed = this.store.hasCollectionCheckpoint(key, minimumVersion);
           if (completed) skippedCheckpoints += 1;
           return !completed;
         })
@@ -1449,7 +1454,15 @@ class Collector {
       }
       onProgress({ storeId: store.storeId, phase: "preflight", message: `${store.storeName}：中台店铺映射与报表模板检查通过` });
       let orderReport = null;
-      if (platform.id === "shopee" && template.builtin === true && targets.length === 1) {
+      const targetForOrderReport = targets[0];
+      const shouldFetchShopeeReport = platform.id === "shopee" && template.builtin === true && targets.length === 1;
+      // Previous uploads already include the official paid orders. Enrich them without requesting another order workbook.
+      const enrichShopeeOrders = shouldFetchShopeeReport && mode === "upload"
+        && (pendingDates.get(targetForOrderReport.id) || []).every((date) =>
+          this.store.hasCollectionCheckpoint(collectionCheckpointKey({
+            storeId: store.storeId, targetId: targetForOrderReport.id, country: targetForOrderReport.country, date,
+          })));
+      if (shouldFetchShopeeReport && !enrichShopeeOrders) {
         stage = "order_report";
         const target = targets[0];
         const targetDates = pendingDates.get(target.id) || [];
@@ -1520,7 +1533,12 @@ class Collector {
               });
             }
           }
-          const suppliedByOrderReport = reportDay ? new Set(["payAmount", "orderCount"]) : new Set();
+          if (enrichShopeeOrders) {
+            for (const field of Object.keys(values)) {
+              if (!["confirmedOrderCount", "productClicks", "impressions"].includes(field)) delete values[field];
+            }
+          }
+          const suppliedByOrderReport = reportDay || enrichShopeeOrders ? new Set(["payAmount", "orderCount"]) : new Set();
           const notReadyFields = allMissing.filter((field) => !suppliedByOrderReport.has(field) && mappingParts(template.metrics[field]).some((part) => notReadyEndpoints.has(part.endpoint)));
           const missing = allMissing.filter((field) => !suppliedByOrderReport.has(field) && !notReadyFields.includes(field));
           if (!Object.keys(values).length) {
@@ -1568,6 +1586,7 @@ class Collector {
               templateVersion: Number(template.version) || 1,
               collectedAt: new Date().toISOString(),
               values,
+              ...(enrichShopeeOrders ? { dashboard } : {}),
               orderReport: reportDay ? {
                 source: orderReport.source,
                 screeningCondition: orderReport.screeningCondition,
@@ -1628,9 +1647,17 @@ class Collector {
     } catch (error) {
       page = { notes: [`页面核对失败：${error.message}`] };
     }
-    const pageCheckValues = row.evidence.orderReport?.dashboard || row.evidence.values;
+    const confirmed = parsePageNumber(page?.confirmed?.orderCount, target.country);
+    const cancelled = parsePageNumber(page?.confirmed?.cancelledOrderCount, target.country);
+    if (confirmed && cancelled && !confirmed.approx && !cancelled.approx && page.period === pageDateText(yesterday)
+      && confirmed.value === row.confirmedOrderCount && Number.isInteger(cancelled.value) && cancelled.value >= 0
+      && cancelled.value <= confirmed.value) {
+      row.cancelledOrderCount = cancelled.value;
+      row.evidence.values.cancelledOrderCount = cancelled.value;
+    }
+    const pageCheckValues = { ...row.evidence.values, ...(row.evidence.orderReport?.dashboard || row.evidence.dashboard) };
     const check = comparePageCheck(pageCheckValues, page, target.country);
-    row.evidence.pageCheck = { at: new Date().toISOString(), date: yesterday, ...check, orderType: page?.orderType || "", lang: page?.lang || "", raw: page?.values || {}, notes: page?.notes || [] };
+    row.evidence.pageCheck = { at: new Date().toISOString(), date: yesterday, ...check, orderType: page?.orderType || "", lang: page?.lang || "", raw: { ...(page?.values || {}), ...(page?.confirmed ? { confirmed: page.confirmed } : {}) }, notes: page?.notes || [] };
     if (check.status === "mismatch") {
       const detail = Object.entries(check.fields).filter(([, item]) => !item.match).map(([field, item]) => `${field} 采集 ${item.collected} / 页面 ${item.page}`).join("；");
       issues.push({ level: "warn", storeName: store.storeName, shopName: target.shopName, date: yesterday, message: `与 Shopee 后台页面不一致：${detail}` });
