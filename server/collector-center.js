@@ -381,7 +381,9 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
       return {
         node: { id: node.id, name: node.name },
         schedule: node.schedule,
-        commands: commands.map(({ id, type, storeIds, dates, mode, fromRunId, source, note }) => ({ id, type, storeIds, dates, mode, fromRunId, source: source || "", note: note || "" })),
+        commands: commands.map(({ id, type, storeIds, dates, mode, refresh, fromRunId, source, note }) => ({
+          id, type, storeIds, dates, mode, ...(refresh === true ? { refresh: true } : {}), fromRunId, source: source || "", note: note || "",
+        })),
         serverTime: isoNow(),
       };
     },
@@ -480,7 +482,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
       return true;
     },
 
-    createCommand(nodeId, { type = "collect", storeIds = null, dates = null, mode = "upload", fromRunId = "", createdBy = "", source = "", note = "" } = {}) {
+    createCommand(nodeId, { type = "collect", storeIds = null, dates = null, mode = "upload", refresh = false, fromRunId = "", createdBy = "", source = "", note = "" } = {}) {
       const node = nodeOrThrow(nodeId);
       if (!COMMAND_TYPES.has(type)) {
         const error = new Error("不支持的命令。");
@@ -492,12 +494,20 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
         error.statusCode = 409;
         throw error;
       }
+      if (refresh === true && (type !== "collect" || mode !== "upload" || !Array.isArray(storeIds) ||
+        storeIds.length !== 1 || !text(storeIds[0], 40) || !Array.isArray(dates) ||
+        !dates.length || dates.length > 62 || !dates.every(isDate))) {
+        const error = new Error("历史重新采集需要明确指定一家店铺及日期，并使用写入模式。");
+        error.statusCode = 400;
+        throw error;
+      }
       const command = {
         id: newId("cmd"),
         type,
         storeIds: Array.isArray(storeIds) && storeIds.length ? storeIds.map((id) => text(id, 40)).filter(Boolean).slice(0, 500) : null,
         dates: Array.isArray(dates) && dates.length ? dates.filter(isDate).slice(0, 62) : null,
         mode: mode === "preview" ? "preview" : "upload",
+        ...(refresh === true ? { refresh: true } : {}),
         fromRunId: text(fromRunId, 80),
         createdBy: text(createdBy, 80),
         source: text(source, 20),
@@ -533,7 +543,8 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
         error.statusCode = 400;
         throw error;
       }
-      return this.createCommand(nodeId, { type: "collect", storeIds: targets, dates: run.dates, mode: run.mode === "preview" ? "preview" : "upload", fromRunId: runId, createdBy });
+      const original = node.commands.find(command => command.id === run.commandId);
+      return this.createCommand(nodeId, { type: "collect", storeIds: targets, dates: run.dates, mode: run.mode === "preview" ? "preview" : "upload", refresh: original?.refresh === true, fromRunId: runId, createdBy });
     },
 
     /** 所有节点上报的紫鸟店铺（带节点在线状态），数据质量用它找「哪个节点负责哪个店铺」。 */

@@ -14521,8 +14521,8 @@ const server = http.createServer(async (req, res) => {
           if (action === "/commands" && req.method === "POST") {
             if (!requireEdit()) return;
             const body = await parseRequestBody(req, 64 * 1024);
-            const command = collectorCenter.createCommand(nodeId, { type: body?.type, storeIds: body?.storeIds, dates: body?.dates, mode: body?.mode, createdBy: auth.user.displayName || auth.user.username });
-            appendActionLog(auth, command.type === "collect" ? "下发立即采集" : "下发采集命令", "collector_node", nodeId, { commandId: command.id, dates: command.dates, storeIds: command.storeIds });
+            const command = collectorCenter.createCommand(nodeId, { type: body?.type, storeIds: body?.storeIds, dates: body?.dates, mode: body?.mode, refresh: body?.refresh === true, createdBy: auth.user.displayName || auth.user.username });
+            appendActionLog(auth, command.type === "collect" ? "下发立即采集" : "下发采集命令", "collector_node", nodeId, { commandId: command.id, dates: command.dates, storeIds: command.storeIds, ...(command.refresh ? { refresh: true } : {}) });
             sendJson(res, 200, { ok: true, command });
             return;
           }

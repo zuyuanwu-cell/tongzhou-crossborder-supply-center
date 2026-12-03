@@ -75,6 +75,17 @@ assert.deepEqual(retry.storeIds, ["2"]);
 assert.deepEqual(retry.dates, ["2026-11-07", "2026-11-08"]);
 assert.equal(retry.fromRunId, "run_1");
 
+for (const inputs of [
+  { storeIds: ["1", "2"], dates: ["2026-11-08"] },
+  { storeIds: ["1"], dates: ["bad"] },
+  { storeIds: ["1"], dates: ["2026-11-08"], mode: "preview" },
+]) {
+  assert.throws(() => center.createCommand(node.id, { ...inputs, refresh: true }), /一家店铺及日期/);
+}
+const refresh = center.createCommand(node.id, { refresh: true, storeIds: ["1"], dates: ["2026-11-08"] });
+assert.equal(center.heartbeat(node.id, {}).commands.find(item => item.id === refresh.id)?.refresh, true);
+center.ackCommand(node.id, refresh.id, { status: "rejected" });
+
 // 日志：按序号增量读取，超出上限自动截断
 center.appendLogs(node.id, [{ level: "info", message: "开始" }, { level: "error", message: "店B 未登录" }]);
 const logs = center.getLogs(node.id, { afterSeq: 1 });
