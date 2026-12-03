@@ -139,6 +139,8 @@ const BUILTIN_LOCAL = Object.freeze({
     // 「订单小计 - 卖家承担优惠券」与按付款时间去重的订单数覆盖这两个字段。
     payAmount: { endpoint: "km", path: "result.paid_gmv.value", scale: 1 },
     orderCount: { endpoint: "km", path: "result.paid_orders.value", scale: 1 },
+    confirmedOrderCount: { endpoint: "km", path: "result.confirmed_orders.value", scale: 1 },
+    productClicks: { endpoint: "traffic", path: "result.product_card.total.product_clicks", scale: 1 },
     // 「访客」= 商业分析首页关键指标的访客（hybrid_uv，店铺页 + 商品页去重）。
     // shop_uv 只是「流量 · 店铺页面访客」，2026-11-11 前误用，已修正。
     visitors: { endpoint: "km", path: "result.hybrid_uv.value", scale: 1 },
@@ -154,8 +156,8 @@ const BUILTIN_LOCAL = Object.freeze({
     },
   },
   // 用于判断历史数据是否按新口径采集（中台数据质量会把旧口径的数据自动补采一遍）。
-  version: 3,
-  updatedAt: "2026-11-18T00:00:00.000Z",
+  version: 4,
+  updatedAt: "2026-12-03T00:00:00.000Z",
 });
 
 /** 店铺身份（Shopee 店铺名、登录名、店铺 ID），用于自动对应中台店铺。 */

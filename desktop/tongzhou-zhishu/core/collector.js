@@ -6,7 +6,7 @@ const crypto = require("node:crypto");
 const { getPlatform, guessPlatform, allTemplates } = require("./platforms");
 const { hookBody, probeBody, pageInfoBody, replayBody, orderReportBody, loginRecoveryBody, pageCheckBody, restoreOrderTypeBody } = require("./page-scripts");
 const { templatizeRequest, flattenNumbers, suggestMetrics, extractMetrics, mappingParts, fillRequest, placeholderValues, validateTemplate, METRIC_KEYS } = require("./recipe");
-const { comparePageCheck, evidenceEndpoint, pageDateText } = require("./quality");
+const { comparePageCheck, evidenceEndpoint, pageDateText, parsePageNumber } = require("./quality");
 const { siteInfo, siteToday, addDays, dateList } = require("./sites");
 const { newId } = require("./config");
 const { ORDER_REPORT_LOOKBACK_DAYS, emptyDay, orderReportWindows, parseShopeeOrderReport } = require("./shopee-order-report");
@@ -1614,9 +1614,19 @@ class Collector {
     } catch (error) {
       page = { notes: [`页面核对失败：${error.message}`] };
     }
-    const pageCheckValues = row.evidence.orderReport?.dashboard || row.evidence.values;
+    const confirmed = parsePageNumber(page?.confirmed?.orderCount, target.country);
+    const cancelled = parsePageNumber(page?.confirmed?.cancelledOrderCount, target.country);
+    if (confirmed && cancelled && !confirmed.approx && !cancelled.approx && page.period === pageDateText(yesterday)
+      && confirmed.value === row.confirmedOrderCount && Number.isInteger(cancelled.value) && cancelled.value >= 0
+      && cancelled.value <= confirmed.value) {
+      row.cancelledOrderCount = cancelled.value;
+      row.evidence.values.cancelledOrderCount = cancelled.value;
+    }
+    const pageCheckValues = row.evidence.orderReport?.dashboard
+      ? { ...row.evidence.values, ...row.evidence.orderReport.dashboard }
+      : row.evidence.values;
     const check = comparePageCheck(pageCheckValues, page, target.country);
-    row.evidence.pageCheck = { at: new Date().toISOString(), date: yesterday, ...check, orderType: page?.orderType || "", lang: page?.lang || "", raw: page?.values || {}, notes: page?.notes || [] };
+    row.evidence.pageCheck = { at: new Date().toISOString(), date: yesterday, ...check, orderType: page?.orderType || "", lang: page?.lang || "", raw: { ...(page?.values || {}), ...(page?.confirmed ? { confirmed: page.confirmed } : {}) }, notes: page?.notes || [] };
     if (check.status === "mismatch") {
       const detail = Object.entries(check.fields).filter(([, item]) => !item.match).map(([field, item]) => `${field} 采集 ${item.collected} / 页面 ${item.page}`).join("；");
       issues.push({ level: "warn", storeName: store.storeName, shopName: target.shopName, date: yesterday, message: `与 Shopee 后台页面不一致：${detail}` });

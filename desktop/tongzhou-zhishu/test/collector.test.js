@@ -1059,16 +1059,17 @@ test("零配置：识别站点、内置模板取值、自动对应中台店铺",
   const [builtin] = shopee.builtinTemplates();
   const { values } = extractMetrics(builtin, {
     // 2026-11-11 真实店铺核对：页面「访客」= hybrid_uv（3003），shop_uv（424）只是店铺页访客。
-    km: { json: { code: 0, result: { paid_gmv: { value: 198000 }, paid_orders: { value: 1 }, shop_uv: { value: 10 }, hybrid_uv: { value: 31 } } } },
+    km: { json: { code: 0, result: { paid_gmv: { value: 198000 }, paid_orders: { value: 1 }, confirmed_orders: { value: 2 }, shop_uv: { value: 10 }, hybrid_uv: { value: 31 } } } },
     product: { json: { atc_uv: { value: 2 } } },
-    traffic: { json: { code: 0, result: { product_card: { total: { product_impressions: 1069 } } } } },
+    traffic: { json: { code: 0, result: { product_card: { total: { product_impressions: 1069, product_clicks: 18 } } } } },
     ads: { json: { code: 0, data: { report_by_time: [{ metrics: { cost: 15270861 } }] } } },
     adsShop: { json: { code: 0, data: { report_by_time: [{ metrics: { cost: 1000000 } }, { metrics: { cost: 500000 } }] } } },
     adsLive: { error: "HTTP 403" },
   });
   // 广告费 = 商品广告 + Shop+ 广告；直播广告取不到按 0 计（可选部分）。
-  assert.deepEqual(values, { payAmount: 198000, orderCount: 1, visitors: 31, addToCart: 2, impressions: 1069, adOnsite: 167.71 });
-  assert.equal(builtin.version, 3);
+  assert.deepEqual(values, { payAmount: 198000, orderCount: 1, confirmedOrderCount: 2, productClicks: 18,
+    visitors: 31, addToCart: 2, impressions: 1069, adOnsite: 167.71 });
+  assert.equal(builtin.version, 4);
   // 商品广告是必需部分：取不到时整个广告费记为缺失，而不是少算。
   const partial = extractMetrics(builtin, { ads: { error: "HTTP 500" }, adsShop: { json: { data: { report_by_time: [] } } } });
   assert.ok(partial.missing.includes("adOnsite"));
@@ -1159,6 +1160,35 @@ test("零配置：识别站点、内置模板取值、自动对应中台店铺",
     null,
     "同分候选必须交给用户确认，不能静默串店",
   );
+});
+
+test("Shopee 取消订单只读取已确认订单口径的关键指标", async () => {
+  const { pageCheckBody } = require("../core/page-scripts");
+  let orderType = "Paid Order";
+  let menuOpen = false;
+  const option = { textContent: "Confirmed Order", children: [], offsetParent: {},
+    click() { orderType = "Confirmed Order"; menuOpen = false; } };
+  const selector = { get textContent() { return orderType; }, offsetParent: {}, click() { menuOpen = !menuOpen; } };
+  const shortcut = { offsetParent: {}, click() {} };
+  const doc = {
+    documentElement: { lang: "en" },
+    body: { get innerText() {
+      const metrics = orderType === "Paid Order" ? "Sales\n3007403\nOrders\n27\nVisitors\n2567" : "Sales\n3007403\nOrders\n26\nCancelled Orders\n2\nOrder Conversion Rate\n2.22%";
+      return "02-12-2026\nKey Metrics\n" + metrics + "\nTrend Chart of Each Metric\nOrders\n99";
+    } },
+    querySelector() { return shortcut; },
+    querySelectorAll(pattern) {
+      if (pattern === ".eds-date-shortcut-item__text") return [shortcut, shortcut];
+      if (pattern === ".eds-selector__inner") return [selector];
+      return menuOpen ? [option] : [];
+    },
+  };
+  const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+  const execute = new AsyncFunction("document", "location", "setTimeout", pageCheckBody({ expectDate: "02-12-2026" }));
+  const result = await execute(doc, { href: "https://seller.shopee.co.id/datacenter/overview" }, (callback) => callback());
+  assert.equal(result.values.orders, "27");
+  assert.deepEqual(result.confirmed, { orderCount: "26", cancelledOrderCount: "2" });
+  assert.equal(result.keepOrderType, "Paid Order");
 });
 
 test("数据质量：页面数字解析与核对", () => {

@@ -89,6 +89,7 @@ const SOURCE_LABEL: Record<string, string> = {
 };
 
 const FLAG_LABEL: Record<string, string> = {
+  missing_shopee_cancellations: "取消订单数待核实",
   missing_traffic: "流量未填",
   missing_ad: "推广费未填",
   system_revenue: "用中台订单",
@@ -182,7 +183,8 @@ function downloadCsv(name: string, header: string[], lines: Array<Array<unknown>
 }
 
 type MetricDefinitionKey =
-  | "payAmount" | "impressions" | "visitors" | "orderCount" | "addToCart" | "review"
+  | "payAmount" | "impressions" | "productClicks" | "visitors" | "orderCount"
+  | "cancelledOrders" | "cancellationRate" | "realOrders" | "addToCart" | "review"
   | "realSales" | "adOnsite" | "adOffsite" | "roi" | "visitRate" | "addToCartRate"
   | "conversionRate" | "aov" | "productCost" | "operationFee" | "platformFee" | "profit"
   | "profitMargin" | "adTotal" | "trafficSummary" | "reviewCost"
@@ -211,15 +213,34 @@ const METRIC_DEFINITIONS: Record<MetricDefinitionKey, MetricDefinition> = {
     formula: "汇总展示数 = Σ 每日展示数",
   },
   visitors: {
-    label: "访客数",
+    label: "店铺访客数",
     source: "取平台导入或紫鸟采集的访客字段；Shopee 使用商业分析的去重访客口径（hybrid_uv）。",
     formula: "汇总访客数 = Σ 每日访客数",
     note: "跨日汇总为每日访客相加，不做跨日用户去重。",
   },
+  productClicks: {
+    label: "商品卡点击数",
+    source: "Shopee 商业分析概览「商品卡流量来源」的商品卡合计 Product Clicks。",
+  },
   orderCount: {
     label: "订单数",
-    source: "优先取平台导入或紫鸟采集的支付订单；Shopee 官方导表按支付日期、平台订单号去重。缺少平台数据时使用中台订单。",
-    formula: "汇总订单数 = Σ 每日支付订单数",
+    source: "Shopee 优先用商业分析概览的已确认订单数，历史未采集时保留原订单数。其他平台沿用原订单口径。",
+  },
+  cancelledOrders: {
+    label: "取消订单数",
+    source: "Shopee 商业分析概览，在「已确认订单」口径下核对的 Cancelled Orders。",
+    note: "缺少核对数据时显示「—」。",
+  },
+  cancellationRate: {
+    label: "取消率",
+    source: "使用相同店铺、日期和已确认订单口径。",
+    formula: "取消率 = 取消订单数 ÷ 已确认订单数 × 100%",
+  },
+  realOrders: {
+    label: "真实订单数",
+    source: "Shopee 用已确认订单扣减已核对的取消订单和测评订单。",
+    formula: "真实订单数 = max(0, 订单数 − 取消订单数 − 测评订单数)",
+    note: "Shopee 取消数待核实时，真实订单数及其衍生指标显示「—」。",
   },
   addToCart: {
     label: "加购",
@@ -240,7 +261,6 @@ const METRIC_DEFINITIONS: Record<MetricDefinitionKey, MetricDefinition> = {
     source: "由支付金额和测评登记计算，不直接采集。",
     formula: [
       "真实成交 = max(0, 支付金额（人民币）− 测评金额（人民币）)",
-      "真实订单数 = max(0, 订单数 − 测评数量)",
     ],
   },
   adOnsite: {
@@ -261,9 +281,9 @@ const METRIC_DEFINITIONS: Record<MetricDefinitionKey, MetricDefinition> = {
   },
   visitRate: {
     label: "点击率",
-    source: "由平台展示数和访客数计算。",
-    formula: "点击率 = 访客数 ÷ 展示数 × 100%",
-    note: "当前系统以访客数作为从展示进入店铺/商品页的访问量。",
+    source: "Shopee 取同一张商品卡流量来源表内的点击数和展示数。其他平台沿用原有流量口径。",
+    formula: "Shopee 商品卡点击率 = 商品卡点击数 ÷ 商品卡展示数 × 100%",
+    note: "汇总跨平台口径时，选择单一平台查看点击率。",
   },
   addToCartRate: {
     label: "加购率",
@@ -347,7 +367,8 @@ const METRIC_DEFINITIONS: Record<MetricDefinitionKey, MetricDefinition> = {
 };
 
 const BASE_METRIC_HEADERS: MetricDefinitionKey[] = [
-  "payAmount", "impressions", "visitors", "orderCount", "addToCart", "review", "realSales",
+  "payAmount", "impressions", "productClicks", "visitors", "orderCount", "cancelledOrders", "cancellationRate",
+  "addToCart", "review", "realOrders", "realSales",
   "adOnsite", "adOffsite", "roi", "visitRate", "addToCartRate", "conversionRate", "aov",
 ];
 const COST_METRIC_HEADERS: MetricDefinitionKey[] = ["productCost", "operationFee", "platformFee"];
@@ -445,6 +466,10 @@ function metricDetail(metric: MetricDefinitionKey, row: ShopDailyMetrics, curren
   switch (metric) {
     case "payAmount": return withSource(`当前结果 ${fmtCny(row.payCny)}${row.payLocal == null ? "" : `（${fmtLocal(row.payLocal, currency)}）`}`, sourceFor("revenue"));
     case "impressions": return withSource(`当前结果 ${fmtNum(row.impressions)}`, sourceFor("traffic"));
+    case "productClicks": return "当前商品卡点击 " + fmtNum(row.productClicks);
+    case "cancelledOrders": return "当前取消 " + fmtNum(row.cancelledOrderCount) + " 单";
+    case "cancellationRate": return row.cancellationRate == null ? "" : "当前取消率 " + fmtPct(row.cancellationRate);
+    case "realOrders": return row.realOrders == null ? "取消订单数待核实" : "当前真实订单 " + fmtNum(row.realOrders) + " 单";
     case "visitors": return withSource(`当前结果 ${fmtNum(row.visitors)}`, sourceFor("traffic"));
     case "orderCount": return withSource(`当前结果 ${fmtNum(row.orderCount)} 单`, sourceFor("revenue"));
     case "addToCart": return withSource(`当前结果 ${fmtNum(row.addToCart)} 人`, sourceFor("traffic"));
@@ -453,7 +478,7 @@ function metricDetail(metric: MetricDefinitionKey, row: ShopDailyMetrics, curren
     case "adOnsite": return withSource(`当前结果 ${fmtCny(row.adOnsiteCny)}`, sourceFor("ad"));
     case "adOffsite": return withSource(`当前结果 ${fmtCny(row.adOffsiteCny)}`, sourceFor("ad"));
     case "roi": return `${fmtCny(row.realSalesCny)} ÷ ${fmtCny(row.adTotalCny)} = ${fmtRatio(row.roi)}`;
-    case "visitRate": return `${fmtNum(row.visitors)} ÷ ${fmtNum(row.impressions)} = ${fmtPct(row.visitRate)}`;
+    case "visitRate": return row.visitRate == null ? "" : fmtNum(row.productClicks ?? row.visitors) + " ÷ " + fmtNum(row.impressions) + " = " + fmtPct(row.visitRate);
     case "addToCartRate": return `${fmtNum(row.addToCart)} ÷ ${fmtNum(row.visitors)} = ${fmtPct(row.addToCartRate)}`;
     case "conversionRate": return `${fmtNum(row.realOrders)} ÷ ${fmtNum(row.visitors)} = ${fmtPct(row.conversionRate)}`;
     case "aov": return `${fmtCny(row.realSalesCny)} ÷ ${fmtNum(row.realOrders)} 单 = ${fmtCny(row.aovCny)}`;
@@ -479,11 +504,15 @@ function MetricCells({ row, permissions, currency }: { row: ShopDailyMetrics; pe
     <>
       {permissions.revenue ? <td className="num"><MetricValue metric="payAmount" row={row} currency={currency}><strong>{fmtCny(row.payCny)}</strong><small>{fmtLocal(row.payLocal, currency)}</small></MetricValue></td> : null}
       <td className="num"><MetricValue metric="impressions" row={row} currency={currency}>{fmtNum(row.impressions)}</MetricValue></td>
+      <td className="num"><MetricValue metric="productClicks" row={row} currency={currency}>{fmtNum(row.productClicks)}</MetricValue></td>
       <td className="num"><MetricValue metric="visitors" row={row} currency={currency}>{fmtNum(row.visitors)}</MetricValue></td>
       <td className="num"><MetricValue metric="orderCount" row={row} currency={currency}>{fmtNum(row.orderCount)}</MetricValue></td>
+      <td className="num"><MetricValue metric="cancelledOrders" row={row} currency={currency}>{fmtNum(row.cancelledOrderCount)}</MetricValue></td>
+      <td className="num"><MetricValue metric="cancellationRate" row={row} currency={currency}>{fmtPct(row.cancellationRate)}</MetricValue></td>
       <td className="num"><MetricValue metric="addToCart" row={row} currency={currency}>{fmtNum(row.addToCart)}</MetricValue></td>
       <td className="num"><MetricValue metric="review" row={row} currency={currency}>{row.reviewCount ? <>{fmtNum(row.reviewCount)} 单{permissions.cost ? <small>{fmtCny(row.reviewCostCny)}</small> : null}</> : "—"}</MetricValue></td>
-      <td className="num">{permissions.revenue ? <MetricValue metric="realSales" row={row} currency={currency}><strong>{fmtCny(row.realSalesCny)}</strong><small>{fmtNum(row.realOrders)} 单</small></MetricValue> : fmtNum(row.realOrders)}</td>
+      <td className="num"><MetricValue metric="realOrders" row={row} currency={currency}>{fmtNum(row.realOrders)}</MetricValue></td>
+      {permissions.revenue ? <td className="num"><MetricValue metric="realSales" row={row} currency={currency}><strong>{fmtCny(row.realSalesCny)}</strong></MetricValue></td> : null}
       {permissions.cost ? <td className="num"><MetricValue metric="adOnsite" row={row} currency={currency}>{fmtCny(row.adOnsiteCny)}</MetricValue></td> : null}
       {permissions.cost ? <td className="num"><MetricValue metric="adOffsite" row={row} currency={currency}>{fmtCny(row.adOffsiteCny)}</MetricValue></td> : null}
       {permissions.revenue && permissions.cost ? <td className="num"><MetricValue metric="roi" row={row} currency={currency}><strong>{fmtRatio(row.roi)}</strong></MetricValue></td> : null}
@@ -755,8 +784,11 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
         field("支付金额(人民币)", "payCny");
       }
       field("展示数", "impressions");
-      field("访客数", "visitors");
+      field("商品卡点击数", "productClicks");
+      field("店铺访客数", "visitors");
       field("订单数", "orderCount");
+      field("取消订单数", "cancelledOrderCount");
+      field("取消率", "cancellationRate");
       field("加购人数", "addToCart");
       field("测评数量", "reviewCount");
       if (permissions.revenue) {
@@ -938,11 +970,11 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
   const headCells = (
     <>
       {BASE_METRIC_HEADERS.filter((metric) => {
-        if (metric === "payAmount" || metric === "aov") return permissions.revenue;
+        if (metric === "payAmount" || metric === "realSales" || metric === "aov") return permissions.revenue;
         if (metric === "adOnsite" || metric === "adOffsite") return permissions.cost;
         if (metric === "roi") return permissions.revenue && permissions.cost;
         return true;
-      }).map((metric) => <th key={metric}>{metric === "realSales" && !permissions.revenue ? "真实订单数" : <MetricLabel metric={metric} />}</th>)}
+      }).map((metric) => <th key={metric}><MetricLabel metric={metric} /></th>)}
       {permissions.cost ? COST_METRIC_HEADERS.map((metric) => <th key={metric}><MetricLabel metric={metric} /></th>) : null}
       {permissions.profit ? <th><MetricLabel metric="profit" /></th> : null}
       {permissions.profit && permissions.revenue ? <th><MetricLabel metric="profitMargin" /></th> : null}
@@ -1057,7 +1089,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
           <div className="shop-daily-summary-scope"><ListChecks size={15} /><span>经营合计仅统计 <b>{fmtNum(quality?.completeRows)}</b> 行完整数据；待补数据单独查看，不参与下方指标与利润。</span></div>
 
           <div className="shop-daily-kpis">
-            {!permissions.revenue ? <article><small>订单数</small><b>{fmtNum(totals?.orderCount)}</b><span>真实订单 {fmtNum(totals?.realOrders)} 单</span></article> : null}
+            <article><small><MetricLabel metric="orderCount" /></small><b>{fmtNum(totals?.orderCount)}</b><span>取消 {fmtNum(totals?.cancelledOrderCount)} · 取消率 {fmtPct(totals?.cancellationRate)} · 真实订单 {fmtNum(totals?.realOrders)}</span></article>
             {permissions.revenue ? <article><small><MetricLabel metric="payAmount" detail={totals ? metricDetail("payAmount", totals, singleCurrency) : undefined} /></small><b>{fmtCny(totals?.payCny)}</b><span>{fmtNum(totals?.orderCount)} 单</span></article> : null}
             {permissions.revenue ? <article><small><MetricLabel metric="realSales" detail={totals ? metricDetail("realSales", totals, singleCurrency) : undefined} /></small><b>{fmtCny(totals?.realSalesCny)}</b><span>{fmtNum(totals?.realOrders)} 单 · 客单 {fmtCny(totals?.aovCny)}</span></article> : null}
             {permissions.cost ? <article><small><MetricLabel metric="adTotal" detail={totals ? `${fmtCny(totals.adOnsiteCny)} + ${fmtCny(totals.adOffsiteCny)} = ${fmtCny(totals.adTotalCny)}；ROI ${fmtRatio(totals.roi)}` : undefined} /></small><b>{fmtCny(totals?.adTotalCny)}</b>{permissions.revenue ? <span>ROI {fmtRatio(totals?.roi)}</span> : null}</article> : null}
@@ -1379,8 +1411,8 @@ function ImportPanel({ payload, onImported }: { payload: ShopDailyReportPayload 
     setPreview(null);
   }
 
-  const sampleKeys = ["date", "shopName", "payAmount", "impressions", "visitors", "orderCount", "addToCart", "reviewAmount", "reviewCount", "adOnsite", "adOffsite", "productCostCny", "operationFeeCny"];
-  const sampleLabels: Record<string, string> = { date: "日期", shopName: "店铺", payAmount: "支付金额", impressions: "展示", visitors: "访客", orderCount: "订单", addToCart: "加购", reviewAmount: "测评金额", reviewCount: "测评数", adOnsite: "站内推广", adOffsite: "站外推广", productCostCny: "产品成本", operationFeeCny: "操作费" };
+  const sampleKeys = ["date", "shopName", "payAmount", "impressions", "productClicks", "visitors", "orderCount", "confirmedOrderCount", "cancelledOrderCount", "addToCart", "reviewAmount", "reviewCount", "adOnsite", "adOffsite", "productCostCny", "operationFeeCny"];
+  const sampleLabels: Record<string, string> = { date: "日期", shopName: "店铺", payAmount: "支付金额", impressions: "展示", visitors: "店铺访客", productClicks: "商品卡点击数", orderCount: "订单", confirmedOrderCount: "已确认订单数", cancelledOrderCount: "取消订单数", addToCart: "加购", reviewAmount: "测评金额", reviewCount: "测评数", adOnsite: "站内推广", adOffsite: "站外推广", productCostCny: "产品成本", operationFeeCny: "操作费" };
 
   return (
     <div className="shop-daily-panel">

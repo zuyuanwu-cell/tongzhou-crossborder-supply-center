@@ -231,7 +231,7 @@ test("真实中台 HTTP 和隔离 SQLite 验证预览、入库、结算补齐、
     const review = synced.find((item) => item.orderNo === "AUTO");
     assert.deepEqual([review.date, review.amount, review.receivedAmount, review.quantity], [date, 100_000, 85_000, 1]);
     const report = buildShopDailyReport({ shops: [shop], reviewOrders: synced, systemDaily: [],
-      metrics: [{ shopKey: shop.key, date, payAmount: 500_000, orderCount: 8 }], filters: { dateFrom: date, dateTo: date } });
+      metrics: [{ shopKey: shop.key, date, payAmount: 500_000, orderCount: 8, confirmedOrderCount: 8, cancelledOrderCount: 0 }], filters: { dateFrom: date, dateTo: date } });
     assert.equal(report.rows[0].realSalesLocal, 395_000);
     assert.equal(report.rows[0].realOrders, 6);
     const priorMark = businessTime;

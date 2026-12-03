@@ -101,7 +101,10 @@ assert.equal(resolveShopFeeRule(rules, { shopKey: shopB.key, country: "印度尼
 assert.equal(resolveShopFeeRule(rules, { country: "越南" }).id, "default");
 
 // --- 日报计算与运营表公式一致 -----------------------------------------------------
-const metrics = prepared.rows.map((row) => ({ shopKey: row.shopKey, date: row.date, currency: "", source: "import", ...row.values }));
+const metrics = prepared.rows.map((row) => ({
+  shopKey: row.shopKey, date: row.date, currency: "", source: "import", ...row.values,
+  confirmedOrderCount: row.values.orderCount, cancelledOrderCount: 0, productClicks: row.values.visitors,
+}));
 const report = buildShopDailyReport({
   shops,
   metrics,
@@ -110,6 +113,42 @@ const report = buildShopDailyReport({
   filters: { dateFrom: "2026-06-01", dateTo: "2026-06-30" },
 });
 const alpha = report.rows.find((row) => row.shopKey === shopA.key && row.date === "2026-06-01");
+const qlevInput = [
+  "日期,店铺键,平台,已确认订单数,取消订单数,商品卡点击数,展示数,访客数,加购数,支付金额",
+  ["2026-12-02", shopA.key, "Shopee", 26, 2, 985, 58157, 2567, 202, 3007403].join(","),
+].join("\n");
+const qlevPrepared = prepareShopDailyMetrics(parseShopDailyImport(qlevInput).rows, [shopA]);
+assert.equal(qlevPrepared.rows.length, 1);
+const qlevControlled = {
+  ...qlevPrepared.rows[0].values, shopKey: shopA.key, date: "2026-12-02", orderCount: 27,
+};
+const qlevRules = [...rules, { ...rules.find((rule) => rule.id === "country:ID"), scope: "platform", platform: "Shopee",
+  countryKey: "ID", commissionRate: 0.205, reviewUnitCostCny: 15 }];
+const qlevReport = buildShopDailyReport({
+  shops: [shopA], metrics: [qlevControlled], rules: qlevRules,
+  filters: { dateFrom: "2026-12-02", dateTo: "2026-12-02" },
+});
+for (const entry of [qlevReport.rows[0], qlevReport.shops[0], qlevReport.totals]) {
+  assert.deepEqual([entry.productClicks, entry.visitors, entry.orderCount, entry.cancelledOrderCount, entry.realOrders], [985, 2567, 26, 2, 24]);
+  close(entry.cancellationRate, 2 / 26, "取消率按已确认订单数计算", 0.0001);
+  close(entry.visitRate, 985 / 58157, "同一张商品卡来源表的点击率", 0.0001);
+}
+assert.equal(qlevReport.rows[0].ruleId, "platform:shopee|ID");
+const withReview = buildShopDailyReport({
+  shops: [shopA], metrics: [qlevControlled], rules: qlevRules,
+  reviewOrders: [{ shopKey: shopA.key, date: "2026-12-02", orderNo: "REVIEW-CASE", amount: 50000, receivedAmount: 50000, quantity: 2 }],
+  filters: { dateFrom: "2026-12-02", dateTo: "2026-12-02" },
+});
+assert.equal(withReview.rows[0].realOrders, 23, "一个订单含两个测评商品仍只扣一单");
+assert.equal(withReview.rows[0].reviewCostCny, 30, "测评成本按每件 15 元单独计算");
+const pending = buildShopDailyReport({
+  shops: [shopA], rules: qlevRules,
+  metrics: [{ ...qlevControlled, cancelledOrderCount: null, productClicks: null }],
+  filters: { dateFrom: "2026-12-02", dateTo: "2026-12-02" },
+});
+assert.deepEqual([pending.rows[0].cancelledOrderCount, pending.rows[0].realOrders, pending.rows[0].visitRate], [null, null, null]);
+assert.ok(pending.rows[0].flags.includes("missing_shopee_cancellations"));
+
 const rate = 2400;
 const R = 8181960 / rate;
 const Y = (2078066 * 1.11) / rate;
@@ -239,7 +278,14 @@ const directory = mkdtempSync(join(tmpdir(), "shop-daily-"));
 try {
   const dbPath = join(directory, "shop-daily.sqlite");
   const store = await initShopDailyReportStore(dbPath);
-  store.upsertMetrics([{ shopKey: shopA.key, date: "2026-06-01", values: { visitors: 100, impressions: 1000 } }], { source: "ziniao", updatedBy: "collector" });
+  const scopedRule = store.getFeeRules().find((rule) => rule.id === "platform:shopee|ID");
+  assert.deepEqual([scopedRule.commissionRate, scopedRule.reviewUnitCostCny, scopedRule.perOrderFee], [0.205, 15, 1250]);
+  store.upsertMetrics([{ shopKey: shopA.key, date: "2026-06-01", values: { visitors: 100, impressions: 1000,
+    confirmedOrderCount: 26, cancelledOrderCount: 2, productClicks: 35 } }], { source: "ziniao", updatedBy: "collector" });
+  assert.equal(store.listMetrics()[0].cancelledOrderCount, 2);
+  store.upsertMetrics([{ shopKey: shopA.key, date: "2026-06-01", values: { confirmedOrderCount: 27 } }], { source: "ziniao", updatedBy: "collector" });
+  assert.equal(store.listMetrics()[0].cancelledOrderCount, null);
+  assert.equal(store.listMetrics()[0].productClicks, 35);
   store.upsertMetrics([{ shopKey: shopA.key, date: "2026-06-01", values: { adOnsite: 5000 } }], { source: "import", updatedBy: "运营" });
   let stored = store.listMetrics({ dateFrom: "2026-06-01", dateTo: "2026-06-01" });
   assert.equal(stored.length, 1);
@@ -264,9 +310,10 @@ try {
   stored = reopened.listMetrics({});
   assert.equal(stored[0].adOnsite, 5000, "重启后数据仍在");
   assert.equal(reopened.getFeeRules()[0].commissionRate, 0.2);
+  assert.equal(reopened.getFeeRules().some((rule) => rule.id === "platform:shopee|ID"), false, "初始化只运行一次，尊重后续规则删除");
   assert.equal(reopened.deleteReviewOrder(saved[0].id), 1);
   assert.equal(reopened.metadata().metricCount, 1);
-  assert.equal(reopened.listImportLog().length, 2);
+  assert.equal(reopened.listImportLog().length, 3);
   reopened.close();
 } finally {
   rmSync(directory, { recursive: true, force: true });

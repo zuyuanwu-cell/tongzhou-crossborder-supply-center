@@ -208,6 +208,7 @@ const METRIC_FIELDS = Object.freeze([
   "buyerCount", "sellerGmv", "affiliateGmv",
   "productCardGmv", "videoGmv", "liveGmv", "unattributedGmv",
   "adsCost", "adsGrossRevenue", "refundAmount", "cancelAmount", "stockOnHand",
+  "productClicks", "confirmedOrderCount", "cancelledOrderCount",
 ]);
 
 export { METRIC_FIELDS };
@@ -220,7 +221,9 @@ function emptySums() {
     adOnsiteCny: 0, adOffsiteCny: 0, adTotalCny: 0, adOnsiteLocal: 0, adOffsiteLocal: 0,
     productCostCny: 0, operationFeeCny: 0, platformFeeCny: 0, profitCny: 0,
     systemOrderCount: 0, systemSalesCny: 0,
-    days: 0,
+    productClicks: 0, cancelledOrderCount: 0,
+    days: 0, shopeeDays: 0, shopeeClickDays: 0, shopeeCancellationDays: 0,
+    unverifiedOrderDays: 0, shopeeImpressions: 0, shopeeOrders: 0,
   };
 }
 
@@ -259,24 +262,43 @@ function mergeChannelMetrics(rows = []) {
 }
 
 function addSums(target, row) {
-  for (const key of Object.keys(target)) {
-    if (key === "days") target.days += 1;
-    else target[key] += number(row[key]);
+  for (const key of Object.keys(target)) target[key] += number(row[key]);
+  target.days += 1;
+  if (normalizedPlatform(row.platform) === "shopee") {
+    target.shopeeDays += 1;
+    if (row.productClicks !== null && row.impressions > 0) {
+      target.shopeeClickDays += 1;
+      target.shopeeImpressions += row.impressions;
+    } else if (row.productClicks === 0 && row.impressions === 0) {
+      target.shopeeClickDays += 1;
+    }
+    if (row.cancelledOrderCount !== null) {
+      target.shopeeCancellationDays += 1;
+      target.shopeeOrders += row.orderCount;
+    }
+    if (row.realOrders === null) target.unverifiedOrderDays += 1;
   }
 }
 
 function withRatios(sums, { singleCurrency = true } = {}) {
-  const result = { ...sums };
+  const { shopeeDays, shopeeClickDays, shopeeCancellationDays, unverifiedOrderDays, shopeeImpressions, shopeeOrders, ...result } = sums;
+  const hasShopee = shopeeDays > 0;
+  result.productClicks = hasShopee && shopeeClickDays === shopeeDays ? sums.productClicks : null;
+  result.cancelledOrderCount = hasShopee && shopeeCancellationDays === shopeeDays ? sums.cancelledOrderCount : null;
+  result.realOrders = unverifiedOrderDays ? null : sums.realOrders;
   for (const key of Object.keys(result)) {
     if (typeof result[key] === "number") result[key] = round(result[key], key.endsWith("Local") ? 0 : 2);
   }
+  result.cancellationRate = result.cancelledOrderCount === null ? null : ratio(result.cancelledOrderCount, shopeeOrders);
   result.roi = ratio(sums.realSalesCny, sums.adTotalCny);
   result.costPerVisitorCny = ratio(sums.adOnsiteCny, sums.visitors);
-  result.visitRate = ratio(sums.visitors, sums.impressions);
+  result.visitRate = hasShopee
+    ? (shopeeDays === sums.days && result.productClicks !== null ? ratio(result.productClicks, shopeeImpressions) : null)
+    : ratio(sums.visitors, sums.impressions);
   result.addToCartRate = ratio(sums.addToCart, sums.visitors);
-  result.conversionRate = ratio(sums.realOrders, sums.visitors);
-  result.aovCny = ratio(sums.realSalesCny, sums.realOrders);
-  result.aovLocal = singleCurrency ? ratio(sums.realSalesLocal, sums.realOrders) : null;
+  result.conversionRate = result.realOrders === null ? null : ratio(result.realOrders, sums.visitors);
+  result.aovCny = result.realOrders === null ? null : ratio(sums.realSalesCny, result.realOrders);
+  result.aovLocal = singleCurrency && result.realOrders !== null ? ratio(sums.realSalesLocal, result.realOrders) : null;
   result.profitMargin = ratio(sums.profitCny, sums.realSalesCny);
   if (!singleCurrency) {
     result.payLocal = null;
@@ -284,7 +306,7 @@ function withRatios(sums, { singleCurrency = true } = {}) {
     result.adOnsiteLocal = null;
     result.adOffsiteLocal = null;
   }
-  for (const key of ["roi", "costPerVisitorCny", "visitRate", "addToCartRate", "conversionRate", "aovCny", "aovLocal", "profitMargin"]) {
+  for (const key of ["roi", "cancellationRate", "costPerVisitorCny", "visitRate", "addToCartRate", "conversionRate", "aovCny", "aovLocal", "profitMargin"]) {
     if (result[key] !== null) result[key] = round(result[key], key === "aovLocal" ? 0 : 4);
   }
   return result;
@@ -440,7 +462,10 @@ export function buildShopDailyReport({
 
     // 支付金额 / 订单数：平台口径优先（导入或紫鸟），否则退回中台订单事实。
     const metricPay = nullableNumber(metric.payAmount);
-    const metricOrders = nullableNumber(metric.orderCount);
+    const isShopee = normalizedPlatform(shop.platform) === "shopee";
+    const confirmedValue = nullableNumber(metric.confirmedOrderCount);
+    const confirmedOrders = isShopee && Number.isInteger(confirmedValue) && confirmedValue >= 0 ? confirmedValue : null;
+    const metricOrders = confirmedOrders ?? nullableNumber(metric.orderCount);
     let payLocal;
     let payCny;
     let paySource;
@@ -513,7 +538,17 @@ export function buildShopDailyReport({
     // 真实成交 = 支付 − 测评；当支付金额来自中台订单且无法确定本币时，用人民币直接扣减。
     const realSalesCny = Math.max(0, payCny - reviewAmountCny);
     const realSalesLocal = payLocal === null ? null : Math.max(0, payLocal - reviewAmountLocal);
-    const realOrders = Math.max(0, orderCount - reviewCount);
+    const cancellationValue = nullableNumber(metric.cancelledOrderCount);
+    const cancelledOrderCount = confirmedOrders !== null && Number.isInteger(cancellationValue) && cancellationValue >= 0 && cancellationValue <= confirmedOrders
+      ? cancellationValue : null;
+    if (isShopee && cancelledOrderCount === null) flags.push("missing_shopee_cancellations");
+    // Preserve the legacy handling-fee estimate where the cancellation split is unavailable.
+    const reviewOrders = isShopee && entry.reviews.length
+      ? new Set(entry.reviews.map((review, index) => text(review.orderNo) || index)).size
+      : reviewCount;
+    const feeCount = cancelledOrderCount === null ? (nullableNumber(metric.orderCount) ?? orderCount) : orderCount - cancelledOrderCount;
+    const feeOrderCount = Math.max(0, feeCount - reviewOrders);
+    const realOrders = isShopee && cancelledOrderCount === null ? null : feeOrderCount;
 
     // 推广费：外币，含税换算人民币。
     const adOnsiteLocal = nullableNumber(metric.adOnsite);
@@ -528,6 +563,8 @@ export function buildShopDailyReport({
 
     const impressions = nullableNumber(metric.impressions);
     const visitors = nullableNumber(metric.visitors);
+    const clickValue = nullableNumber(metric.productClicks);
+    const productClicks = isShopee && Number.isInteger(clickValue) && clickValue >= 0 ? clickValue : null;
     const addToCart = nullableNumber(metric.addToCart);
     if (impressions === null || visitors === null || addToCart === null) {
       flags.push("missing_traffic");
@@ -565,9 +602,9 @@ export function buildShopDailyReport({
     let profitCny;
     if (rule.mode === "stacked") {
       profitCny = ((realSalesCny * rule.stackedNetRate - adTotalCny) * rule.stackedFactor1) * rule.stackedFactor2
-        - reviewCostCny - realOrders * perOrderFeeCny - productCostCny - realSalesCny * rule.stackedExtraRate - operationFeeCny;
+        - reviewCostCny - feeOrderCount * perOrderFeeCny - productCostCny - realSalesCny * rule.stackedExtraRate - operationFeeCny;
     } else {
-      profitCny = realSalesCny * (1 - rule.commissionRate) - realOrders * perOrderFeeCny
+      profitCny = realSalesCny * (1 - rule.commissionRate) - feeOrderCount * perOrderFeeCny
         - adTotalCny - reviewCostCny - productCostCny - operationFeeCny;
     }
     // 平台扣费 = 收入中除显式成本以外被公式扣掉的部分（佣金、每单费用、税费系数等）。
@@ -590,6 +627,8 @@ export function buildShopDailyReport({
       impressions: number(impressions),
       visitors: number(visitors),
       orderCount,
+      productClicks,
+      cancelledOrderCount,
       addToCart: number(addToCart),
       reviewAmountLocal,
       reviewReceivedLocal,
@@ -684,7 +723,9 @@ export function buildShopDailyReport({
   quality.standaloneShopCount = new Set(rows.filter((row) => row.standaloneShop).map((row) => row.shopKey)).size;
 
   const publicRows = rows.map((row) => {
-    const sums = withRatios({ ...emptySums(), ...Object.fromEntries(Object.keys(emptySums()).map((key) => [key, row[key] ?? 0])) }, { singleCurrency: row.payLocal !== null });
+    const daily = emptySums();
+    addSums(daily, row);
+    const sums = withRatios(daily, { singleCurrency: row.payLocal !== null });
     const { days: _days, ...ratios } = sums;
     return {
       ...row,
@@ -802,6 +843,9 @@ const HEADER_ALIASES = [
   ["adsGrossRevenue", ["广告成交额", "广告归因收入", "adsgrossrevenue"]],
   ["refundAmount", ["退款金额", "refundamount"]],
   ["cancelAmount", ["取消金额", "cancelamount"]],
+  ["productClicks", ["商品点击数", "商品卡点击数", "productclicks"]],
+  ["confirmedOrderCount", ["已确认订单数", "确认订单数", "confirmedorders", "confirmedordercount"]],
+  ["cancelledOrderCount", ["取消订单数", "已取消订单数", "cancelledorders", "canceledorders", "cancelledordercount"]],
   ["stockOnHand", ["期末库存", "可用库存", "stockonhand"]],
 ];
 
@@ -936,6 +980,11 @@ export function parseShopDailyImport(content, { defaultYear = new Date().getFull
     for (const field of METRIC_FIELDS) {
       if (record[field] === undefined) continue;
       const numeric = nullableNumber(record[field]);
+      if (["productClicks", "confirmedOrderCount", "cancelledOrderCount"].includes(field)
+        && numeric !== null && (!Number.isInteger(numeric) || numeric < 0)) {
+        errors.push({ line: index + 1, message: "「" + (shop || shopKey) + "」的商品点击、已确认订单和取消订单须为非负整数。" });
+        continue;
+      }
       if (numeric === null && text(record[field])) {
         errors.push({ line: index + 1, message: `「${shop || shopKey}」的 ${field} 不是数字：${text(record[field])}` });
       }

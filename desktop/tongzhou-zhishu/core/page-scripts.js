@@ -429,6 +429,34 @@ for (const [key, re] of Object.entries(LABELS)) {
   }
 }
 result.paid = PAID.test(result.orderType || "");
+// 取消数必须与页面「已确认订单」计数成对获取。
+const CONFIRMED = /confirmed orders?|已确认|已確認|pesanan dikonfirmasi|đã xác nhận|ยืนยัน|pedidos? confirmados?/i;
+if (selector) {
+  if (!CONFIRMED.test(selector.textContent || "")) {
+    selector.click();
+    await sleep(800);
+    const confirmed = leaves().find((e) => CONFIRMED.test((e.textContent || "").trim()) && e !== selector);
+    if (confirmed) { confirmed.click(); await sleep(4500); }
+    else selector.click();
+  }
+  if (CONFIRMED.test(selector.textContent || "") && bodyText().includes(expect)) {
+    const currentLines = bodyText().split(/\\n+/).map((line) => line.trim()).filter(Boolean);
+    const start = currentLines.findIndex((line) => /^(key metrics|关键指标|關鍵指標|metrik utama|chỉ số chính|ตัวชี้วัดหลัก|métricas principais)$/i.test(line));
+    if (start >= 0) {
+      const metrics = currentLines.slice(start + 1, start + 45);
+      const trend = metrics.findIndex((line) => /^(trend chart|趋势图|趨勢圖|grafik tren|biểu đồ xu hướng)/i.test(line));
+      const cards = trend < 0 ? metrics : metrics.slice(0, trend);
+      const cancellationLabel = /^(cancelled orders?|canceled orders?|取消订单数?|取消訂單數?|已取消订单|pesanan dibatalkan|đơn hàng đã hủy|คำสั่งซื้อที่ยกเลิก|pedidos? cancelados?)$/i;
+      const orderIndex = cards.findIndex((line) => LABELS.orders.test(line));
+      const cancelIndex = cards.findIndex((line) => cancellationLabel.test(line));
+      if (orderIndex >= 0 && cancelIndex > orderIndex) {
+        const count = cards.slice(orderIndex + 1, Math.min(cancelIndex, orderIndex + 4)).find((line) => NUM.test(line));
+        const cancelled = cards.slice(cancelIndex + 1, cancelIndex + 4).find((line) => NUM.test(line));
+        if (count && cancelled) result.confirmed = { orderCount: count, cancelledOrderCount: cancelled };
+      }
+    }
+  }
+}
 result.keepOrderType = original;
 return result;
 `;

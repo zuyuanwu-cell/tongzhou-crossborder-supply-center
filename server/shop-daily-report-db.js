@@ -43,6 +43,9 @@ const COLUMN_BY_FIELD = Object.freeze({
   adOffsite: "ad_offsite",
   productCostCny: "product_cost_cny",
   operationFeeCny: "operation_fee_cny",
+  productClicks: "product_clicks",
+  confirmedOrderCount: "confirmed_order_count",
+  cancelledOrderCount: "cancelled_order_count",
 });
 const LEGACY_METRIC_FIELDS = Object.freeze(Object.keys(COLUMN_BY_FIELD));
 
@@ -215,6 +218,9 @@ export async function initShopDailyReportStore(dbPath) {
   `);
   const metricColumns = new Set(all(db, "PRAGMA table_info(shop_daily_metrics)").map((row) => text(row.name)));
   if (!metricColumns.has("field_sources")) db.run("ALTER TABLE shop_daily_metrics ADD COLUMN field_sources TEXT");
+  for (const column of ["product_clicks", "confirmed_order_count", "cancelled_order_count"]) {
+    if (!metricColumns.has(column)) db.run("ALTER TABLE shop_daily_metrics ADD COLUMN " + column + " REAL");
+  }
   const reviewColumns = new Set(all(db, "PRAGMA table_info(shop_review_orders)").map((row) => text(row.name)));
   if (!reviewColumns.has("miaoshou_observed_at")) db.run("ALTER TABLE shop_review_orders ADD COLUMN miaoshou_observed_at TEXT");
   if (!reviewColumns.has("miaoshou_active")) db.run("ALTER TABLE shop_review_orders ADD COLUMN miaoshou_active INTEGER NOT NULL DEFAULT 1");
@@ -251,6 +257,20 @@ export async function initShopDailyReportStore(dbPath) {
     setMeta("feeRules", JSON.stringify(normalized));
     persist();
     return normalized;
+  }
+
+  if (!getMeta("shopeeIdFeeRuleInitialized")) {
+    const rules = getFeeRules();
+    if (!rules.some((rule) => rule.id === "platform:shopee|ID")) {
+      const base = rules.find((rule) => rule.id === "country:ID") || rules.find((rule) => rule.id === "default");
+      setMeta("feeRules", JSON.stringify(normalizeShopFeeRules([...rules, {
+        ...base, scope: "platform", platform: "shopee", countryKey: "ID", label: "Shopee · 印度尼西亚",
+        mode: "standard", commissionRate: 0.205, reviewUnitCostCny: 15,
+        updatedAt: new Date().toISOString(), updatedBy: "Shopee 印尼费率调整",
+      }])));
+    }
+    setMeta("shopeeIdFeeRuleInitialized", "1");
+    persist();
   }
 
   function listMetrics({ dateFrom = "", dateTo = "" } = {}) {
@@ -334,6 +354,12 @@ export async function initShopDailyReportStore(dbPath) {
         const next = existing ? metricFromDb(existing) : { shopKey, date, fieldSources: {} };
         // 记录每个字段最后由谁写入：同一行的流量可能来自紫鸟，推广费来自人工导入。
         const fieldSources = { ...(next.fieldSources || {}) };
+        const suppliedConfirmed = nullable(row.values?.confirmedOrderCount);
+        const suppliedCancelled = nullable(row.values?.cancelledOrderCount);
+        if (suppliedConfirmed !== null && suppliedConfirmed !== next.confirmedOrderCount && suppliedCancelled === null) {
+          next.cancelledOrderCount = null;
+          delete fieldSources.cancelledOrderCount;
+        }
         for (const field of METRIC_FIELDS) {
           const value = nullable(row.values?.[field]);
           if (value !== null) {
@@ -346,8 +372,9 @@ export async function initShopDailyReportStore(dbPath) {
             shop_key, metric_date, shop_name, country, platform, currency,
             pay_amount, order_count, impressions, visitors, add_to_cart,
             review_amount, review_received, review_count, ad_onsite, ad_offsite,
-            product_cost_cny, operation_fee_cny, source, field_sources, updated_at, updated_by
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            product_cost_cny, operation_fee_cny, product_clicks, confirmed_order_count, cancelled_order_count,
+            source, field_sources, updated_at, updated_by
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             shopKey,
             date,

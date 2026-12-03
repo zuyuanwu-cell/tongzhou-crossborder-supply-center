@@ -7722,7 +7722,10 @@ export type ShopDailyMetrics = {
   reviewCostCny?: number;
   realSalesCny?: number;
   realSalesLocal?: number | null;
-  realOrders: number;
+  realOrders: number | null;
+  productClicks?: number | null;
+  cancelledOrderCount?: number | null;
+  cancellationRate?: number | null;
   adOnsiteCny?: number;
   adOffsiteCny?: number;
   adTotalCny?: number;
