@@ -2568,9 +2568,45 @@ export async function openYunWarehouseRentDetails(connection) {
   };
 }
 
+async function readYunProductRentLots(credentials, warehouseCode, sku, observedOn) {
+  const payload = await postYun(credentials, "getProductInventory", { warehouse_code: warehouseCode, product_sku: sku, page: 1, pageSize: 30 });
+  if (String(payload.ask).toLowerCase() !== "success" || !Array.isArray(payload.data)) return null;
+  const products = payload.data.filter((row) => firstText(row.product_sku).toUpperCase() === sku);
+  if (products.length !== 1 || !Array.isArray(products[0].batch_info)) return null;
+  const [product] = validateYunWarehouseRows(products, warehouseCode, "rent inventory");
+  const entries = new Map();
+  for (const row of product.batch_info) {
+    if (String(row.ib_status) !== "1" || String(row.ib_type) !== "0") continue;
+    const id = firstText(row.receiving_code);
+    const shelvedOn = firstText(row.ib_fifo_time).slice(0, 10);
+    const qty = Number(row.ib_quantity);
+    const available = Number(row.sellable_quantity);
+    const reserved = Number(row.reserved_quantity);
+    if (!id || !/^\d{4}-\d{2}-\d{2}$/.test(shelvedOn) || shelvedOn > observedOn
+        || ![qty, available, reserved].every((value) => Number.isSafeInteger(value) && value >= 0) || available + reserved !== qty) {
+      throw new Error("云仓商品库存中的批次日期或数量无效。");
+    }
+    if (!qty) continue;
+    const prior = entries.get(id);
+    if (prior && prior.shelvedOn !== shelvedOn) throw new Error("云仓同一入库批次有多个上架日。");
+    entries.set(id, { id, sku, shelvedOn, observedOn, qty: (prior?.qty || 0) + qty,
+      availableQty: (prior?.availableQty || 0) + available, source: "wms" });
+  }
+  const lots = [...entries.values()];
+  if (lots.reduce((sum, lot) => sum + lot.availableQty, 0) !== Number(product.sellable)
+      || lots.reduce((sum, lot) => sum + lot.qty - lot.availableQty, 0) !== Number(product.reserved)) {
+    throw new Error("云仓同次响应的明细批次与商品可售/锁定汇总不一致。");
+  }
+  return lots;
+}
+
 export async function readYunRentInventoryLots(connection, { customerCode, sku, from, to }) {
   const credentials = yunCredentials(connection);
   const warehouseCode = await resolveYunWarehouseCode(credentials, connection);
+  // The legacy batch API can repeat one location's total for every outbound reservation.
+  // The product inventory response contains the actual batch quantities and its control totals together.
+  const inventoryLots = await readYunProductRentLots(credentials, warehouseCode, sku, to);
+  if (inventoryLots !== null) return inventoryLots;
   const entries = new Map();
   for (let page = 1; page <= 10; page += 1) {
     const payload = await postYun(credentials, "getInventoryBatch", {

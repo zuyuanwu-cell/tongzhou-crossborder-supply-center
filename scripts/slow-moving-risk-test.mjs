@@ -312,6 +312,23 @@ try {
   await assert.rejects(() => readYunRentInventoryLots(yun, batchQuery), /返回范围/);
   mockBatch("CLIENT-SKU-A", "DD002");
   await assert.rejects(() => readYunRentInventoryLots(yun, batchQuery), /返回范围/);
+  const productBins = [
+    { receiving_code: "R1", ib_fifo_time: "2026-02-01 10:00:00", ib_status: 1, ib_type: 0, ib_quantity: 10, sellable_quantity: 8, reserved_quantity: 2 },
+    { receiving_code: "R1", ib_fifo_time: "2026-02-01 10:00:00", ib_status: 1, ib_type: 0, ib_quantity: 5, sellable_quantity: 5, reserved_quantity: 0 },
+  ];
+  const mockProductInventory = (sellable) => {
+    globalThis.fetch = async (_url, init) => {
+      assert.ok(init.body.includes("getProductInventory"));
+      return { ok: true, text: async () => "<response>" + JSON.stringify({
+        ask: "Success", data: [{ product_sku: "SKU-A", warehouse_code: "DD001", sellable, reserved: 2, batch_info: productBins }],
+      }) + "</response>" };
+    };
+  };
+  mockProductInventory(13);
+  const verifiedLots = await readYunRentInventoryLots(yun, batchQuery);
+  assert.deepEqual(verifiedLots.map(({ sku, qty, availableQty }) => [sku, qty, availableQty]), [["SKU-A", 15, 13]]);
+  mockProductInventory(12);
+  await assert.rejects(() => readYunRentInventoryLots(yun, batchQuery), /可售\/锁定汇总不一致/);
 } finally {
   globalThis.fetch = originalFetch;
 }
