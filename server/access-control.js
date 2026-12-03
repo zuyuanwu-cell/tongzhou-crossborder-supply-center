@@ -16,6 +16,8 @@ const permissionDefinitions = [
   ["order_analysis", "订单分析", "运营分析"],
   ["order_analysis_manage", "维护订单分析设置", "运营分析操作"],
   ["performance_analysis", "经营贡献分析", "运营分析"],
+  ["shop_daily_view", "查看店铺日报", "运营分析"],
+  ["shop_daily_edit", "编辑店铺日报", "运营分析操作"],
   ["performance_revenue", "经营销售金额", "经营分析字段"],
   ["performance_cost", "经营成本", "经营分析字段"],
   ["performance_profit", "经营预估利润", "经营分析字段"],
@@ -214,6 +216,8 @@ export const ROLE_DEFAULT_PERMISSIONS = Object.freeze({
 
 const REQUIRED_ADMIN_PERMISSIONS = new Set(["operations", "users"]);
 const DIRECT_PRICE_DENIED_ROLES = new Set(["distributor", "guest"]);
+const SHOP_DAILY_PERMISSION_KEYS = ["shop_daily_view", "shop_daily_edit"];
+const SHOP_DAILY_DENIED_ROLES = new Set(["warehouse", "distributor", "guest"]);
 const PERFORMANCE_COST_DENIED_ROLES = new Set(["distributor", "guest"]);
 const SYSTEM_MANAGEMENT_DENIED_ROLES = new Set(["direct", "warehouse", "distributor", "guest"]);
 const WAREHOUSE_COLLABORATION_DENIED_ROLES = new Set(["distributor", "guest"]);
@@ -349,6 +353,7 @@ export function effectivePermissions(user) {
   for (const permission of overrides.deny) effective.delete(permission);
 
   if (DIRECT_PRICE_DENIED_ROLES.has(role)) effective.delete("direct_price");
+  if (SHOP_DAILY_DENIED_ROLES.has(role)) for (const permission of SHOP_DAILY_PERMISSION_KEYS) effective.delete(permission);
   if (PERFORMANCE_COST_DENIED_ROLES.has(role)) {
     effective.delete("performance_cost");
     effective.delete("performance_profit");
@@ -472,6 +477,7 @@ export function sanitizePermissionUpdate(role, input) {
   if (DIRECT_PRICE_DENIED_ROLES.has(role)) {
     overrides.allow = overrides.allow.filter((key) => key !== "direct_price");
   }
+  if (SHOP_DAILY_DENIED_ROLES.has(role)) overrides.allow = overrides.allow.filter((key) => !SHOP_DAILY_PERMISSION_KEYS.includes(key));
   if (PERFORMANCE_COST_DENIED_ROLES.has(role)) {
     overrides.allow = overrides.allow.filter((key) => !["performance_cost", "performance_profit", "inventory_value"].includes(key));
   }

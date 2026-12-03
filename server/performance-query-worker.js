@@ -10,6 +10,7 @@ let dataVersion = "";
 let facts = [];
 let exchangeRates = [];
 let packagingFeeRules = [];
+const dailyVisibleShopCache = new Map();
 
 function text(value) {
   return String(value ?? "").trim();
@@ -114,19 +115,36 @@ function queryOrderAnalysis(message) {
   };
 }
 
+// Shop visibility is independent of the selected date. A grant also covers
+// shops with no shipped orders when no warehouse/country/SKU scope applies.
+function shopDailyVisibleKeys(scopes) {
+  const hasFactScope = [scopes.warehouseIds, scopes.countries, scopes.skus].some((values) => values?.length);
+  if (!hasFactScope) return scopes.shopScopeApplied ? (scopes.shopKeys || []) : null;
+  const cacheKey = JSON.stringify(scopes);
+  if (!dailyVisibleShopCache.has(cacheKey)) {
+    const keys = new Set();
+    for (const row of facts) if (row.shopKey && withinScope(row, scopes)) keys.add(row.shopKey);
+    if (dailyVisibleShopCache.size >= 64) dailyVisibleShopCache.delete(dailyVisibleShopCache.keys().next().value);
+    dailyVisibleShopCache.set(cacheKey, [...keys]);
+  }
+  return dailyVisibleShopCache.get(cacheKey);
+}
+
 function queryShopDaily(message) {
   const startedAt = Date.now();
   const scopes = message.scopes || {};
   const scoped = hasDataScope(scopes);
   const filters = message.filters || {};
   const orderNos = Array.isArray(message.params?.orderNos) ? message.params.orderNos : [];
+  const visibleShopKeys = shopDailyVisibleKeys(scopes);
+  if (message.params?.scopeOnly) return { visibleShopKeys, workerQueryDurationMs: Date.now() - startedAt, scannedFactCount: 0 };
   // 测评订单号可能早于查询区间，需要在全部事实里查找；否则只扫描日期区间。
   const source = orderNos.length ? facts : dateSlice(filters);
   const scopedFacts = scoped ? source.filter((row) => withinScope(row, scopes)) : source;
   const payload = aggregateSystemShopDaily(scopedFacts, { dateFrom: text(filters.dateFrom), dateTo: text(filters.dateTo), orderNos });
   return {
     payload,
-    visibleShopKeys: scoped ? [...new Set(scopedFacts.map((row) => text(row.shopKey)).filter(Boolean))] : null,
+    visibleShopKeys,
     workerQueryDurationMs: Date.now() - startedAt,
     scannedFactCount: scopedFacts.length,
   };
@@ -192,6 +210,7 @@ function initialize(message = {}) {
   }
   dataVersion = text(message.dataVersion);
   facts = initialFacts || [];
+  dailyVisibleShopCache.clear();
   facts.sort((left, right) => text(left.orderDate).localeCompare(text(right.orderDate)));
   exchangeRates = Array.isArray(message.exchangeRates) ? message.exchangeRates : [];
   packagingFeeRules = Array.isArray(message.packagingFeeRules) ? message.packagingFeeRules : [];
@@ -221,6 +240,7 @@ parentPort.on("message", (message = {}) => {
         loaded = loadPartitions(message.partitionDir);
       }
       facts = loaded.rows;
+      dailyVisibleShopCache.clear();
       dataVersion = text(message.dataVersion);
       exchangeRates = Array.isArray(message.exchangeRates) ? message.exchangeRates : exchangeRates;
       packagingFeeRules = Array.isArray(message.packagingFeeRules) ? message.packagingFeeRules : packagingFeeRules;

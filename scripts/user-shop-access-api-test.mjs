@@ -157,6 +157,95 @@ try {
   const betaCsv = (await directoryExport.text()).split("\r\n").find((line) => line.includes("Beta Shop"));
   assert.ok(betaCsv.includes(thirdViewer) && betaCsv.includes("项目乙") && !betaCsv.includes(target));
 
+  // An operator with a shop grant can open the report using its independent permission.
+  const direct = (await request("/api/users", admin, "POST", {
+    username: "daily-only", displayName: "独立日报运营", password: fixturePassword, role: "direct",
+  }, [201, 202])).user;
+  const directToken = await login(direct.username);
+  const reportPermissions = (allow = [], deny = []) => request("/api/users/" + direct.id + "/permissions", admin, "PATCH", {
+    permissionOverrides: { allow, deny },
+    dataScopes: { warehouseIds: ["id-warehouse"] },
+  });
+  await patch(await get(direct.id), "shops", [{ key: alpha, role: "viewer" }], 200, direct.id);
+  assert.deepEqual((await get(direct.id)).dailyAccess, {
+    view: false, edit: false, enabled: true, allShops: false, grantedShopCount: 1, scopedShopCount: null,
+  });
+  await request(report, directToken, "GET", undefined, 403);
+  await reportPermissions(["shop_daily_view"]);
+  assert.deepEqual((await get(direct.id)).dailyAccess, {
+    view: true, edit: false, enabled: true, allShops: false, grantedShopCount: 1, scopedShopCount: 1,
+  });
+  const nextDay = "2026-10-21";
+  const importPath = "/api/shop-daily-report/import";
+  const reviewPath = "/api/shop-daily-report/review-orders";
+  const metricsPath = (key) => "/api/shop-daily-report/metrics?shopKey=" + encodeURIComponent(key) + "&date=" + nextDay;
+  const nextReport = "/api/shop-daily-report?dateFrom=" + nextDay + "&dateTo=" + nextDay;
+  const review = (key, id) => ({ id, shopKey: key, date, orderNo: "REVIEW-1", amount: 14000, receivedAmount: 4000, quantity: 1 });
+  const { reviewOrders: [outsideReview] } = await request(reviewPath, admin, "POST", { rows: [review(beta)] });
+  const outsideReviewPath = reviewPath + "/" + outsideReview.id;
+  const input = { content: "日期,店铺,国家,平台,访客数,订单数,支付金额\n" + nextDay + ",Alpha Shop,印度尼西亚,shopee,17,4,60000", dryRun: false };
+  await request(importPath, admin, "POST", input);
+  const basic = await request(nextReport, directToken);
+  assert.deepEqual(basic.options.shops.map((shop) => shop.value), [alpha]);
+  assert.equal(basic.rows.length, 1);
+  assert.equal(basic.rows[0].visitors, 17);
+  assert.equal(basic.rows[0].orderCount, 4);
+  for (const projected of [basic.rows[0], basic.shops[0], basic.incompleteShops[0], basic.totals, basic.incompleteTotals].filter(Boolean)) {
+    for (const field of ["payCny", "payLocal", "realSalesCny", "systemSalesCny", "adOnsiteCny", "roi", "aovCny", "productCostCny", "profitCny", "profitMargin"]) {
+      assert.ok(!(field in projected), field + " must be absent from a basic report");
+    }
+  }
+  assert.deepEqual(basic.reviewOrders, []);
+  assert.deepEqual(basic.importLog, []);
+  assert.equal(basic.store, null);
+  await request(details(alpha), directToken, "GET", undefined, 403);
+  await request(importPath, directToken, "POST", input, 403);
+  await request(reviewPath, directToken, "POST", { rows: [review(alpha)] }, 403);
+  await request(metricsPath(alpha), directToken, "DELETE", undefined, 403);
+  await request("/api/collector/nodes/pair", directToken, "POST", {}, 403);
+
+  await reportPermissions(["shop_daily_view", "performance_revenue"]);
+  const withRevenue = await request(nextReport, directToken);
+  assert.equal(withRevenue.rows[0].payLocal, 60000);
+  assert.equal("productCostCny" in withRevenue.rows[0], false);
+  assert.equal("profitCny" in withRevenue.rows[0], false);
+  assert.equal((await request(details(alpha), directToken)).orders[0].orderNo, "ORDER-1");
+  assert.equal((await request(details(beta), directToken)).total, 0);
+
+  await reportPermissions(["shop_daily_view", "performance_cost"]);
+  const withCost = (await request(nextReport, directToken)).rows[0];
+  assert.ok("productCostCny" in withCost);
+  assert.ok("adOnsiteCny" in withCost);
+  assert.ok(!("payCny" in withCost) && !("roi" in withCost) && !("profitCny" in withCost));
+
+  await reportPermissions(["shop_daily_view", "performance_profit"]);
+  const withProfit = (await request(nextReport, directToken)).rows[0];
+  assert.ok("profitCny" in withProfit);
+  assert.ok(!("payCny" in withProfit) && !("productCostCny" in withProfit) && !("profitMargin" in withProfit));
+
+  await reportPermissions(["shop_daily_edit"]);
+  assert.equal((await get(direct.id)).dailyAccess.edit, true);
+  await request("/api/shop-daily-report/ingest/pair", directToken, "POST", {}, 403);
+  await request(metricsPath(beta), directToken, "DELETE", undefined, 403);
+  await request(outsideReviewPath, directToken, "DELETE", undefined, 403);
+  await request(reviewPath, directToken, "POST", { rows: [review(alpha), review(beta)] }, 403);
+  await request(reviewPath, directToken, "POST", { rows: [review(alpha, outsideReview.id)] }, 403);
+  const saved = await request(reviewPath, directToken, "POST", { rows: [review(alpha)] });
+  assert.equal("amount" in saved.reviewOrders[0], false);
+  assert.equal(saved.reviewOrders[0].shopKey, alpha);
+  const reviewResult = await request(report, directToken);
+  assert.equal("receivedAmount" in reviewResult.reviewOrders[0], false);
+  assert.equal((await request(reviewPath + "/" + saved.reviewOrders[0].id, directToken, "DELETE")).removed, 1);
+
+  const mixedImport = { ...input, content: input.content.replace(",17,4,", ",50,4,") + "\n" + nextDay + ",Beta Shop,印度尼西亚,shopee,19,5,70000" };
+  await request(importPath, directToken, "POST", mixedImport, 400);
+  assert.equal((await request(nextReport, directToken)).rows[0].visitors, 17);
+  assert.equal((await request(importPath, directToken, "POST", input)).written, 1);
+  assert.equal((await request(metricsPath(alpha), directToken, "DELETE")).removed, 1);
+  await reportPermissions(["shop_daily_edit"], ["shop_daily_view"]);
+  await request(report, directToken, "GET", undefined, 403);
+  await request(importPath, directToken, "POST", input, 403);
+
   await request(`/api/users/${target}/status`, admin, "PATCH", { status: "disabled" }, [200, 202]);
   state = await get();
   assert.equal(state.canAssign, false);

@@ -351,7 +351,7 @@ const BASE_METRIC_HEADERS: MetricDefinitionKey[] = [
   "adOnsite", "adOffsite", "roi", "visitRate", "addToCartRate", "conversionRate", "aov",
 ];
 const COST_METRIC_HEADERS: MetricDefinitionKey[] = ["productCost", "operationFee", "platformFee"];
-const PROFIT_METRIC_HEADERS: MetricDefinitionKey[] = ["profit", "profitMargin"];
+
 
 type MetricTooltipPosition = { left: number; top: number; width: number; above: boolean };
 
@@ -443,7 +443,7 @@ function metricDetail(metric: MetricDefinitionKey, row: ShopDailyMetrics, curren
     return names.length ? `${value}；本行来源：${names.join("、")}` : value;
   };
   switch (metric) {
-    case "payAmount": return withSource(`当前结果 ${fmtCny(row.payCny)}${row.payLocal === null ? "" : `（${fmtLocal(row.payLocal, currency)}）`}`, sourceFor("revenue"));
+    case "payAmount": return withSource(`当前结果 ${fmtCny(row.payCny)}${row.payLocal == null ? "" : `（${fmtLocal(row.payLocal, currency)}）`}`, sourceFor("revenue"));
     case "impressions": return withSource(`当前结果 ${fmtNum(row.impressions)}`, sourceFor("traffic"));
     case "visitors": return withSource(`当前结果 ${fmtNum(row.visitors)}`, sourceFor("traffic"));
     case "orderCount": return withSource(`当前结果 ${fmtNum(row.orderCount)} 单`, sourceFor("revenue"));
@@ -477,20 +477,20 @@ function MetricValue({ metric, row, currency, children }: { metric: MetricDefini
 function MetricCells({ row, permissions, currency }: { row: ShopDailyMetrics; permissions: ShopDailyReportPayload["permissions"]; currency: string }) {
   return (
     <>
-      <td className="num"><MetricValue metric="payAmount" row={row} currency={currency}><strong>{fmtCny(row.payCny)}</strong><small>{fmtLocal(row.payLocal, currency)}</small></MetricValue></td>
+      {permissions.revenue ? <td className="num"><MetricValue metric="payAmount" row={row} currency={currency}><strong>{fmtCny(row.payCny)}</strong><small>{fmtLocal(row.payLocal, currency)}</small></MetricValue></td> : null}
       <td className="num"><MetricValue metric="impressions" row={row} currency={currency}>{fmtNum(row.impressions)}</MetricValue></td>
       <td className="num"><MetricValue metric="visitors" row={row} currency={currency}>{fmtNum(row.visitors)}</MetricValue></td>
       <td className="num"><MetricValue metric="orderCount" row={row} currency={currency}>{fmtNum(row.orderCount)}</MetricValue></td>
       <td className="num"><MetricValue metric="addToCart" row={row} currency={currency}>{fmtNum(row.addToCart)}</MetricValue></td>
       <td className="num"><MetricValue metric="review" row={row} currency={currency}>{row.reviewCount ? <>{fmtNum(row.reviewCount)} 单{permissions.cost ? <small>{fmtCny(row.reviewCostCny)}</small> : null}</> : "—"}</MetricValue></td>
-      <td className="num"><MetricValue metric="realSales" row={row} currency={currency}><strong>{fmtCny(row.realSalesCny)}</strong><small>{fmtNum(row.realOrders)} 单</small></MetricValue></td>
-      <td className="num"><MetricValue metric="adOnsite" row={row} currency={currency}>{fmtCny(row.adOnsiteCny)}</MetricValue></td>
-      <td className="num"><MetricValue metric="adOffsite" row={row} currency={currency}>{fmtCny(row.adOffsiteCny)}</MetricValue></td>
-      <td className="num"><MetricValue metric="roi" row={row} currency={currency}><strong>{fmtRatio(row.roi)}</strong></MetricValue></td>
+      <td className="num">{permissions.revenue ? <MetricValue metric="realSales" row={row} currency={currency}><strong>{fmtCny(row.realSalesCny)}</strong><small>{fmtNum(row.realOrders)} 单</small></MetricValue> : fmtNum(row.realOrders)}</td>
+      {permissions.cost ? <td className="num"><MetricValue metric="adOnsite" row={row} currency={currency}>{fmtCny(row.adOnsiteCny)}</MetricValue></td> : null}
+      {permissions.cost ? <td className="num"><MetricValue metric="adOffsite" row={row} currency={currency}>{fmtCny(row.adOffsiteCny)}</MetricValue></td> : null}
+      {permissions.revenue && permissions.cost ? <td className="num"><MetricValue metric="roi" row={row} currency={currency}><strong>{fmtRatio(row.roi)}</strong></MetricValue></td> : null}
       <td className="num"><MetricValue metric="visitRate" row={row} currency={currency}>{fmtPct(row.visitRate)}</MetricValue></td>
       <td className="num"><MetricValue metric="addToCartRate" row={row} currency={currency}>{fmtPct(row.addToCartRate)}</MetricValue></td>
       <td className="num"><MetricValue metric="conversionRate" row={row} currency={currency}>{fmtPct(row.conversionRate)}</MetricValue></td>
-      <td className="num"><MetricValue metric="aov" row={row} currency={currency}>{fmtCny(row.aovCny)}</MetricValue></td>
+      {permissions.revenue ? <td className="num"><MetricValue metric="aov" row={row} currency={currency}>{fmtCny(row.aovCny)}</MetricValue></td> : null}
       {permissions.cost ? <>
         <td className="num"><MetricValue metric="productCost" row={row} currency={currency}>{fmtCny(row.productCostCny)}</MetricValue></td>
         <td className="num"><MetricValue metric="operationFee" row={row} currency={currency}>{fmtCny(row.operationFeeCny)}</MetricValue></td>
@@ -498,7 +498,7 @@ function MetricCells({ row, permissions, currency }: { row: ShopDailyMetrics; pe
       </> : null}
       {permissions.profit ? <>
         <td className={`num ${Number(row.profitCny) < 0 ? "negative" : "positive"}`}><MetricValue metric="profit" row={row} currency={currency}><strong>{fmtCny(row.profitCny)}</strong></MetricValue></td>
-        <td className="num"><MetricValue metric="profitMargin" row={row} currency={currency}>{fmtPct(row.profitMargin, 1)}</MetricValue></td>
+        {permissions.revenue ? <td className="num"><MetricValue metric="profitMargin" row={row} currency={currency}>{fmtPct(row.profitMargin, 1)}</MetricValue></td> : null}
       </> : null}
     </>
   );
@@ -662,7 +662,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
     return () => window.clearTimeout(timer);
   }, [orderTarget, orderSearch, orderPage]);
 
-  const permissions = payload?.permissions || { view: false, edit: false, cost: false, profit: false, manageRules: false };
+  const permissions = payload?.permissions || { view: false, edit: false, revenue: false, cost: false, profit: false, manageRules: false, allShops: false, collectorManage: false };
   const totals = payload?.totals;
   const quality = payload?.quality;
   const singleCurrency = (payload?.currencies.length || 0) <= 1 ? payload?.currencies[0] || "" : "";
@@ -679,7 +679,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
   const activeDatePreset = matchingShopDailyPreset(reportFilters.dateFrom || "", reportFilters.dateTo || "");
   const activePlatformKey = reportFilters.platform ? normalizedPlatformKey(reportFilters.platform) : "all";
   const tiktok = payload?.tiktok;
-  const showTikTokPanel = activePlatformKey === "tiktok" || Boolean(tiktok?.available);
+  const showTikTokPanel = (permissions.revenue || permissions.cost) && (activePlatformKey === "tiktok" || Boolean(tiktok?.available));
   const platformOptions = React.useMemo<PlatformOption[]>(() => {
     const counts = new Map<string, number>();
     const values = new Map<string, string>();
@@ -733,17 +733,76 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
         setError("当前范围没有可导出的店铺日报。");
         return;
       }
-      const header = ["日期", "店铺", "国家", "平台", "销售渠道", "购买渠道", "统计时区", "口径版本", "来源完整度", "缺失模块", "项目组", "数据状态", "币种", "汇率(本币/人民币)", "支付金额(本币)", "支付金额(人民币)", "展示数", "访客数", "订单数", "加购人数", "测评数量", "测评金额(人民币)", "实际收款(人民币)",
-        ...(permissions.cost ? ["测评成本"] : []), "真实成交(人民币)", "真实订单数", "站内推广费(人民币)", "站外推广费(人民币)", "总推广费(人民币)", "ROI", "点击率", "加购率", "转化率", "客单价(人民币)",
-        "TikTok买家数", "卖家自营GMV(人民币)", "联盟达人GMV(人民币)", "商品卡GMV(人民币)", "短视频GMV(人民币)", "直播GMV(人民币)", "未归因GMV(人民币)", "广告花费(人民币)", "广告归因成交额(人民币)", "退款金额(人民币)", "取消金额(人民币)", "期末库存",
-        ...(permissions.cost ? ["产品成本", "操作费", "平台扣费"] : []), ...(permissions.profit ? ["利润预估", "利润率"] : []), "支付金额来源", "提示"];
-      const lines = selectedRows.map((row) => [
-        row.date, row.shopName, row.country, row.platform, (row.salesChannels?.length ? row.salesChannels : [row.salesChannel]).filter(Boolean).map((value) => salesChannelLabel(String(value))).join(" / "), row.purchaseChannel || "", row.timezone || "", row.definitionVersion || "", row.sourceDataStatus || "", (row.missingModules || []).join(" / "), row.projectGroup, row.dataStatus === "incomplete" ? "待补数据" : "完整数据", row.currency, row.localPerCny, row.payLocal ?? "", row.payCny, row.impressions, row.visitors, row.orderCount, row.addToCart, row.reviewCount, row.reviewAmountCny, row.reviewReceivedCny,
-        ...(permissions.cost ? [row.reviewCostCny] : []), row.realSalesCny, row.realOrders, row.adOnsiteCny, row.adOffsiteCny, row.adTotalCny, row.roi ?? "", row.visitRate ?? "", row.addToCartRate ?? "", row.conversionRate ?? "", row.aovCny ?? "",
-        row.buyerCount ?? "", row.sellerGmvCny ?? "", row.affiliateGmvCny ?? "", row.productCardGmvCny ?? "", row.videoGmvCny ?? "", row.liveGmvCny ?? "", row.unattributedGmvCny ?? "", row.adsCostCny ?? "", row.adsGrossRevenueCny ?? "", row.refundAmountCny ?? "", row.cancelAmountCny ?? "", row.stockOnHand ?? "",
-        ...(permissions.cost ? [row.productCostCny, row.operationFeeCny, row.platformFeeCny] : []), ...(permissions.profit ? [row.profitCny, row.profitMargin ?? ""] : []),
-        SOURCE_LABEL[row.sources.revenue] || row.sources.revenue, row.flags.map((flag) => FLAG_LABEL[flag] || flag).join(" / "),
-      ]);
+      type Column = [string, (row: ShopDailyRow) => unknown];
+      const columns: Column[] = [];
+      const field = (label: string, key: keyof ShopDailyRow) => columns.push([label, (row) => row[key]]);
+      field("日期", "date");
+      field("店铺", "shopName");
+      field("国家", "country");
+      field("平台", "platform");
+      columns.push(["销售渠道", (row) => (row.salesChannels?.length ? row.salesChannels : [row.salesChannel]).filter(Boolean).map((value) => salesChannelLabel(String(value))).join(" / ")]);
+      field("购买渠道", "purchaseChannel");
+      field("统计时区", "timezone");
+      field("口径版本", "definitionVersion");
+      field("来源完整度", "sourceDataStatus");
+      columns.push(["缺失模块", (row) => (row.missingModules || []).join(" / ")]);
+      field("项目组", "projectGroup");
+      columns.push(["数据状态", (row) => row.dataStatus === "incomplete" ? "待补数据" : "完整数据"]);
+      if (permissions.revenue) {
+        field("币种", "currency");
+        field("汇率(本币/人民币)", "localPerCny");
+        field("支付金额(本币)", "payLocal");
+        field("支付金额(人民币)", "payCny");
+      }
+      field("展示数", "impressions");
+      field("访客数", "visitors");
+      field("订单数", "orderCount");
+      field("加购人数", "addToCart");
+      field("测评数量", "reviewCount");
+      if (permissions.revenue) {
+        field("测评金额(人民币)", "reviewAmountCny");
+        field("实际收款(人民币)", "reviewReceivedCny");
+      }
+      if (permissions.cost) field("测评成本", "reviewCostCny");
+      if (permissions.revenue) field("真实成交(人民币)", "realSalesCny");
+      field("真实订单数", "realOrders");
+      if (permissions.cost) {
+        field("站内推广费(人民币)", "adOnsiteCny");
+        field("站外推广费(人民币)", "adOffsiteCny");
+        field("总推广费(人民币)", "adTotalCny");
+      }
+      if (permissions.revenue && permissions.cost) field("ROI", "roi");
+      field("点击率", "visitRate");
+      field("加购率", "addToCartRate");
+      field("转化率", "conversionRate");
+      if (permissions.revenue) field("客单价(人民币)", "aovCny");
+      field("TikTok买家数", "buyerCount");
+      if (permissions.revenue) {
+        field("卖家自营GMV(人民币)", "sellerGmvCny");
+        field("联盟达人GMV(人民币)", "affiliateGmvCny");
+        field("商品卡GMV(人民币)", "productCardGmvCny");
+        field("短视频GMV(人民币)", "videoGmvCny");
+        field("直播GMV(人民币)", "liveGmvCny");
+        field("未归因GMV(人民币)", "unattributedGmvCny");
+      }
+      if (permissions.cost) field("广告花费(人民币)", "adsCostCny");
+      if (permissions.revenue) {
+        field("广告归因成交额(人民币)", "adsGrossRevenueCny");
+        field("退款金额(人民币)", "refundAmountCny");
+        field("取消金额(人民币)", "cancelAmountCny");
+      }
+      field("期末库存", "stockOnHand");
+      if (permissions.cost) {
+        field("产品成本", "productCostCny");
+        field("操作费", "operationFeeCny");
+        field("平台扣费", "platformFeeCny");
+      }
+      if (permissions.profit) field("利润预估", "profitCny");
+      if (permissions.revenue && permissions.profit) field("利润率", "profitMargin");
+      if (permissions.revenue) columns.push(["支付金额来源", (row) => SOURCE_LABEL[row.sources.revenue] || row.sources.revenue]);
+      columns.push(["提示", (row) => row.flags.map((flag) => FLAG_LABEL[flag] || flag).join(" / ")]);
+      const header = columns.map(([label]) => label);
+      const lines = selectedRows.map((row) => columns.map(([, read]) => read(row)));
       downloadCsv(`店铺日报-${dataStatus === "complete" ? "完整数据" : "待补数据"}-${filters.dateFrom || ""}-${filters.dateTo || ""}.csv`, header, lines);
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "店铺日报导出失败。");
@@ -878,9 +937,15 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
 
   const headCells = (
     <>
-      {BASE_METRIC_HEADERS.map((metric) => <th key={metric}><MetricLabel metric={metric} /></th>)}
+      {BASE_METRIC_HEADERS.filter((metric) => {
+        if (metric === "payAmount" || metric === "aov") return permissions.revenue;
+        if (metric === "adOnsite" || metric === "adOffsite") return permissions.cost;
+        if (metric === "roi") return permissions.revenue && permissions.cost;
+        return true;
+      }).map((metric) => <th key={metric}>{metric === "realSales" && !permissions.revenue ? "真实订单数" : <MetricLabel metric={metric} />}</th>)}
       {permissions.cost ? COST_METRIC_HEADERS.map((metric) => <th key={metric}><MetricLabel metric={metric} /></th>) : null}
-      {permissions.profit ? PROFIT_METRIC_HEADERS.map((metric) => <th key={metric}><MetricLabel metric={metric} /></th>) : null}
+      {permissions.profit ? <th><MetricLabel metric="profit" /></th> : null}
+      {permissions.profit && permissions.revenue ? <th><MetricLabel metric="profitMargin" /></th> : null}
     </>
   );
 
@@ -992,12 +1057,13 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
           <div className="shop-daily-summary-scope"><ListChecks size={15} /><span>经营合计仅统计 <b>{fmtNum(quality?.completeRows)}</b> 行完整数据；待补数据单独查看，不参与下方指标与利润。</span></div>
 
           <div className="shop-daily-kpis">
-            <article><small><MetricLabel metric="payAmount" detail={totals ? metricDetail("payAmount", totals, singleCurrency) : undefined} /></small><b>{fmtCny(totals?.payCny)}</b><span>{fmtNum(totals?.orderCount)} 单</span></article>
-            <article><small><MetricLabel metric="realSales" detail={totals ? metricDetail("realSales", totals, singleCurrency) : undefined} /></small><b>{fmtCny(totals?.realSalesCny)}</b><span>{fmtNum(totals?.realOrders)} 单 · 客单 {fmtCny(totals?.aovCny)}</span></article>
-            <article><small><MetricLabel metric="adTotal" detail={totals ? `${fmtCny(totals.adOnsiteCny)} + ${fmtCny(totals.adOffsiteCny)} = ${fmtCny(totals.adTotalCny)}；ROI ${fmtRatio(totals.roi)}` : undefined} /></small><b>{fmtCny(totals?.adTotalCny)}</b><span>ROI {fmtRatio(totals?.roi)}</span></article>
+            {!permissions.revenue ? <article><small>订单数</small><b>{fmtNum(totals?.orderCount)}</b><span>真实订单 {fmtNum(totals?.realOrders)} 单</span></article> : null}
+            {permissions.revenue ? <article><small><MetricLabel metric="payAmount" detail={totals ? metricDetail("payAmount", totals, singleCurrency) : undefined} /></small><b>{fmtCny(totals?.payCny)}</b><span>{fmtNum(totals?.orderCount)} 单</span></article> : null}
+            {permissions.revenue ? <article><small><MetricLabel metric="realSales" detail={totals ? metricDetail("realSales", totals, singleCurrency) : undefined} /></small><b>{fmtCny(totals?.realSalesCny)}</b><span>{fmtNum(totals?.realOrders)} 单 · 客单 {fmtCny(totals?.aovCny)}</span></article> : null}
+            {permissions.cost ? <article><small><MetricLabel metric="adTotal" detail={totals ? `${fmtCny(totals.adOnsiteCny)} + ${fmtCny(totals.adOffsiteCny)} = ${fmtCny(totals.adTotalCny)}；ROI ${fmtRatio(totals.roi)}` : undefined} /></small><b>{fmtCny(totals?.adTotalCny)}</b>{permissions.revenue ? <span>ROI {fmtRatio(totals?.roi)}</span> : null}</article> : null}
             <article><small><MetricLabel metric="trafficSummary" detail={totals ? `${fmtNum(totals.realOrders)} ÷ ${fmtNum(totals.visitors)} = ${fmtPct(totals.conversionRate)}；${fmtNum(totals.addToCart)} ÷ ${fmtNum(totals.visitors)} = ${fmtPct(totals.addToCartRate)}` : undefined} /></small><b>{fmtNum(totals?.visitors)}</b><span>转化 {fmtPct(totals?.conversionRate)} · 加购 {fmtPct(totals?.addToCartRate)}</span></article>
             {permissions.cost ? <article><small><MetricLabel metric="reviewCost" detail={totals ? `当前 ${fmtNum(totals.reviewCount)} 单；测评损失 ${fmtCny(totals.reviewLossCny)}；测评成本 ${fmtCny(totals.reviewCostCny)}` : undefined} /></small><b>{fmtCny(totals?.reviewCostCny)}</b><span>{fmtNum(totals?.reviewCount)} 单</span></article> : null}
-            {permissions.profit ? <article className={Number(totals?.profitCny) < 0 ? "negative" : "positive"}><small><MetricLabel metric="profit" detail={totals ? metricDetail("profit", totals, singleCurrency) : undefined} /></small><b>{fmtCny(totals?.profitCny)}</b><span>利润率 {fmtPct(totals?.profitMargin, 1)}</span></article> : null}
+            {permissions.profit ? <article className={Number(totals?.profitCny) < 0 ? "negative" : "positive"}><small><MetricLabel metric="profit" detail={totals ? metricDetail("profit", totals, singleCurrency) : undefined} /></small><b>{fmtCny(totals?.profitCny)}</b>{permissions.revenue ? <span>利润率 {fmtPct(totals?.profitMargin, 1)}</span> : null}</article> : null}
           </div>
 
           {showTikTokPanel ? (
@@ -1011,10 +1077,15 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
               </header>
               {tiktok?.missingModules?.length ? <div className="shop-daily-tiktok-warning"><AlertTriangle size={15} />缺少：{tiktok.missingModules.join("、")}。缺失数据以“—”展示，不按 0 参与判断。</div> : null}
               <div className="shop-daily-tiktok-grid">
-                <article><small>业务大盘</small><b>{fmtCny(tiktok?.business.gmvCny)}</b><span>{fmtNum(tiktok?.business.orders)} 单 · {fmtNum(tiktok?.business.buyers)} 位买家</span><p>退款 {fmtCny(tiktok?.business.refundCny)} · 取消 {fmtCny(tiktok?.business.cancelCny)} · 库存 {fmtNum(tiktok?.business.stockOnHand)}</p></article>
-                <article><small>订单来源</small><b>{fmtCny(tiktok?.source.sellerGmvCny)}</b><span>卖家自营</span><p>联盟达人 {fmtCny(tiktok?.source.affiliateGmvCny)}</p></article>
-                <article><small>内容归因</small><b>{fmtCny(tiktok?.content.videoGmvCny)}</b><span>短视频成交</span><p>商品卡 {fmtCny(tiktok?.content.productCardGmvCny)} · 直播 {fmtCny(tiktok?.content.liveGmvCny)} · 未归因 {fmtCny(tiktok?.content.unattributedGmvCny)}</p></article>
-                <article><small>广告口径（不重复计入 GMV）</small><b>{fmtCny(tiktok?.ads.costCny)}</b><span>广告花费 · ROAS {fmtRatio(tiktok?.ads.roas)}</span><p>广告归因成交 {fmtCny(tiktok?.ads.grossRevenueCny)}</p></article>
+                <article><small>业务大盘</small>{permissions.revenue ? <b>{fmtCny(tiktok?.business.gmvCny)}</b> : null}<span>{fmtNum(tiktok?.business.orders)} 单 · {fmtNum(tiktok?.business.buyers)} 位买家</span><p>{permissions.revenue ? <>退款 {fmtCny(tiktok?.business.refundCny)} · 取消 {fmtCny(tiktok?.business.cancelCny)} · </> : null}库存 {fmtNum(tiktok?.business.stockOnHand)}</p></article>
+                {permissions.revenue ? <>
+                  <article><small>订单来源</small><b>{fmtCny(tiktok?.source.sellerGmvCny)}</b><span>卖家自营</span><p>联盟达人 {fmtCny(tiktok?.source.affiliateGmvCny)}</p></article>
+                  <article><small>内容归因</small><b>{fmtCny(tiktok?.content.videoGmvCny)}</b><span>短视频成交</span><p>商品卡 {fmtCny(tiktok?.content.productCardGmvCny)} · 直播 {fmtCny(tiktok?.content.liveGmvCny)} · 未归因 {fmtCny(tiktok?.content.unattributedGmvCny)}</p></article>
+                </> : null}
+                <article><small>广告口径（不重复计入 GMV）</small>
+                  {permissions.cost ? <><b>{fmtCny(tiktok?.ads.costCny)}</b><span>广告花费{permissions.revenue ? " · ROAS " + fmtRatio(tiktok?.ads.roas) : ""}</span></> : null}
+                  {permissions.revenue ? <p>广告归因成交 {fmtCny(tiktok?.ads.grossRevenueCny)}</p> : null}
+                </article>
               </div>
               <footer>印尼店铺按 TikTok Shop / Tokopedia 渠道先去重、再汇总；广告归因成交额仅用于评估广告，不与店铺 GMV 相加。</footer>
             </section>
@@ -1063,7 +1134,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
                         <strong>{shop.shopName}</strong>
                         <small>{[shop.platform, shop.country, shop.projectGroup].filter(Boolean).join(" · ")} · {dataStatus === "complete" ? `完整 ${shop.days} 天${shop.incompleteDays ? ` · 待补 ${shop.incompleteDays} 天` : ""}` : `待补 ${shop.days} 天 · 已排除出合计${shop.completeDays ? ` · 另有完整 ${shop.completeDays} 天` : ""}`}{shop.standaloneShop ? " · 未匹配中台" : ""}</small>
                         <span className="shop-daily-flags">{Object.entries(shop.flagCounts).map(([flag, count]) => <i key={flag}>{FLAG_LABEL[flag] || flag} {count}</i>)}</span>
-                        <button className="shop-daily-order-link" type="button" onClick={(event) => {
+                        {permissions.revenue ? <button className="shop-daily-order-link" type="button" onClick={(event) => {
                           event.stopPropagation();
                           openOrderDrilldown({
                             shopKey: shop.shopKey,
@@ -1073,7 +1144,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
                             dateTo: payload?.filters.dateTo || reportFilters.dateTo || "",
                             label: `${payload?.filters.dateFrom || reportFilters.dateFrom || ""} 至 ${payload?.filters.dateTo || reportFilters.dateTo || ""}`,
                           });
-                        }}><PackageSearch size={14} />查看具体订单 <b>{fmtNum(shop.systemOrderCount)}</b></button>
+                        }}><PackageSearch size={14} />查看具体订单 <b>{fmtNum(shop.systemOrderCount)}</b></button> : null}
                       </td>
                       <MetricCells row={shop} permissions={permissions} currency={shop.currency} />
                     </tr>
@@ -1083,7 +1154,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
                     {expandedShop === shop.shopKey ? (rowsByShop.get(shop.shopKey) || []).filter((row) => (row.dataStatus || "complete") === dataStatus).map((row) => (
                       <tr className={`day-row ${row.dataStatus === "incomplete" ? "is-incomplete" : ""}`} key={`${row.shopKey}-${row.date}`}>
                         <td className="sticky"><span>{row.date}</span><small>收入来源：{SOURCE_LABEL[row.sources.revenue] || row.sources.revenue}</small>
-                          <button className="shop-daily-order-link compact" type="button" onClick={() => openOrderDrilldown({ shopKey: row.shopKey, shopName: row.shopName, platform: row.platform, dateFrom: row.date, dateTo: row.date, label: row.date })}><PackageSearch size={13} />订单 {fmtNum(row.systemOrderCount)}</button>
+                          {permissions.revenue ? <button className="shop-daily-order-link compact" type="button" onClick={() => openOrderDrilldown({ shopKey: row.shopKey, shopName: row.shopName, platform: row.platform, dateFrom: row.date, dateTo: row.date, label: row.date })}><PackageSearch size={13} />订单 {fmtNum(row.systemOrderCount)}</button> : null}
                         </td>
                         <MetricCells row={row} permissions={permissions} currency={row.currency} />
                       </tr>
@@ -1095,7 +1166,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
                       <strong>{row.date} · {row.shopName}</strong>
                       <small>{row.currency} {row.localPerCny ? `1¥=${fmtNum(row.localPerCny)}` : ""} · 收入来源 {SOURCE_LABEL[row.sources.revenue] || row.sources.revenue}</small>
                       <span className="shop-daily-flags">{row.flags.map((flag) => <i key={flag}>{FLAG_LABEL[flag] || flag}</i>)}</span>
-                      <button className="shop-daily-order-link compact" type="button" onClick={() => openOrderDrilldown({ shopKey: row.shopKey, shopName: row.shopName, platform: row.platform, dateFrom: row.date, dateTo: row.date, label: row.date })}><PackageSearch size={13} />查看 {fmtNum(row.systemOrderCount)} 笔订单</button>
+                      {permissions.revenue ? <button className="shop-daily-order-link compact" type="button" onClick={() => openOrderDrilldown({ shopKey: row.shopKey, shopName: row.shopName, platform: row.platform, dateFrom: row.date, dateTo: row.date, label: row.date })}><PackageSearch size={13} />查看 {fmtNum(row.systemOrderCount)} 笔订单</button> : null}
                     </td>
                     <MetricCells row={row} permissions={permissions} currency={row.currency} />
                     {permissions.edit ? <td>{row.updatedAt ? <button className="shop-daily-icon" type="button" title="清除这一天的导入数据" onClick={() => void clearMetric(row)}><Trash2 size={14} /></button> : null}</td> : null}
@@ -1123,14 +1194,14 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
             </div>
           </div>
         </>
-      ) : section === "import" ? (
+      ) : section === "import" && permissions.edit ? (
         <ImportPanel payload={payload} onImported={load} />
-      ) : section === "reviews" ? (
+      ) : section === "reviews" && permissions.edit ? (
         <ReviewPanel payload={payload} onChanged={load} />
-      ) : (
+      ) : section === "rules" && permissions.cost ? (
         <RulesPanel payload={payload} onSaved={load} />
-      )}
-      {orderTarget ? (
+      ) : null}
+      {orderTarget && permissions.revenue ? (
         <OrderDrilldownDrawer
           target={orderTarget}
           payload={orderPayload}
@@ -1348,14 +1419,14 @@ function ImportPanel({ payload, onImported }: { payload: ShopDailyReportPayload 
           ) : null}
         </div>
       ) : null}
-      <div className="shop-daily-ingest">
+      {payload?.permissions.collectorManage ? <div className="shop-daily-ingest">
         <h4>紫鸟自动采集</h4>
         <p>采集脚本把每天的展示、访客、加购、推广费以 JSON 推送到 <code>POST /api/shop-daily-report/ingest</code>（请求头 <code>X-Ingest-Token</code>）。字段名与导入一致：<code>date, shopName / shopKey, country, platform, impressions, visitors, addToCart, payAmount, orderCount, adOnsite, adOffsite</code>。</p>
         <p>状态：{payload?.ingestConfigured ? "服务器已配置采集令牌。" : "服务器尚未配置 SHOP_METRICS_INGEST_TOKEN，采集写入未启用。"}</p>
         {payload?.importLog.length ? (
           <ul>{payload.importLog.slice(0, 6).map((item) => <li key={item.id}>{new Date(item.createdAt).toLocaleString("zh-CN", { hour12: false })} · {SOURCE_LABEL[item.source] || item.source} · {item.rowCount} 行 · {item.dateFrom} 至 {item.dateTo} · {item.createdBy}</li>)}</ul>
         ) : null}
-      </div>
+      </div> : null}
     </div>
   );
 }
@@ -1410,8 +1481,8 @@ function ReviewPanel({ payload, onChanged }: { payload: ShopDailyReportPayload |
         <label><span>店铺</span><select value={draft.shopKey} onChange={(event) => setDraft({ ...draft, shopKey: event.target.value })}><option value="">选择店铺</option>{shops.map((shop) => <option key={shop.value} value={shop.value}>{shop.label}{shop.platform ? ` · ${shop.platform}` : ""}</option>)}</select></label>
         <label><span>日期</span><input type="date" value={draft.date} onChange={(event) => setDraft({ ...draft, date: event.target.value })} /></label>
         <label><span>订单号</span><input value={draft.orderNo} onChange={(event) => setDraft({ ...draft, orderNo: event.target.value })} placeholder="平台订单号" /></label>
-        <label><span>测评金额（本币）</span><input type="number" min="0" value={draft.amount} onChange={(event) => setDraft({ ...draft, amount: event.target.value })} placeholder="留空自动取" /></label>
-        <label><span>实际收款（本币）</span><input type="number" min="0" value={draft.receivedAmount} onChange={(event) => setDraft({ ...draft, receivedAmount: event.target.value })} /></label>
+        {payload?.permissions.revenue ? <label><span>测评金额（本币）</span><input type="number" min="0" value={draft.amount} onChange={(event) => setDraft({ ...draft, amount: event.target.value })} placeholder="留空自动取" /></label> : null}
+        {payload?.permissions.revenue ? <label><span>实际收款（本币）</span><input type="number" min="0" value={draft.receivedAmount} onChange={(event) => setDraft({ ...draft, receivedAmount: event.target.value })} /></label> : null}
         <label><span>数量</span><input type="number" min="1" value={draft.quantity} onChange={(event) => setDraft({ ...draft, quantity: event.target.value })} /></label>
         <label className="wide"><span>备注</span><input value={draft.note} onChange={(event) => setDraft({ ...draft, note: event.target.value })} /></label>
         <button className="sync-button" type="button" disabled={busy || !draft.shopKey || !draft.date} onClick={() => void save()}><Plus size={15} />登记</button>
@@ -1419,15 +1490,15 @@ function ReviewPanel({ payload, onChanged }: { payload: ShopDailyReportPayload |
       {message ? <span className="shop-daily-message">{message}</span> : null}
       <div className="shop-daily-table-wrap">
         <table className="shop-daily-table compact">
-          <thead><tr><th>日期</th><th>店铺</th><th>订单号</th><th>测评金额</th><th>实际收款</th><th>数量</th><th>备注</th><th>登记人</th><th /></tr></thead>
+          <thead><tr><th>日期</th><th>店铺</th><th>订单号</th>{payload?.permissions.revenue ? <><th>测评金额</th><th>实际收款</th></> : null}<th>数量</th><th>备注</th><th>登记人</th><th /></tr></thead>
           <tbody>
             {(payload?.reviewOrders || []).map((row) => (
               <tr key={row.id}>
                 <td>{row.date}</td>
                 <td>{shopLabel.get(row.shopKey) || row.shopName || row.shopKey}</td>
                 <td>{row.orderNo || "—"}</td>
-                <td className="num">{row.amount === null ? <span className="muted">自动取订单</span> : fmtNum(row.amount)}</td>
-                <td className="num">{row.receivedAmount === null ? <span className="muted">未填</span> : fmtNum(row.receivedAmount)}</td>
+                {payload?.permissions.revenue ? <td className="num">{row.amount === null ? <span className="muted">自动取订单</span> : fmtNum(row.amount)}</td> : null}
+                {payload?.permissions.revenue ? <td className="num">{row.receivedAmount === null ? <span className="muted">未填</span> : fmtNum(row.receivedAmount)}</td> : null}
                 <td className="num">{row.quantity}</td>
                 <td>{row.note}</td>
                 <td>{row.createdBy}</td>

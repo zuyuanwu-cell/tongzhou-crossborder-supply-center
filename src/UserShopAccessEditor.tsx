@@ -18,7 +18,7 @@ function canSetShop(shop: Shop, role: UserShopRole, canAssign: boolean) {
   return role === savedRole(shop) || ((role === "none" || canAssign) && (role !== "owner" || !shop.ownerConflict));
 }
 
-export function UserShopAccessEditor({ userId, userName, confirm }: { userId: string; userName: string; confirm: ConfirmTransfer }) {
+export function UserShopAccessEditor({ userId, userName, accessVersion, confirm }: { userId: string; userName: string; accessVersion: string; confirm: ConfirmTransfer }) {
   const [tab, setTab] = React.useState<Tab>("shops");
   const [payload, setPayload] = React.useState<UserShopAccess>();
   const [reload, setReload] = React.useState(0);
@@ -51,8 +51,11 @@ export function UserShopAccessEditor({ userId, userName, confirm }: { userId: st
       if (!controller.signal.aborted) setLoading(false);
     });
     return () => controller.abort();
-  }, [userId, reload]);
+  }, [userId, reload, accessVersion]);
 
+  const daily = payload?.dailyAccess;
+  const dailyStatus = daily && (!daily.enabled ? "账号已停用" : !daily.view ? "日报入口未开通" : daily.edit ? "可查看和编辑日报" : "可查看日报");
+  const dailyShopCount = daily?.scopedShopCount ?? daily?.grantedShopCount;
   const shops = payload?.shops || [];
   const byKey = new Map(shops.map((shop) => [shop.key, shop]));
   const query = filters.query.trim().toLowerCase();
@@ -153,6 +156,12 @@ export function UserShopAccessEditor({ userId, userName, confirm }: { userId: st
           setReload((value) => value + 1);
         }}>刷新配置</button>
       </header>
+      {!loading && daily ? <p className="user-shop-access-status" role="status">
+        <strong>{daily.allShops ? "全部店铺" : "已授权 " + daily.grantedShopCount + " 家店铺"} · {dailyStatus}</strong>
+        {daily.enabled && daily.view && !dailyShopCount ? " · 当前没有可查看的店铺" : null}
+        {daily.scopedShopCount !== null && daily.scopedShopCount !== daily.grantedShopCount ? " · 按数据范围可访问 " + daily.scopedShopCount + " 家" : null}
+        {daily.enabled && !daily.view ? <small>在下方「运营分析」勾选「查看店铺日报」并保存权限。</small> : null}
+      </p> : null}
       {loading ? <p role="status">正在读取账号配置…</p> : null}
       {error ? <p className="user-shop-access-error" role="alert">{error}</p> : null}
       {message ? <p className="user-shop-access-success" role="status">{message}</p> : null}

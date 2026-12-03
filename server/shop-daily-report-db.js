@@ -530,6 +530,13 @@ export async function initShopDailyReportStore(dbPath) {
     return saved.map((id) => reviewFromDb(first(db, "SELECT * FROM shop_review_orders WHERE id = ?", [id])));
   }
 
+  function findReviewOrder({ id = "", shopKey = "", orderNo = "" }) {
+    const row = id
+      ? first(db, "SELECT * FROM shop_review_orders WHERE id = ?", [id])
+      : shopKey && orderNo ? first(db, "SELECT * FROM shop_review_orders WHERE shop_key = ? AND order_no = ?", [shopKey, orderNo]) : null;
+    return row ? reviewFromDb(row) : null;
+  }
+
   function deleteReviewOrder(id) {
     db.run("DELETE FROM shop_review_orders WHERE id = ?", [text(id)]);
     const changed = db.getRowsModified();
@@ -559,6 +566,7 @@ export async function initShopDailyReportStore(dbPath) {
     listReviewOrders,
     saveReviewOrders,
     syncMiaoshouReviews,
+    findReviewOrder,
     deleteReviewOrder,
     metadata,
     close: () => db.close(),

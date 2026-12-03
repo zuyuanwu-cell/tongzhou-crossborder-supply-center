@@ -458,6 +458,7 @@ const navItems = [
   { label: "生产中心", icon: Factory, hash: "#production", section: "stockup", childOf: "备货中心", permission: "production_view" },
   { label: "业务链路", icon: GitBranch, hash: "#business-chain", section: "stockup", childOf: "备货中心", permission: "business_chain_view", adminOnly: true },
   { label: "订单分析", icon: FileText, hash: "#order-analysis", section: "analysis", permission: "order_analysis" },
+  { label: "店铺日报", icon: Store, hash: "#shop-daily", section: "analysis", permission: "shop_daily_view" },
   { label: "经营贡献", icon: BarChart3, hash: "#performance", section: "analysis", permission: "performance_analysis" },
   { label: "复盘中心", icon: Activity, hash: "#review-center", section: "analysis", permission: "action_log", adminOnly: true },
   { label: "同舟AI", icon: Bot, hash: "#tongzhou-ai", section: "settings", beta: true, permission: "tongzhou_ai" },
@@ -506,6 +507,7 @@ function authorizedNavItems(user: AuthUser, includeHidden = false) {
   const allowedItems = navItems.filter((item) => {
     if (!includeHidden && "hidden" in item && item.hidden) return false;
     if ("adminOnly" in item && item.adminOnly && user.role !== "admin") return false;
+    if (item.label === "店铺日报") return canViewShopDaily(user);
     const requiredPermissions = "requiredPermissions" in item && Array.isArray(item.requiredPermissions) ? item.requiredPermissions : [];
     if (!requiredPermissions.every((permission) => hasUserPermission(user, permission))) return false;
     const permissions = [
@@ -751,6 +753,12 @@ function hasUserPermission(user: AuthUser, permission: string) {
   if (user.permissionOverrides?.deny?.includes(permission)) return false;
   if (user.role === "admin") return true;
   return Boolean(user.permissions?.includes(permission));
+}
+
+function canViewShopDaily(user: AuthUser) {
+  if (user.status === "disabled" || !["admin", "direct"].includes(user.role) || user.permissionOverrides?.deny?.includes("shop_daily_view")) return false;
+  return hasUserPermission(user, "shop_daily_view") || hasUserPermission(user, "shop_daily_edit")
+    || (hasUserPermission(user, "performance_analysis") && hasUserPermission(user, "performance_revenue"));
 }
 
 type MiaoshouCapability = "miaoshou_alias" | "miaoshou_listing" | "miaoshou_automation" | "miaoshou_config";
@@ -2212,8 +2220,11 @@ function App() {
               return result;
             }}
           /></React.Suspense>
+        ) : activeView === "店铺日报" ? (
+          <ShopDailyReport filters={{}} />
         ) : activeView === "经营贡献" ? (
           <PerformanceAnalysisPage
+            canViewDaily={canViewShopDaily(currentUser)}
             payload={performanceAnalyticsPayload}
             loading={performanceAnalyticsLoading}
             orderSyncJob={orderSyncJob}
@@ -9123,9 +9134,13 @@ function UserManagement({ userPayload, projectTeams, warehousePayload, canManage
   }
 
   const userPreviewPermissions = permissionsForPreview(selectedEditRole, permissionDraft.allow, permissionDraft.deny);
-  const userPreviewMenus = editingUser
-    ? visibleNavItems({ ...editingUser, role: selectedEditRole?.type || editingUser.role, permissions: userPreviewPermissions }).map((item) => navigationDisplayLabel(item.label))
-    : [];
+  const userPreview = editingUser ? {
+    ...editingUser,
+    role: selectedEditRole?.type || editingUser.role,
+    permissions: userPreviewPermissions,
+    permissionOverrides: { allow: permissionDraft.allow, deny: permissionDraft.deny },
+  } : null;
+  const userPreviewMenus = userPreview ? visibleNavItems(userPreview).map((item) => navigationDisplayLabel(item.label)) : [];
   const rolePreviewMenus = visibleNavItems({ role: roleDraft.type, roleLabel: roleDraft.name, permissions: roleDraft.permissions }).map((item) => navigationDisplayLabel(item.label));
 
   function resetCreateForm() {
@@ -9317,6 +9332,15 @@ function UserManagement({ userPayload, projectTeams, warehousePayload, canManage
 
   function toggleUserPermission(permission: string) {
     if (!selectedEditRole || hardDeniedForType(selectedEditRole.type).includes(permission)) return;
+    if (permission === "shop_daily_view" && userPreview) {
+      const enabled = canViewShopDaily(userPreview);
+      setPermissionDraft((current) => ({
+        ...current,
+        allow: current.allow.filter((key) => key !== permission).concat(enabled ? [] : [permission]),
+        deny: current.deny.filter((key) => key !== permission).concat(enabled ? [permission] : []),
+      }));
+      return;
+    }
     const inherited = selectedEditRole.permissions.includes(permission);
     setPermissionDraft((current) => {
       if (inherited) {
@@ -9530,9 +9554,9 @@ function UserManagement({ userPayload, projectTeams, warehousePayload, canManage
                 <article className={`stockup-row user-row access-user-row ${editingUserId === user.id ? "editing" : ""}`}><button type="button" className="user-account-link" aria-expanded={editingUserId === user.id} onClick={() => openPermissionEditor(user)}>{user.username}</button><span>{user.displayName || "-"}</span><span><span className={`status-pill ${user.role === "admin" ? "good" : user.role === "direct" ? "warning" : user.role === "distributor" ? "danger" : "muted"}`}>{user.roleLabel}</span><small className="access-role-type">{user.roleTypeLabel || user.role}</small></span><span className={`status-pill ${user.status === "disabled" ? "danger" : "good"}`}>{user.statusLabel || (user.status === "disabled" ? "停用" : "启用")}</span><span className="user-permission-summary"><strong>{user.permissions.length} 项有效权限</strong><small>角色 {user.permissionSources?.inherited.length || user.rolePermissions?.length || 0} · 加权 {user.permissionSources?.added.length || 0} · 禁止 {user.permissionSources?.denied.length || 0}</small><small>数据：{scopeSummary(user)}</small></span><span className="user-actions"><button type="button" className="sync-button compact-button" disabled={actionUserId === user.id} onClick={() => openPermissionEditor(user)}><ShieldCheck size={14} />{editingUserId === user.id ? "收起" : "配置"}</button><button type="button" className="ghost-button compact-button" disabled={actionUserId === user.id} onClick={() => void handleStatusChange(user)}>{user.status === "disabled" ? "启用" : "停用"}</button><button type="button" className="ghost-button compact-button danger-button" disabled={actionUserId === user.id} onClick={() => void handleDeleteUser(user)}>删除</button></span></article>
                 {editingUserId === user.id ? <section className="permission-editor access-user-editor" aria-label={`配置 ${user.displayName || user.username} 的权限`}>
                   <div className="permission-editor-heading"><div><p className="eyebrow">Effective Access</p><h3>{user.displayName || user.username} · 权限控制台</h3><span>先选择主角色，再配置这个账号独有的例外和数据范围。</span></div><span className="status-pill warning">最终 {userPreviewPermissions.length} 项</span></div>
-                  {canManageShopAccess && user.id ? <UserShopAccessEditor key={user.id} userId={user.id} userName={user.displayName || user.username || user.id} confirm={confirm} /> : null}
+                  {canManageShopAccess && user.id ? <UserShopAccessEditor key={user.id} userId={user.id} userName={user.displayName || user.username || user.id} accessVersion={JSON.stringify([user.permissions, user.permissionOverrides, user.dataScopes, user.status])} confirm={confirm} /> : null}
                   <div className="access-user-role-picker"><label><span>主角色</span><select value={permissionDraft.roleId} onChange={(event) => setPermissionDraft((current) => ({ ...current, roleId: event.target.value }))}>{roles.filter((role) => role.status === "active" || role.id === user.roleId).map((role) => <option value={role.id} key={role.id}>{role.name} · {role.typeLabel}</option>)}</select></label><div><strong>{selectedEditRole?.permissions.length || 0}</strong><span>角色继承</span></div><div><strong>{permissionDraft.allow.filter((permission) => !selectedEditRole?.permissions.includes(permission)).length}</strong><span>额外允许</span></div><div><strong>{permissionDraft.deny.length}</strong><span>单独禁止</span></div></div>
-                  <div className="permission-groups">{Array.from(new Set(permissionCatalog.map((item) => item.group))).map((group) => <fieldset className="permission-group" key={group}><legend>{group}</legend>{permissionCatalog.filter((item) => item.group === group).map((permission) => { const hardDenied = hardDeniedForType(selectedEditRole?.type || user.role).includes(permission.key); const inherited = Boolean(selectedEditRole?.permissions.includes(permission.key)); const denied = permissionDraft.deny.includes(permission.key); const added = permissionDraft.allow.includes(permission.key) && !inherited; const checked = !hardDenied && !denied && (inherited || added); const source = hardDenied ? "系统边界" : denied ? "个人禁止" : added ? "个人加权" : inherited ? "角色继承" : "未授予"; return <label className={`permission-toggle access-source-${hardDenied ? "locked" : denied ? "denied" : added ? "added" : inherited ? "inherited" : "none"} ${hardDenied ? "locked" : ""}`} key={permission.key}><input type="checkbox" checked={checked} disabled={hardDenied} onChange={() => toggleUserPermission(permission.key)} /><span><strong>{permission.label}</strong><small>{source} · {/_manage|_sync|_run/.test(permission.key) ? "操作" : "查看"}</small></span></label>; })}</fieldset>)}</div>
+                  <div className="permission-groups">{Array.from(new Set(permissionCatalog.map((item) => item.group))).map((group) => <fieldset className="permission-group" key={group}><legend>{group}</legend>{permissionCatalog.filter((item) => item.group === group).map((permission) => { const hardDenied = hardDeniedForType(selectedEditRole?.type || user.role).includes(permission.key); const inherited = Boolean(selectedEditRole?.permissions.includes(permission.key)); const denied = permissionDraft.deny.includes(permission.key); const added = permissionDraft.allow.includes(permission.key) && !inherited; const derivedDailyView = permission.key === "shop_daily_view" && Boolean(userPreview && canViewShopDaily(userPreview)); const checked = !hardDenied && !denied && (inherited || added || derivedDailyView); const source = hardDenied ? "系统边界" : denied ? "个人禁止" : added ? "个人加权" : inherited ? "角色继承" : derivedDailyView ? "现有权限已开通" : "未授予"; return <label className={`permission-toggle access-source-${hardDenied ? "locked" : denied ? "denied" : added ? "added" : inherited ? "inherited" : "none"} ${hardDenied ? "locked" : ""}`} key={permission.key}><input type="checkbox" checked={checked} disabled={hardDenied} onChange={() => toggleUserPermission(permission.key)} /><span><strong>{permission.label}</strong><small>{source} · {/_manage|_sync|_run|_edit/.test(permission.key) ? "操作" : "查看"}</small></span></label>; })}</fieldset>)}</div>
                   <div className="permission-guardrail"><ShieldCheck size={18} /><span><strong>最终可见菜单：</strong>{userPreviewMenus.length ? userPreviewMenus.join("、") : "无"}。绿色为角色继承，蓝色为个人加权，红色为个人禁止。</span></div>
                   <section className="access-data-scope"><header><div><p className="eyebrow">Data Boundary</p><h4>数据范围</h4></div><span>国家 ∩ 仓库 ∩ SKU</span></header><p>三类条件会同时生效。任何一个已填写条件不匹配，页面即使有权限也会显示无数据；全部留空表示查看全部。</p><div className="permission-scope-grid"><label><span>国家范围</span><textarea value={permissionDraft.countries} onChange={(event) => setPermissionDraft((current) => ({ ...current, countries: event.target.value }))} placeholder="留空=全部；多个国家用逗号分隔" /></label><label><span>SKU 范围</span><textarea value={permissionDraft.skus} onChange={(event) => setPermissionDraft((current) => ({ ...current, skus: event.target.value }))} placeholder="留空=全部；多个 SKU 用逗号或换行分隔" /></label><fieldset className="permission-warehouse-scope"><legend>{selectedEditRole?.type === "warehouse" ? "可处理仓库 *" : "仓库范围"}</legend><p>{selectedEditRole?.type === "warehouse" ? "仓库协作方至少选择一个仓库。" : "不选择表示全部仓库。"}</p><div className="warehouse-account-options compact">{warehouseOptions.map((warehouse) => <label className={permissionDraft.warehouseIds.includes(warehouse.id) ? "selected" : ""} key={warehouse.id}><input type="checkbox" checked={permissionDraft.warehouseIds.includes(warehouse.id)} onChange={() => setPermissionDraft((current) => ({ ...current, warehouseIds: current.warehouseIds.includes(warehouse.id) ? current.warehouseIds.filter((id) => id !== warehouse.id) : [...current.warehouseIds, warehouse.id] }))} /><span><strong>{warehouse.name}</strong><small>{warehouse.country || "未配置国家"}</small></span></label>)}</div>{permissionDraft.warehouseIds.some((id) => !warehouseOptions.some((warehouse) => warehouse.id === id)) ? <div className="warehouse-account-warning">包含已移除的仓库绑定，请重新选择。</div> : null}</fieldset></div></section>
                   {selectedEditRole?.type !== "warehouse" ? <div className="notification-profile-grid"><div className="notification-profile-copy"><p className="eyebrow">Project Notification</p><h4>项目群通知身份</h4><span>仅影响该用户提交工单后的默认通知路由。</span></div><label><span>默认项目团队</span><select value={permissionDraft.notificationTeamId} onChange={(event) => setPermissionDraft((current) => ({ ...current, notificationTeamId: event.target.value }))}><option value="">全局运营群</option>{projectTeams.filter((team) => team.enabled).map((team) => <option value={team.id} key={team.id}>{team.name}</option>)}</select></label><label><span>企业微信 UserID</span><input value={permissionDraft.wecomUserId} onChange={(event) => setPermissionDraft((current) => ({ ...current, wecomUserId: event.target.value }))} placeholder="例如：zhangsan_01" /></label></div> : null}
@@ -10169,6 +10193,7 @@ function performanceDefaultRange() {
 }
 
 function PerformanceAnalysisPage({
+  canViewDaily,
   payload,
   loading,
   orderSyncJob,
@@ -10184,6 +10209,7 @@ function PerformanceAnalysisPage({
   syncing,
   canSync,
 }: {
+  canViewDaily: boolean;
   payload: PerformanceAnalyticsPayload | null;
   loading: boolean;
   orderSyncJob: OrderSyncJob | null;
@@ -10784,7 +10810,7 @@ function PerformanceAnalysisPage({
 
       <section className="performance-workspace">
         <div className="performance-tabs">
-          {permissions.revenue ? <button className={tab === "daily" ? "active" : ""} type="button" onClick={() => setTab("daily")}><Store size={15} />店铺日报</button> : null}
+          {canViewDaily ? <button className={tab === "daily" ? "active" : ""} type="button" onClick={() => setTab("daily")}><Store size={15} />店铺日报</button> : null}
           <button className={tab === "products" ? "active" : ""} type="button" onClick={() => setTab("products")}>产品贡献 <span>{formatNumber(payload?.resultCounts?.products ?? payload?.products.length ?? 0)}</span></button>
           <button className={tab === "brands" ? "active" : ""} type="button" onClick={() => setTab("brands")}>品牌贡献 <span>{formatNumber(payload?.resultCounts?.brands ?? payload?.brands.length ?? 0)}</span></button>
           <button className={tab === "quality" ? "active" : ""} type="button" onClick={() => setTab("quality")}>数据质量 <span>{formatNumber(qualityIssueTypeCount)} 项</span></button>
@@ -10793,7 +10819,7 @@ function PerformanceAnalysisPage({
           <button className={tab === "shops" ? "active" : ""} type="button" onClick={() => setTab("shops")}>店铺归属 <span>{formatNumber(payload?.shopDirectory.shops.length || 0)}</span></button>
         </div>
 
-        {tab === "daily" ? (
+        {tab === "daily" && canViewDaily ? (
           <ShopDailyReport filters={{
             dateFrom: payload?.filters.dateFrom || defaults.dateFrom,
             dateTo: payload?.filters.dateTo || defaults.dateTo,

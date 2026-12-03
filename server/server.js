@@ -100,6 +100,7 @@ import { createPerformanceAnalyticsQueryService } from "./performance-query-serv
 import { miaoshouBusinessDate, normalizeMiaoshouRevenueBasis, MIAOSHOU_REVENUE_BASES } from "./miaoshou-performance.js";
 import { buildShopDailyReport, normalizeShopFeeRule, parseShopDailyImport, prepareShopDailyMetrics, validateShopFeeRule, METRIC_FIELDS as SHOP_DAILY_METRIC_FIELDS } from "./shop-daily-report.js";
 import { initShopDailyReportStore } from "./shop-daily-report-db.js";
+import { projectShopDailyRow, projectShopDailyTikTok, projectShopReviewOrder, shopDailyPermissions } from "./shop-daily-access.js";
 import { createShopDailyIngestIdempotency } from "./shop-daily-ingest-idempotency.js";
 import { createCollectorCenter } from "./collector-center.js";
 import { createCollectorQuality, addDays as qualityAddDays } from "./collector-quality.js";
@@ -6507,32 +6508,11 @@ function projectPerformanceAnalyticsPayload(payload, auth, exchangeRates = []) {
 // 店铺日报
 // ---------------------------------------------------------------------------
 
-const SHOP_DAILY_COST_FIELDS = ["productCostCny", "operationFeeCny", "reviewCostCny", "reviewLossCny", "platformFeeCny"];
-const SHOP_DAILY_PROFIT_FIELDS = ["profitCny", "profitMargin"];
-
 function shopDailyActor(auth) {
   return auth?.user?.displayName || auth?.user?.username || auth?.user?.id || "";
 }
 
-function shopDailyPermissions(auth) {
-  const revenue = hasPermission(auth, "performance_analysis") && hasPermission(auth, "performance_revenue");
-  return {
-    view: revenue,
-    edit: revenue,
-    cost: revenue && hasPermission(auth, "performance_cost"),
-    profit: revenue && hasPermission(auth, "performance_profit"),
-    manageRules: revenue && hasPermission(auth, "performance_manage") && hasPermission(auth, "performance_cost"),
-  };
-}
-
-function projectShopDailyRow(row, permissions) {
-  const next = { ...row };
-  if (!permissions.cost) for (const field of SHOP_DAILY_COST_FIELDS) delete next[field];
-  if (!permissions.profit) for (const field of SHOP_DAILY_PROFIT_FIELDS) delete next[field];
-  return next;
-}
-
-async function shopDailyContext(auth, { dateFrom = "", dateTo = "", orderNos = [] } = {}) {
+async function shopDailyContext(auth, { dateFrom = "", dateTo = "", reviewOrders = [], scopeOnly = false } = {}) {
   const user = auth?.user || directAuth.user;
   const scopes = normalizeDataScopes(user.dataScopes);
   const exchangeRates = performanceAnalyticsStore.listExchangeRates();
@@ -6547,20 +6527,27 @@ async function shopDailyContext(auth, { dateFrom = "", dateTo = "", orderNos = [
     shopScopeApplied: shopScope.visibleShopKeys !== null,
     shopKeys: shopScope.visibleShopKeys === null ? [] : [...shopScope.visibleShopKeys],
   };
+  const orderNos = [...new Set(reviewOrders
+    .filter((row) => row.amount === null && row.orderNo && (shopScope.visibleShopKeys === null || shopScope.visibleShopKeys.has(row.shopKey)))
+    .map((row) => row.orderNo))].slice(0, 5000);
   let queryResult;
   try {
-    queryResult = await performanceAnalyticsQueryService.query({
-      dataVersion: materialization.dataVersion,
-      materializedFacts: Array.isArray(materialization.facts) ? materialization.facts : undefined,
-      cachePath: Array.isArray(materialization.facts) ? "" : performanceMaterializationCachePath,
-      partitionDir: !Array.isArray(materialization.facts) && materialization.partitioned ? (materialization.partitionDir || performancePartitionDir) : "",
-      exchangeRates,
-      packagingFeeRules,
-      filters: { dateFrom, dateTo },
-      scopes: scopesWithShops,
-      queryType: "shop-daily",
-      params: { orderNos },
-    });
+    if (scopeOnly && !scopes.countries.length && !scopes.warehouseIds.length && !scopes.skus.length) {
+      queryResult = { visibleShopKeys: shopScope.visibleShopKeys };
+    } else {
+      queryResult = await performanceAnalyticsQueryService.query({
+        dataVersion: materialization.dataVersion,
+        materializedFacts: Array.isArray(materialization.facts) ? materialization.facts : undefined,
+        cachePath: Array.isArray(materialization.facts) ? "" : performanceMaterializationCachePath,
+        partitionDir: !Array.isArray(materialization.facts) && materialization.partitioned ? (materialization.partitionDir || performancePartitionDir) : "",
+        exchangeRates,
+        packagingFeeRules,
+        filters: { dateFrom, dateTo },
+        scopes: scopesWithShops,
+        queryType: "shop-daily",
+        params: { orderNos, scopeOnly },
+      });
+    }
   } catch (error) {
     console.error("[shop-daily] query worker failed", error);
     throw new Error("店铺日报后台计算暂时不可用，请稍后重试。");
@@ -6590,8 +6577,7 @@ async function buildShopDailyReportResponse(params = {}, auth = directAuth, timi
   const permissions = shopDailyPermissions(auth);
   const range = performanceDateRange(params);
   const reviewOrders = shopDailyReportStore.listReviewOrders(range);
-  const orderNos = [...new Set(reviewOrders.filter((row) => row.amount === null && row.orderNo).map((row) => row.orderNo))].slice(0, 5000);
-  const context = await t.timeAsync("context", () => shopDailyContext(auth, { ...range, orderNos }));
+  const context = await t.timeAsync("context", () => shopDailyContext(auth, { ...range, reviewOrders }));
   // 店铺授权由后端统一强制执行；独立导入但未分配的店铺也不能绕过授权范围。
   const visible = (row) => context.visibleShopKeys === null || context.visibleShopKeys.has(row.shopKey);
   const metrics = shopDailyReportStore.listMetrics(range).filter(visible);
@@ -6618,6 +6604,13 @@ async function buildShopDailyReportResponse(params = {}, auth = directAuth, timi
   const shopOptions = new Map();
   for (const shop of context.shops) shopOptions.set(shop.key, { value: shop.key, label: shop.displayName || shop.rawName, country: shop.country, platform: shop.platform, projectGroup: shop.projectGroup || "" });
   for (const row of [...report.rows, ...metrics]) if (!shopOptions.has(row.shopKey)) shopOptions.set(row.shopKey, { value: row.shopKey, label: row.shopName || row.shopKey, country: row.country || "", platform: row.platform || "", projectGroup: row.projectGroup || "", standalone: true });
+  const shopOrder = (left, right) => left.shopName.localeCompare(right.shopName, "zh-CN") || left.shopKey.localeCompare(right.shopKey);
+  const rules = permissions.cost ? report.rules.filter((rule) => {
+    if (permissions.allShops || rule.scope === "default") return true;
+    return context.shops.some((shop) => (rule.scope === "shop" && rule.shopKey === shop.key)
+      || (rule.scope === "platform" && rule.platform === shop.platform)
+      || (rule.scope === "country" && normalizedCountryKey(rule.country) === normalizedCountryKey(shop.country)));
+  }) : [];
   return {
     ok: true,
     generatedAt: new Date().toISOString(),
@@ -6627,7 +6620,7 @@ async function buildShopDailyReportResponse(params = {}, auth = directAuth, timi
     filters: report.filters,
     totals: projectShopDailyRow(report.totals, permissions),
     incompleteTotals: projectShopDailyRow(report.incompleteTotals, permissions),
-    shops: report.shops.map((row) => projectShopDailyRow(row, permissions)),
+    shops: (permissions.revenue ? report.shops : [...report.shops].sort(shopOrder)).map((row) => projectShopDailyRow(row, permissions)),
     incompleteShops: report.incompleteShops.map((row) => projectShopDailyRow(row, permissions)),
     rows: includeRows ? report.rows.map((row) => projectShopDailyRow(row, permissions)) : [],
     rowCount: report.rows.length,
@@ -6637,9 +6630,9 @@ async function buildShopDailyReportResponse(params = {}, auth = directAuth, timi
     currencies: report.currencies,
     incompleteCurrencies: report.incompleteCurrencies,
     quality: report.quality,
-    tiktok: report.tiktok,
-    rules: permissions.cost ? report.rules : [],
-    reviewOrders: scopedReviews,
+    tiktok: projectShopDailyTikTok(report.tiktok, permissions),
+    rules,
+    reviewOrders: permissions.edit ? scopedReviews.map((row) => projectShopReviewOrder(row, permissions)) : [],
     options: {
       shops: [...shopOptions.values()].sort((left, right) => left.label.localeCompare(right.label, "zh-CN")),
       projectGroups: [...new Set(context.shops.map((shop) => shop.projectGroup).filter(Boolean))].sort((left, right) => left.localeCompare(right, "zh-CN")),
@@ -6647,19 +6640,20 @@ async function buildShopDailyReportResponse(params = {}, auth = directAuth, timi
       platforms: [...new Set(context.shops.map((shop) => shop.platform).filter(Boolean))].sort(),
       salesChannels: [...new Set(metrics.map((row) => String(row.salesChannel || "").trim()).filter(Boolean))].sort(),
     },
-    store: shopDailyReportStore.metadata(),
-    importLog: shopDailyReportStore.listImportLog(10),
-    ingestConfigured: Boolean(shopMetricsIngestToken),
+    store: permissions.allShops ? shopDailyReportStore.metadata() : null,
+    importLog: permissions.allShops && permissions.edit ? shopDailyReportStore.listImportLog(10) : [],
+    ingestConfigured: permissions.collectorManage && Boolean(shopMetricsIngestToken),
   };
 }
 
+async function canEditShopDailyShops(auth, shopKeys) {
+  if (shopDailyPermissions(auth).allShops) return true;
+  const { visibleShopKeys } = await shopDailyContext(auth, { scopeOnly: true });
+  return visibleShopKeys !== null && shopKeys.every((key) => visibleShopKeys.has(key));
+}
+
 async function importShopDailyMetrics({ rows = [], source = "import", dryRun = false, auth = directAuth, errors: parseErrors = [], skipped = 0, columns = [] } = {}) {
-  // 写入只需要店铺名单和可见范围。没有数据范围限制的账号（含采集节点）不必汇总全部历史订单，只查当天即可；
-  // 有数据范围限制的账号仍按全部历史判断可见店铺。
-  const scopes = normalizeDataScopes((auth?.user || directAuth.user).dataScopes);
-  const scoped = Boolean(scopes.countries.length || scopes.warehouseIds.length || scopes.skus.length);
-  const today = new Date().toISOString().slice(0, 10);
-  const context = await shopDailyContext(auth, scoped ? {} : { dateFrom: today, dateTo: today });
+  const context = await shopDailyContext(auth, { scopeOnly: true });
   const prepared = prepareShopDailyMetrics(rows, context.shops);
   const visibleRows = context.visibleShopKeys === null
     ? prepared.rows
@@ -6681,7 +6675,9 @@ async function importShopDailyMetrics({ rows = [], source = "import", dryRun = f
     warnings: prepared.warnings.slice(0, 50),
     sample: visibleRows.slice(0, 30).map((row) => ({ date: row.date, shopKey: row.shopKey, shopName: row.shopName, country: row.country, platform: row.platform, ...row.values })),
   };
-  if (dryRun || !visibleRows.length) return preview;
+  if (dryRun || !visibleRows.length || (source === "import" && context.visibleShopKeys !== null && (scopeRejected || prepared.errors.length))) {
+    return preview;
+  }
   const result = shopDailyReportStore.upsertMetrics(visibleRows, { source, updatedBy: shopDailyActor(auth) || source });
   // resolved：每行最终写入的店铺（采集证据按它归档）；调用方用完后不返回给客户端。
   return { ...preview, written: result.written, resolved: visibleRows.map((row) => ({ shopKey: row.shopKey, shopName: row.shopName, date: row.date, lines: row.lines || [] })) };
@@ -13336,8 +13332,18 @@ const server = http.createServer(async (req, res) => {
               : { key, role, previousOwner: before.byKey.get(key)?.ownerId || before.byKey.get(key)?.ownerName || "" }),
           });
       }
+      const scopes = normalizeDataScopes(user.dataScopes);
+      let dailyShopCount = null;
+      if (user.status !== "disabled" && (scopes.warehouseIds.length || scopes.countries.length || scopes.skus.length)) {
+        try {
+          const context = await shopDailyContext({ user }, { scopeOnly: true });
+          dailyShopCount = directory.shops.filter((shop) => context.visibleShopKeys?.has(shop.key)).length;
+        } catch {
+          // Shop grants remain editable if the reporting worker is temporarily unavailable.
+        }
+      }
       res.setHeader("Cache-Control", "no-store");
-      sendJson(res, 200, { ok: true, ...describeUserShopAccess({ settings: cachedOrderAnalysisSettings, directory, user, accounts }) });
+      sendJson(res, 200, { ok: true, ...describeUserShopAccess({ settings: cachedOrderAnalysisSettings, directory, user, accounts, dailyShopCount }) });
       return;
     }
 
@@ -14148,8 +14154,9 @@ const server = http.createServer(async (req, res) => {
 
     if (url.pathname === "/api/shop-daily-report/orders" && req.method === "GET") {
       const auth = getAuth(req);
-      if (!shopDailyPermissions(auth).view) {
-        sendJson(res, 403, { ok: false, message: "查看店铺订单明细需要经营贡献分析和经营销售金额权限。" });
+      const permissions = shopDailyPermissions(auth);
+      if (!permissions.view || !permissions.revenue) {
+        sendJson(res, 403, { ok: false, message: "查看店铺订单明细需要日报查看与经营销售金额权限。" });
         return;
       }
       const shopKey = url.searchParams.get("shopKey") || "";
@@ -14172,7 +14179,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/api/shop-daily-report" && req.method === "GET") {
       const auth = getAuth(req);
       if (!shopDailyPermissions(auth).view) {
-        sendJson(res, 403, { ok: false, message: "查看店铺日报需要经营贡献分析和经营销售金额权限。" });
+        sendJson(res, 403, { ok: false, message: "该账号没有查看店铺日报的权限。" });
         return;
       }
       const payload = await buildShopDailyReportResponse({
@@ -14193,7 +14200,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/api/shop-daily-report/import" && req.method === "POST") {
       const auth = getAuth(req);
       if (!shopDailyPermissions(auth).edit) {
-        sendJson(res, 403, { ok: false, message: "导入店铺日报需要经营贡献分析和经营销售金额权限。" });
+        sendJson(res, 403, { ok: false, message: "该账号没有编辑店铺日报的权限。" });
         return;
       }
       const body = await parseRequestBody(req, 6 * 1024 * 1024);
@@ -14216,6 +14223,10 @@ const server = http.createServer(async (req, res) => {
         dryRun: body.dryRun !== false,
         auth,
       });
+      if (!result.dryRun && !result.written && result.errorCount) {
+        sendJson(res, 400, { ok: false, message: result.errors[0]?.message || "请检查导入内容和店铺授权。" });
+        return;
+      }
       if (!result.dryRun && result.written) {
         appendActionLog(auth, "导入店铺日报", "shop_daily_report", `${result.dateFrom}~${result.dateTo}`, { rows: result.written, shops: result.shopCount });
       }
@@ -14232,8 +14243,8 @@ const server = http.createServer(async (req, res) => {
           sendJson(res, 401, { ok: false, message: "请先登录中台账号。" });
           return;
         }
-        if (!shopDailyPermissions(auth).edit) {
-          sendJson(res, 403, { ok: false, message: "该账号没有店铺日报的编辑权限（需要经营贡献分析和经营销售金额权限）。" });
+        if (!shopDailyPermissions(auth).collectorManage) {
+          sendJson(res, 403, { ok: false, message: "采集节点配对需要全店经营分析维护权限。" });
           return;
         }
         const body = await parseRequestBody(req, 64 * 1024).catch(() => ({}));
@@ -14335,12 +14346,12 @@ const server = http.createServer(async (req, res) => {
       // ---- 中台页面「采集中心」调用 ----
       const auth = getAuth(req);
       const permissions = shopDailyPermissions(auth);
-      if (!auth.user || !permissions.view) {
+      if (!auth.user || !permissions.collectorView) {
         sendJson(res, auth.user ? 403 : 401, { ok: false, message: "没有查看采集中心的权限（需要经营贡献分析和经营销售金额权限）。" });
         return;
       }
       const requireEdit = () => {
-        if (permissions.edit) return true;
+        if (permissions.collectorManage) return true;
         sendJson(res, 403, { ok: false, message: "没有管理采集节点的权限。" });
         return false;
       };
@@ -14525,14 +14536,14 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (url.pathname === "/api/shop-daily-report/ingest/pair" && req.method === "POST") {
-      // 同舟智数用中台账号登录后领取采集令牌（需要店铺日报编辑权限）。
+      // 同舟智数用中台账号登录后领取全店采集令牌。
       const auth = getAuth(req);
       if (!auth.user) {
         sendJson(res, 401, { ok: false, message: "请先登录中台账号。" });
         return;
       }
-      if (!shopDailyPermissions(auth).edit) {
-        sendJson(res, 403, { ok: false, message: "该账号没有店铺日报的编辑权限（需要经营贡献分析和经营销售金额权限）。" });
+      if (!shopDailyPermissions(auth).collectorManage) {
+        sendJson(res, 403, { ok: false, message: "领取采集令牌需要全店经营分析维护权限。" });
         return;
       }
       const body = await parseRequestBody(req, 64 * 1024).catch(() => ({}));
@@ -14650,6 +14661,14 @@ const server = http.createServer(async (req, res) => {
       }
       const shopKey = url.searchParams.get("shopKey") || "";
       const date = url.searchParams.get("date") || "";
+      if (!shopKey || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        sendJson(res, 400, { ok: false, message: "请指定店铺和日期。" });
+        return;
+      }
+      if (!await canEditShopDailyShops(auth, [shopKey])) {
+        sendJson(res, 403, { ok: false, message: "当前账号无权编辑该店铺。" });
+        return;
+      }
       const removed = shopDailyReportStore.deleteMetric(shopKey, date);
       if (removed) appendActionLog(auth, "清除店铺日报录入", "shop_daily_report", `${shopKey}@${date}`, {});
       sendJson(res, 200, { ok: true, removed });
@@ -14658,8 +14677,9 @@ const server = http.createServer(async (req, res) => {
 
     if (url.pathname === "/api/shop-daily-report/review-orders" && req.method === "POST") {
       const auth = getAuth(req);
-      if (!shopDailyPermissions(auth).edit) {
-        sendJson(res, 403, { ok: false, message: "登记测评订单需要经营贡献分析和经营销售金额权限。" });
+      const permissions = shopDailyPermissions(auth);
+      if (!permissions.edit) {
+        sendJson(res, 403, { ok: false, message: "该账号没有编辑店铺日报的权限。" });
         return;
       }
       const body = await parseRequestBody(req, 2 * 1024 * 1024);
@@ -14672,9 +14692,22 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { ok: false, message: "每条测评登记都需要店铺、日期；金额不能为负数，数量至少为 1。" });
         return;
       }
+      const context = await shopDailyContext(auth, { scopeOnly: true });
+      const canEdit = (shopKey) => context.visibleShopKeys === null || context.visibleShopKeys.has(shopKey);
+      const previous = rows.map((row) => shopDailyReportStore.findReviewOrder(row));
+      if (rows.some((row, index) => !canEdit(row.shopKey) || (previous[index] && !canEdit(previous[index].shopKey)))) {
+        sendJson(res, 403, { ok: false, message: "当前账号无权编辑登记涉及的店铺。" });
+        return;
+      }
+      if (!permissions.revenue) {
+        rows.forEach((row, index) => {
+          row.amount = previous[index]?.amount ?? null;
+          row.receivedAmount = previous[index]?.receivedAmount ?? null;
+        });
+      }
       const saved = shopDailyReportStore.saveReviewOrders(rows, shopDailyActor(auth));
       appendActionLog(auth, "登记测评订单", "shop_review_orders", String(saved.length), { count: saved.length });
-      sendJson(res, 200, { ok: true, reviewOrders: saved });
+      sendJson(res, 200, { ok: true, reviewOrders: saved.map((row) => projectShopReviewOrder(row, permissions)) });
       return;
     }
 
@@ -14685,7 +14718,13 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 403, { ok: false, message: "没有删除测评登记的权限。" });
         return;
       }
-      const removed = shopDailyReportStore.deleteReviewOrder(shopReviewOrderMatch[1]);
+      const context = await shopDailyContext(auth, { scopeOnly: true });
+      const existing = shopDailyReportStore.findReviewOrder({ id: shopReviewOrderMatch[1] });
+      if (context.visibleShopKeys !== null && existing && !context.visibleShopKeys.has(existing.shopKey)) {
+        sendJson(res, 403, { ok: false, message: "当前账号无权编辑该店铺。" });
+        return;
+      }
+      const removed = existing ? shopDailyReportStore.deleteReviewOrder(existing.id) : 0;
       if (removed) appendActionLog(auth, "删除测评订单登记", "shop_review_orders", shopReviewOrderMatch[1], {});
       sendJson(res, 200, { ok: true, removed });
       return;

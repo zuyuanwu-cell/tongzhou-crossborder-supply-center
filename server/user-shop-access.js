@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { shopDailyPermissions } from "./shop-daily-access.js";
 import { directShopAccess, inheritsShopAccess, normalizeShopDirectorySettings, shopProjectGroupMembership } from "./shop-directory.js";
 
 const label = (user) => user.displayName || user.username || user.id;
@@ -77,7 +78,7 @@ function canJoin(user) {
   return user.status !== "disabled" && ["admin", "direct"].includes(user.role);
 }
 
-export function describeUserShopAccess({ settings, directory, user, accounts }) {
+export function describeUserShopAccess({ settings, directory, user, accounts, dailyShopCount = null }) {
   const index = accountIndex(accounts);
   const knownIds = new Set(index.ids.keys());
   const teamsByName = groupChoices(directory);
@@ -91,34 +92,44 @@ export function describeUserShopAccess({ settings, directory, user, accounts }) 
     }),
   }));
   const membershipByName = new Map(groups.map((group) => [group.name, group.role]));
+  const daily = shopDailyPermissions(user);
+  const shops = directory.shops.map((shop) => {
+    const access = directShopAccess(user, shop);
+    const owner = currentOwner(shop, index);
+    const viewers = legacyViewers(shop, index);
+    const team = teamsByName.get(shop.projectGroup);
+    const membership = membershipByName.get(shop.projectGroup);
+    return {
+      key: shop.key,
+      name: shop.displayName,
+      rawName: shop.rawName,
+      platform: shop.platform,
+      country: shop.country,
+      projectGroup: shop.projectGroup,
+      ownerRef: shop.ownerId || shop.ownerName || "",
+      ownerName: owner ? label(owner) : shop.ownerName || shop.ownerId || "",
+      owned: access.owner,
+      shared: access.viewer,
+      inherited: Boolean(team && inheritsShopAccess(shop, team, membership)),
+      ownerConflict: Boolean(shop.ownerName && !shop.ownerId && !owner),
+      viewerConflict: legacyViewerLock(viewers),
+    };
+  });
   return {
     version: versionOf(settings, directory, user),
     canAssign: canAssign(user),
     canJoin: canJoin(user),
     allShops: user.status !== "disabled" && user.permissions?.includes("performance_manage") === true,
     groups,
-    shops: directory.shops.map((shop) => {
-      const access = directShopAccess(user, shop);
-      const owner = currentOwner(shop, index);
-      const viewers = legacyViewers(shop, index);
-      const team = teamsByName.get(shop.projectGroup);
-      const membership = membershipByName.get(shop.projectGroup);
-      return {
-        key: shop.key,
-        name: shop.displayName,
-        rawName: shop.rawName,
-        platform: shop.platform,
-        country: shop.country,
-        projectGroup: shop.projectGroup,
-        ownerRef: shop.ownerId || shop.ownerName || "",
-        ownerName: owner ? label(owner) : shop.ownerName || shop.ownerId || "",
-        owned: access.owner,
-        shared: access.viewer,
-        inherited: Boolean(team && inheritsShopAccess(shop, team, membership)),
-        ownerConflict: Boolean(shop.ownerName && !shop.ownerId && !owner),
-        viewerConflict: legacyViewerLock(viewers),
-      };
-    }),
+    shops,
+    dailyAccess: {
+      view: daily.view,
+      edit: daily.edit,
+      enabled: user.status !== "disabled",
+      allShops: daily.allShops,
+      grantedShopCount: user.permissions?.includes("performance_manage") ? shops.length : shops.filter((shop) => shop.owned || shop.shared || shop.inherited).length,
+      scopedShopCount: dailyShopCount,
+    },
   };
 }
 
