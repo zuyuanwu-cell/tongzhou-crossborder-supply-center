@@ -71,6 +71,7 @@ async function main() {
       spawnImpl: (_bin, args, options) => spawn(process.execPath, [mockCliScript, ...args], options),
       extraEnv: { MOCK_ZINIAO_URL: browser.url },
     });
+    cli.windowIsOpen = async (storeId) => browser.pages.has(storeId);
     const store = new ConfigStore(path.join(dir, "app"));
     const collector = new Collector({ cli, store, zhongtaiFactory: () => client, waits: { fresh: 10, reused: 10, visit: 10, retry: 10 } });
     await collector.refreshStores();
@@ -87,6 +88,7 @@ async function main() {
       { shopName: "店铺A-MY", country: "MY", shopId: "111", shopKey: shopA.shopKey },
       { shopName: "店铺A-PH", country: "PH", shopId: "222" },
     ] });
+    await cli.closeStore({ storeId: "1001" });
     const preview = await collector.collect({ dates: ["2026-11-03"], mode: "preview" });
     assert.equal(preview.upload.ok, true, JSON.stringify(preview.upload));
     assert.equal(preview.upload.rowCount, 2);
@@ -169,7 +171,12 @@ async function main() {
     const image = await fetch(`${baseUrl}/api/collector/quality/screenshot?shopKey=${encodeURIComponent(shopKeyA)}&date=2026-11-01`, { headers: { authorization: `Bearer ${session.token}` } });
     assert.equal(image.status, 200);
     assert.equal(Buffer.from(await image.arrayBuffer()).toString(), "fake-jpeg");
-    const qualityView = await admin("/api/collector/quality?refresh=1");
+    let qualityView = await admin("/api/collector/quality?refresh=1");
+    const qualityDeadline = Date.now() + 15_000;
+    while (qualityView.status === 200 && !qualityView.body.rows.some((row) => row.shopKey === shopKeyA) && Date.now() < qualityDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      qualityView = await admin("/api/collector/quality");
+    }
     assert.equal(qualityView.status, 200, JSON.stringify(qualityView.body).slice(0, 300));
     const qualityRow = qualityView.body.rows.find((row) => row.shopKey === shopKeyA);
     assert.ok(qualityRow, `数据质量里应有 店铺A-MY：${JSON.stringify(qualityView.body.rows.map((row) => row.shopName))}`);
