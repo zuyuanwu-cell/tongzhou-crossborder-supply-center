@@ -212,7 +212,7 @@ const scheduler = new Scheduler({
 // 采集
 // ---------------------------------------------------------------------------
 
-async function startCollect({ storeIds = null, dates = null, mode = "upload", refresh = false, repair = false, trigger = "manual", commandId = "" } = {}) {
+async function startCollect({ storeIds = null, dates = null, mode = "upload", refresh = false, repair = false, trigger = "manual", commandId = "", targetShopKey = "" } = {}) {
   if (collector.running) throw new Error("已有采集任务在运行");
   const blocker = powerSaveBlocker.start("prevent-app-suspension");
   const resources = sampleCollectionResources();
@@ -229,6 +229,7 @@ async function startCollect({ storeIds = null, dates = null, mode = "upload", re
       repair,
       trigger,
       commandId,
+      targetShopKey,
       isUnderPressure: resources.isUnderPressure,
       onProgress: (event) => {
         if (event.message) agent.setProgress(event.message);

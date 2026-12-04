@@ -564,6 +564,16 @@ export async function initShopDailyReportStore(dbPath) {
     return row ? reviewFromDb(row) : null;
   }
 
+  function fillReviewReceipt(id, receivedAmount) {
+    db.run(
+      "UPDATE shop_review_orders SET received_amount = ?, updated_at = ? WHERE id = ? AND miaoshou_active = 1 AND received_amount IS NULL",
+      [receivedAmount, new Date().toISOString(), id],
+    );
+    const changed = db.getRowsModified();
+    if (changed) persist();
+    return changed ? findReviewOrder({ id }) : null;
+  }
+
   function deleteReviewOrder(id) {
     db.run("DELETE FROM shop_review_orders WHERE id = ?", [text(id)]);
     const changed = db.getRowsModified();
@@ -594,6 +604,7 @@ export async function initShopDailyReportStore(dbPath) {
     saveReviewOrders,
     syncMiaoshouReviews,
     findReviewOrder,
+    fillReviewReceipt,
     deleteReviewOrder,
     metadata,
     close: () => db.close(),

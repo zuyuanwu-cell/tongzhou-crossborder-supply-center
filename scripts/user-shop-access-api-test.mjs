@@ -177,6 +177,7 @@ try {
   });
   const nextDay = "2026-10-21";
   const importPath = "/api/shop-daily-report/import";
+  const recollectPath = "/api/shop-daily-report/recollect";
   const reviewPath = "/api/shop-daily-report/review-orders";
   const metricsPath = (key) => "/api/shop-daily-report/metrics?shopKey=" + encodeURIComponent(key) + "&date=" + nextDay;
   const nextReport = "/api/shop-daily-report?dateFrom=" + nextDay + "&dateTo=" + nextDay;
@@ -200,6 +201,28 @@ try {
   assert.equal(basic.store, null);
   await request(details(alpha), directToken, "GET", undefined, 403);
   await request(importPath, directToken, "POST", input, 403);
+  await request(recollectPath, "", "POST", { shopKey: alpha, date }, 403);
+  await request(recollectPath, directToken, "POST", { shopKey: alpha, date }, 409);
+  const { token: nodeToken, node: scopedNode } = await request("/api/collector/nodes/pair", admin, "POST", { name: "测试日报补采节点" });
+  const heartbeat = () => request("/api/collector/agent/heartbeat", nodeToken, "POST", {
+    scopedShopCommands: true, commandProtocol: 1, stores: [
+      { storeId: "alpha", shopKey: alpha, enabled: true },
+      { storeId: "beta", shopKey: beta, enabled: true },
+    ],
+  });
+  await heartbeat();
+  const recoverable = (await request(nextReport + "&coverageDetails=1", directToken)).coverage.shops.find((shop) => shop.shopKey === alpha);
+  assert.equal(recoverable.gaps[0].canRecollect, true);
+  await request(recollectPath, directToken, "POST", { shopKey: beta, date: nextDay }, 403);
+  assert.equal((await request(recollectPath, directToken, "POST", { shopKey: alpha, date: nextDay }, 202)).status, "queued");
+  assert.equal((await request(recollectPath, directToken, "POST", { shopKey: alpha, date: nextDay })).status, "queued");
+  const queuedCommands = (await heartbeat()).commands;
+  assert.equal(queuedCommands.length, 1);
+  assert.equal(queuedCommands[0].targetShopKey, alpha);
+  assert.deepEqual(queuedCommands[0].storeIds, ["alpha"]);
+  assert.deepEqual(queuedCommands[0].dates, [nextDay]);
+  await request(`/api/collector/nodes/${scopedNode.id}/commands`, directToken, "POST", { type: "collect" }, 403);
+  await request(`/api/collector/nodes/${scopedNode.id}`, admin, "PATCH", { disabled: true });
   await request(reviewPath, directToken, "POST", { rows: [review(alpha)] }, 403);
   await request(metricsPath(alpha), directToken, "DELETE", undefined, 403);
   await request("/api/collector/nodes/pair", directToken, "POST", {}, 403);
@@ -227,6 +250,9 @@ try {
   assert.equal((await get(direct.id)).dailyAccess.edit, true);
   await request("/api/shop-daily-report/ingest/pair", directToken, "POST", {}, 403);
   await request(metricsPath(beta), directToken, "DELETE", undefined, 403);
+  await request(recollectPath, directToken, "POST", { shopKey: beta, date }, 403);
+  await request(recollectPath, directToken, "POST", { shopKey: alpha, date: "2026-02-30" }, 400);
+  await request(recollectPath, directToken, "POST", { shopKey: alpha, date }, 409);
   await request(outsideReviewPath, directToken, "DELETE", undefined, 403);
   await request(reviewPath, directToken, "POST", { rows: [review(alpha), review(beta)] }, 403);
   await request(reviewPath, directToken, "POST", { rows: [review(alpha, outsideReview.id)] }, 403);
@@ -242,8 +268,22 @@ try {
   assert.equal((await request(nextReport, directToken)).rows[0].visitors, 17);
   assert.equal((await request(importPath, directToken, "POST", input)).written, 1);
   assert.equal((await request(metricsPath(alpha), directToken, "DELETE")).removed, 1);
+  const pendingReceipt = (await request(reviewPath, admin, "POST", {
+    rows: [{ ...review(alpha), orderNo: "", receivedAmount: null, note: "keep this note" }],
+  })).reviewOrders[0];
+  const receiptPath = reviewPath + "/" + pendingReceipt.id;
+  await request(receiptPath, directToken, "PATCH", { receivedAmount: 0 }, 403);
+  await reportPermissions(["shop_daily_edit", "performance_revenue"]);
+  await request(outsideReviewPath, directToken, "PATCH", { receivedAmount: 0 }, 403);
+  await request(receiptPath, directToken, "PATCH", { receivedAmount: null }, 400);
+  const { reviewOrder: updatedReceipt } = await request(receiptPath, directToken, "PATCH", { receivedAmount: 0 });
+  assert.deepEqual({ ...updatedReceipt, updatedAt: pendingReceipt.updatedAt }, { ...pendingReceipt, receivedAmount: 0 });
+  await request(receiptPath, directToken, "PATCH", { receivedAmount: 10 }, 409);
+  const storedReceipt = (await request(report, directToken)).reviewOrders.find((order) => order.id === pendingReceipt.id);
+  assert.equal(storedReceipt.receivedAmount, 0);
   await reportPermissions(["shop_daily_edit"], ["shop_daily_view"]);
   await request(report, directToken, "GET", undefined, 403);
+  await request(recollectPath, directToken, "POST", { shopKey: alpha, date: nextDay }, 403);
   await request(importPath, directToken, "POST", input, 403);
 
   await request(`/api/users/${target}/status`, admin, "PATCH", { status: "disabled" }, [200, 202]);

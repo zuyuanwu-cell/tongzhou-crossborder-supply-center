@@ -99,7 +99,7 @@ import { buildPerformanceAnalyticsPayload, normalizePackagingFeeRules, normalize
 import { createPerformanceAnalyticsQueryService } from "./performance-query-service.js";
 import { miaoshouBusinessDate, normalizeMiaoshouRevenueBasis, MIAOSHOU_REVENUE_BASES } from "./miaoshou-performance.js";
 import { buildShopDailyReport, normalizeShopFeeRule, parseShopDailyImport, prepareShopDailyMetrics, validateShopFeeRule, METRIC_FIELDS as SHOP_DAILY_METRIC_FIELDS } from "./shop-daily-report.js";
-import { buildShopDailyCoverage } from "./shop-daily-coverage.js";
+import { buildShopDailyCoverage, dateTime as shopDailyDateTime, selectShopDailyRecollect } from "./shop-daily-coverage.js";
 import { initShopDailyReportStore } from "./shop-daily-report-db.js";
 import { projectShopDailyRow, projectShopDailyTikTok, projectShopReviewOrder, shopDailyPermissions } from "./shop-daily-access.js";
 import { createShopDailyIngestIdempotency } from "./shop-daily-ingest-idempotency.js";
@@ -6635,7 +6635,9 @@ async function buildShopDailyReportResponse(params = {}, auth = directAuth, timi
     runsForNode: (id) => collectorCenter.getRuns(id, { limit: 200 }),
     evidenceFor: collectorQuality.reportEvidence, failureFor: collectorQuality.reportFailure,
     mappedShopKey: collectorQuality.mappedShopKey,
+    activeCommands: (id) => collectorCenter.activeCommands(id),
     showNodeDetails: permissions.collectorView, includeDetails: params.coverageDetails === "1",
+    allowRecollect: permissions.view, allowReviewReceipt: permissions.edit && permissions.revenue,
   }));
   const shopOptions = new Map();
   for (const shop of context.shops) shopOptions.set(shop.key, { value: shop.key, label: shop.displayName || shop.rawName, country: shop.country, platform: shop.platform, projectGroup: shop.projectGroup || "" });
@@ -6683,7 +6685,7 @@ async function buildShopDailyReportResponse(params = {}, auth = directAuth, timi
   };
 }
 
-async function canEditShopDailyShops(auth, shopKeys) {
+async function canAccessShopDailyShops(auth, shopKeys) {
   if (shopDailyPermissions(auth).allShops) return true;
   const { visibleShopKeys } = await shopDailyContext(auth, { scopeOnly: true });
   return visibleShopKeys !== null && shopKeys.every((key) => visibleShopKeys.has(key));
@@ -14239,6 +14241,59 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (url.pathname === "/api/shop-daily-report/recollect" && req.method === "POST") {
+      const auth = getAuth(req);
+      if (!shopDailyPermissions(auth).view) {
+        sendJson(res, 403, { ok: false, message: "发起补采需要查看店铺日报权限。" });
+        return;
+      }
+      const body = await parseRequestBody(req, 8 * 1024);
+      const shopKey = typeof body?.shopKey === "string" ? body.shopKey.trim() : "";
+      const date = typeof body?.date === "string" ? body.date : "";
+      if (!shopKey || shopKey.length > 200 || !Number.isFinite(shopDailyDateTime(date))) {
+        sendJson(res, 400, { ok: false, message: "请选择一家店铺和一个有效的补采日期。" });
+        return;
+      }
+      if (!await canAccessShopDailyShops(auth, [shopKey])) {
+        sendJson(res, 403, { ok: false, message: "当前账号无权补采该店铺。" });
+        return;
+      }
+      const payload = await buildShopDailyReportResponse({ shopKey, dateFrom: date, dateTo: date, rows: "0", coverageDetails: "1" }, auth, res.timing);
+      const shop = payload.coverage?.shops.find((item) => item.shopKey === shopKey);
+      const gap = shop?.gaps?.find((item) => item.date === date);
+      if (!gap?.canRecollect && !gap?.recollectStatus) {
+        const message = gap?.recollectBlocked === "update" ? "请将该店的同舟智数更新到支持日报补采的版本。"
+          : gap?.recollectBlocked === "mapping" ? "请在同舟智数重新确认该店的中台映射。"
+          : "这一天当前没有可派发的采集缺口。请刷新日报并检查待补原因和节点状态。";
+        sendJson(res, 409, { ok: false, message });
+        return;
+      }
+      // Recheck the live queue after building the report. Keep selection and enqueue synchronous.
+      const { owner, existing } = selectShopDailyRecollect(collectorCenter.storeIndex(), shopKey, date, {
+        mappedShopKey: collectorQuality.mappedShopKey,
+        activeCommands: (id) => collectorCenter.activeCommands(id),
+      });
+      if (existing) {
+        sendJson(res, 200, { ok: true, status: existing.status === "running" ? "running" : "queued" });
+        return;
+      }
+      if (!owner) {
+        sendJson(res, 409, { ok: false, message: "采集节点当前不可用，请刷新日报后重试。" });
+        return;
+      }
+      const actor = shopDailyActor(auth);
+      const command = collectorCenter.createCommand(owner.nodeId, {
+        type: "collect", storeIds: [owner.storeId], dates: [date], mode: "upload",
+        targetShopKey: shopKey, createdBy: actor, source: "quality", note: "店铺日报手动补采",
+      });
+      collectorQuality.recordAttempts([{ key: `${shopKey}|${date}`, reason: "manual" }], { nodeId: owner.nodeId, commandId: command.id, manual: true });
+      collectorQuality.logAction({ type: "manual_backfill", nodeId: owner.nodeId, nodeName: owner.nodeName,
+        storeIds: [owner.storeId], dates: [date], note: `${shop.shopName} 日报补采（${actor}）`, commandId: command.id });
+      appendActionLog(auth, "日报补采", "collector_quality", shop.shopName, { shopKey, date, nodeId: owner.nodeId, commandId: command.id });
+      sendJson(res, 202, { ok: true, status: "queued" });
+      return;
+    }
+
     if (url.pathname === "/api/shop-daily-report/import" && req.method === "POST") {
       const auth = getAuth(req);
       if (!shopDailyPermissions(auth).edit) {
@@ -14716,7 +14771,7 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { ok: false, message: "请指定店铺和日期。" });
         return;
       }
-      if (!await canEditShopDailyShops(auth, [shopKey])) {
+      if (!await canAccessShopDailyShops(auth, [shopKey])) {
         sendJson(res, 403, { ok: false, message: "当前账号无权编辑该店铺。" });
         return;
       }
@@ -14763,6 +14818,38 @@ const server = http.createServer(async (req, res) => {
     }
 
     const shopReviewOrderMatch = url.pathname.match(/^\/api\/shop-daily-report\/review-orders\/([a-f0-9-]{36})$/);
+    if (shopReviewOrderMatch && req.method === "PATCH") {
+      const auth = getAuth(req);
+      const permissions = shopDailyPermissions(auth);
+      if (!permissions.edit || !permissions.revenue) {
+        sendJson(res, 403, { ok: false, message: "补录测评实收需要编辑店铺日报与经营销售金额权限。" });
+        return;
+      }
+      const body = await parseRequestBody(req, 8 * 1024);
+      const amount = body?.receivedAmount;
+      if (typeof amount !== "number" || !Number.isFinite(amount) || amount < 0) {
+        sendJson(res, 400, { ok: false, message: "请输入有效的本币实收金额，未收款可填 0。" });
+        return;
+      }
+      const existing = shopDailyReportStore.findReviewOrder({ id: shopReviewOrderMatch[1] });
+      if (!existing) {
+        sendJson(res, 404, { ok: false, message: "没有找到这条测评登记。" });
+        return;
+      }
+      if (!await canAccessShopDailyShops(auth, [existing.shopKey])) {
+        sendJson(res, 403, { ok: false, message: "当前账号无权编辑该店铺。" });
+        return;
+      }
+      const latest = shopDailyReportStore.findReviewOrder({ id: existing.id });
+      const saved = latest?.shopKey === existing.shopKey && shopDailyReportStore.fillReviewReceipt(existing.id, amount);
+      if (!saved) {
+        sendJson(res, 409, { ok: false, message: "测评登记已更新，请刷新后核对。" });
+        return;
+      }
+      appendActionLog(auth, "补录测评实际收款", "shop_review_orders", saved.id, { shopKey: saved.shopKey, date: saved.date });
+      sendJson(res, 200, { ok: true, reviewOrder: projectShopReviewOrder(saved, permissions) });
+      return;
+    }
     if (shopReviewOrderMatch && req.method === "DELETE") {
       const auth = getAuth(req);
       if (!shopDailyPermissions(auth).edit) {

@@ -127,6 +127,7 @@ class NodeAgent {
     return {
       version: this.version,
       commandProtocol: 1,
+      scopedShopCommands: true,
       commandReceipts: this.commandInbox().map(({ id, status, runId, message }) => ({ id, status, runId, message })),
       hostname: os.hostname(),
       platforms: [...new Set(stores.map((store) => store.platform).filter(Boolean))],
@@ -269,7 +270,7 @@ class NodeAgent {
     if (!fresh.length) return;
     this.updateCommands((items) => [...items, ...fresh.map((command) => ({ ...command, status: "accepted" }))]);
     for (const command of fresh) {
-      const kind = command.source === "quality" ? "数据质量自动补采" : command.fromRunId ? "重试失败店铺" : command.type === "collect" ? "立即采集" : "刷新店铺";
+      const kind = command.targetShopKey ? "店铺日报补采" : command.source === "quality" ? "数据质量自动补采" : command.fromRunId ? "重试失败店铺" : command.type === "collect" ? "立即采集" : "刷新店铺";
       this.log("info", `收到中台命令 ${command.id}：${kind}${command.storeIds ? `（${command.storeIds.length} 个店铺）` : ""}`);
     }
   }
@@ -304,7 +305,12 @@ class NodeAgent {
       }
       if (command.type === "collect") {
         await ack("running");
-        const result = await this.runCollect({ storeIds: command.storeIds || null, dates: command.dates || null, mode: command.mode || "upload", refresh: command.refresh === true, repair: command.source === "quality", trigger: command.source === "quality" ? "auto" : "command", commandId: command.id });
+        const result = await this.runCollect({
+          storeIds: command.storeIds || null, dates: command.dates || null, mode: command.mode || "upload",
+          refresh: command.refresh === true, repair: command.source === "quality",
+          trigger: command.source === "quality" && !command.targetShopKey ? "auto" : "command",
+          commandId: command.id, targetShopKey: command.targetShopKey || "",
+        });
         const completed = ["ok", "partial"].includes(result.status);
         await ack(completed ? "done" : "failed", {
           runId: result.id,

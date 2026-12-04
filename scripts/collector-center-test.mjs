@@ -181,4 +181,18 @@ assert.equal(protocol.heartbeat(pilot).node.autoClosePendingWindow, true);
 assert.equal(protocol.heartbeat(shared).node.autoClosePendingWindow, false);
 assert.equal(protocol.updateNode(pilot, { autoClosePendingWindow: false }).autoClosePendingWindow, false);
 
+const scope = { storeIds: ["s1"], dates: ["2026-11-08"], targetShopKey: "shop-a" };
+assert.throws(() => protocol.createCommand(pilot, scope), /支持该操作/);
+protocol.heartbeat(pilot, { scopedShopCommands: true });
+const scoped = protocol.createCommand(pilot, scope);
+assert.equal(protocol.heartbeat(pilot).commands.some((command) => command.id === scoped.id), false);
+assert.equal(protocol.heartbeat(pilot, { scopedShopCommands: true }).commands.find((command) => command.id === scoped.id)?.targetShopKey, "shop-a");
+const capacity = createCollectorCenter({ now: () => clock });
+const busyNode = capacity.pairNode({ hostname: "BUSY" }).node.id;
+const oldest = capacity.createCommand(busyNode);
+for (let index = 1; index < 100; index += 1) capacity.createCommand(busyNode);
+assert.throws(() => capacity.createCommand(busyNode), /队列已满/);
+capacity.ackCommand(busyNode, capacity.activeCommands(busyNode).at(-1).id, { status: "rejected" });
+capacity.createCommand(busyNode);
+assert.equal(capacity.activeCommands(busyNode)[0].id, oldest.id, "收缩命令历史时保留已排队任务");
 console.log("collector center tests passed");

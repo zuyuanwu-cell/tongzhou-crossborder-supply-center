@@ -154,6 +154,29 @@ async function main() {
     const detail = await admin(`/api/collector/nodes/${node.id}`);
     assert.equal(detail.body.node.commands.find((item) => item.id === command.body.command.id).status, "done");
 
+    const backfillDate = "2026-11-05";
+    const backfillPath = "/api/shop-daily-report/recollect";
+    const backfillInput = { shopKey: shopA.shopKey, date: backfillDate };
+    const reportPath = `/api/shop-daily-report?rows=0&coverageDetails=1&dateFrom=${backfillDate}&dateTo=${backfillDate}&shopKey=${encodeURIComponent(shopA.shopKey)}`;
+    const before = await admin(reportPath);
+    assert.equal(before.body.coverage.shops[0].gaps[0].canRecollect, true);
+    const submissions = await Promise.all([admin(backfillPath, { method: "POST", body: JSON.stringify(backfillInput) }),
+      admin(backfillPath, { method: "POST", body: JSON.stringify(backfillInput) })]);
+    assert.deepEqual(submissions.map((item) => item.status).sort(), [200, 202], JSON.stringify(submissions));
+    const queued = await admin(reportPath);
+    assert.equal(queued.body.coverage.shops[0].gaps[0].recollectStatus, "queued");
+    const backfillCommand = (await admin(`/api/collector/nodes/${node.id}`)).body.node.commands
+      .find((item) => item.targetShopKey === shopA.shopKey);
+    assert.ok(backfillCommand);
+    await agent.heartbeat();
+    for (let i = 0; i < 100 && (agent.draining || nodeCollector.running); i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+    await agent.flushRuns();
+    const backfillRun = (await admin(`/api/collector/nodes/${node.id}/runs`)).body.runs
+      .find((item) => item.commandId === backfillCommand.id);
+    assert.equal(backfillRun?.upload?.written, 1, JSON.stringify(backfillRun));
+    assert.deepEqual(backfillRun.dates, [backfillDate]);
+    console.log("[ok] 日报单日补采：并发提交去重，同一紫鸟账号的另一个站点未写入");
+
     // 日志回传
     agent.queueLog({ at: new Date().toISOString(), level: "error", message: "测试：店铺B 未登录" });
     await agent.flushLogs();

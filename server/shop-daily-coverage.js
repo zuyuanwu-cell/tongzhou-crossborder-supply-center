@@ -1,6 +1,7 @@
 import { addDays, siteOf, siteToday } from "./collector-quality.js";
 import { buildShopMatcher } from "./shop-daily-report.js";
 
+const COLLECTOR_FIELDS = new Set(["missing_platform_revenue", "missing_platform_orders", "missing_traffic", "source_partial"]);
 const BUSINESS_FIELDS = new Set(["missing_rate", "review_amount_missing", "review_received_missing", "missing_system_orders"]);
 const FIELD_LABELS = {
   missing_platform_revenue: "平台支付金额",
@@ -45,7 +46,7 @@ function failureLabel(category, fallback = "采集运行失败") {
   return Object.hasOwn(FAILURE_LABELS, category) ? FAILURE_LABELS[category] : fallback;
 }
 
-function dateTime(date) {
+export function dateTime(date) {
   const ms = /^\d{4}-\d{2}-\d{2}$/.test(date || "") ? Date.parse(date) : NaN;
   return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === date ? ms : NaN;
 }
@@ -99,6 +100,30 @@ function datedFailures(runs, dateFrom, dateTo) {
   return byStore;
 }
 
+function mappedKey(store, mappedShopKey) {
+  return store.shopKey || mappedShopKey(store.nodeId, store.storeId);
+}
+
+function canRunScopedCommand(owner, shopKey) {
+  return owner.enabled && !owner.disabled && owner.online && owner.scopedShopCommands && owner.shopKey === shopKey;
+}
+
+export function selectShopDailyRecollect(storeIndex, shopKey, date, { mappedShopKey, activeCommands }) {
+  return selectRecollectOwner(storeIndex.filter((store) => mappedKey(store, mappedShopKey) === shopKey), shopKey, date, activeCommands);
+}
+
+function selectRecollectOwner(owners, shopKey, date, activeCommands) {
+  let selected;
+  for (const owner of owners) {
+    const existing = activeCommands(owner.nodeId).find((command) => command.type === "collect" && command.mode === "upload"
+      && (!command.targetShopKey || command.targetShopKey === shopKey)
+      && (!command.storeIds || command.storeIds.includes(owner.storeId)) && command.dates?.includes(date));
+    if (existing) return { owner, existing };
+    if (canRunScopedCommand(owner, shopKey) && (!selected || (selected.running && !owner.running))) selected = owner;
+  }
+  return { owner: selected };
+}
+
 function assignment(owners, tentative) {
   if (!owners.length) return tentative.length ? "mapping" : "no_node";
   const enabled = owners.filter((owner) => owner.enabled && !owner.disabled);
@@ -127,7 +152,8 @@ function describeGap({ row, evidence, failure, collection, details }) {
 
 export function buildShopDailyCoverage({
   report, directory = [], storeIndex = [], runsForNode = () => [], evidenceFor = () => null,
-  failureFor = () => null, mappedShopKey = () => "", showNodeDetails = false, includeDetails = false, now = Date.now(),
+  failureFor = () => null, mappedShopKey = () => "", activeCommands = () => [], showNodeDetails = false,
+  includeDetails = false, allowRecollect = false, allowReviewReceipt = false, now = Date.now(),
 } = {}) {
   const { dateFrom, dateTo } = report.filters;
   const start = dateTime(dateFrom);
@@ -139,7 +165,7 @@ export function buildShopDailyCoverage({
   const owners = new Map();
   const tentative = new Map();
   for (const store of storeIndex) {
-    const key = store.shopKey || mappedShopKey(store.nodeId, store.storeId);
+    const key = mappedKey(store, mappedShopKey);
     if (roster.has(key)) {
       const matches = owners.get(key) || [];
       matches.push(store);
@@ -154,6 +180,11 @@ export function buildShopDailyCoverage({
       }
     }
   }
+  const commandsByNode = new Map();
+  const commandsFor = (id) => {
+    if (!commandsByNode.has(id)) commandsByNode.set(id, activeCommands(id));
+    return commandsByNode.get(id);
+  };
   const byNode = new Map();
   for (const list of owners.values()) {
     for (const { nodeId } of list) {
@@ -211,7 +242,21 @@ export function buildShopDailyCoverage({
       group.count += 1;
       cases.set(groupKey, group);
       increment(totals.causes, cause.code);
-      if (includeDetails) gaps.push({ date, missing: !row, ...cause });
+      if (includeDetails) {
+        const flags = row?.incompleteReasons || [];
+        const collectorGap = date < today && (!row || flags.some((flag) => COLLECTOR_FIELDS.has(flag)));
+        const target = allowRecollect && collectorGap ? selectRecollectOwner(linked, key, date, commandsFor) : {};
+        gaps.push({
+          date, missing: !row, ...cause,
+          canRecollect: Boolean(target.owner && !target.existing),
+          ...(target.existing ? { recollectStatus: target.existing.status === "running" ? "running" : "queued" } : {}),
+          ...(allowRecollect && collectorGap && collection === "assigned" && !target.owner ? {
+            recollectBlocked: linked.some((owner) => owner.enabled && !owner.disabled && owner.online && owner.scopedShopCommands)
+              ? "mapping" : "update",
+          } : {}),
+          canFillReviewReceipt: Boolean(allowReviewReceipt && row?.sources?.review === "registry" && flags.includes("review_received_missing")),
+        });
+      }
     }
 
     const incompleteDays = considered.size - completeDays - missingDays;

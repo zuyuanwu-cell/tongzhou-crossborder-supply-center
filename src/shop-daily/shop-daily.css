@@ -719,6 +719,8 @@
 .shop-daily-gap-link svg { flex: none; }
 .shop-daily-gap-link:hover { text-decoration: underline; }
 .shop-daily-gap-link.attention { color: #8a4b08; font-size: 12px; }
+.shop-daily-gap-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-block: 4px; }
+.shop-daily-gap-actions input { max-width: 9rem; }
 .shop-daily-gap-message { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 14px; color: var(--muted, #576b83); }
 
 .shop-daily-table-shell {

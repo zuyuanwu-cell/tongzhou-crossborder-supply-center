@@ -1310,7 +1310,7 @@ class Collector {
       const settings = config.stores[store.storeId] || {};
       const template = this.templateFor(settings, platform);
       const { site } = platform.storeSite(store);
-      const manual = (settings.targets || []).filter((target) => target.shopName || target.shopKey);
+      const manual = (settings.targets || []).filter((target) => target.enabled !== false && (target.shopName || target.shopKey));
       const matched = manual.length ? null : this.matchZhongtaiShop(store.storeName, site, settings.identity, platform.id);
       return {
         storeId: store.storeId,
@@ -1785,7 +1785,7 @@ class Collector {
    * 执行采集。dates：日期数组（所有站点相同）或 null（按各店铺站点时区自动取最近 N 天）。
    * mode：upload（写入中台）| preview（中台试匹配，不写入）| local（只采集不连中台）。
    */
-  async collect({ storeIds = null, dates = null, mode = "upload", refresh = false, repair = false, trigger = "manual", commandId = "", isUnderPressure = () => false, onProgress = () => {} } = {}) {
+  async collect({ storeIds = null, dates = null, mode = "upload", refresh = false, repair = false, trigger = "manual", commandId = "", targetShopKey = "", isUnderPressure = () => false, onProgress = () => {} } = {}) {
     if (this.running) throw new Error("已有采集任务在运行");
     const config = this.config();
     const selectedDates = requestedDates(dates);
@@ -1806,6 +1806,15 @@ class Collector {
       storeIds,
       requireShopeeMapping: trigger === "schedule" && mode === "upload" && (config.zhongtaiShops || []).length > 0,
     });
+    if (targetShopKey) {
+      const item = plan[0];
+      const targets = item?.targets.filter((target) => target.shopKey === targetShopKey) || [];
+      if (mode !== "upload" || selectedDates?.length !== 1 || storeIds?.length !== 1 ||
+        plan.length !== 1 || item.store.enabled === false || targets.length !== 1) {
+        throw new Error("日报补采的店铺映射、启用状态或采集模板已变化，请核对后重试。");
+      }
+      item.targets = targets;
+    }
     validateBackfillScope(selectedDates, plan);
     if (refresh && (mode !== "upload" || !selectedDates || storeIds?.length !== 1 ||
       plan.some(item => item.platform.id !== "shopee" || !item.template.builtin || item.targets.length !== 1))) {

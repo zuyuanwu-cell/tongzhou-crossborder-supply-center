@@ -2,6 +2,7 @@ import React from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import {
   fetchShopDailyReport,
+  recollectShopDailyGap,
   type ShopDailyCoverage,
   type ShopDailyCoverageShop,
   type ShopDailyGap,
@@ -28,20 +29,54 @@ function NodeStatus({ shop }: { shop: ShopDailyCoverageShop }) {
   </>;
 }
 
-function GapStatus({ gap }: { gap: ShopDailyGap }) {
+type ReviewFocus = { shopKey: string; date: string };
+
+function GapStatus({ gap, shopKey, onFillReviewReceipt }: {
+  gap: ShopDailyGap;
+  shopKey: string;
+  onFillReviewReceipt: (focus: ReviewFocus) => void;
+}) {
+  const [requested, setRequested] = React.useState<ShopDailyGap["recollectStatus"]>();
+  const [sending, setSending] = React.useState(false);
+  const [error, setError] = React.useState("");
+  const status = gap.recollectStatus || requested;
+
+  async function recollect() {
+    setSending(true);
+    setError("");
+    try {
+      const result = await recollectShopDailyGap(shopKey, gap.date);
+      setRequested(result.status);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "提交补采失败");
+    } finally {
+      setSending(false);
+    }
+  }
+
   return <>
     <strong>{gap.label}</strong>
     <small>{gap.action}</small>
     {gap.missingFields.length ? <small>缺少 {gap.missingFields.join("、")}</small> : null}
     {gap.failedAt ? <small>异常记录于 {new Date(gap.failedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })}（北京时间）</small> : null}
+    {gap.canRecollect || status || gap.canFillReviewReceipt ? <div className="shop-daily-gap-actions">
+      {status ? <span className="shop-daily-gap-badge assigned" role="status">{status === "running" ? "正在补采" : "补采已排队"}</span>
+        : gap.canRecollect ? <button className="ghost-button" type="button" disabled={sending} onClick={() => void recollect()}>{sending ? "正在提交…" : "立即补采"}</button> : null}
+      {gap.canFillReviewReceipt ? <button className="ghost-button" type="button" onClick={() => onFillReviewReceipt({ shopKey, date: gap.date })}>补录测评实收</button> : null}
+    </div> : null}
+    {gap.recollectBlocked === "update" ? <small>节点更新同舟智数后可直接补采</small> : null}
+    {gap.recollectBlocked === "mapping" ? <small>请在同舟智数重新确认该店的中台映射</small> : null}
+    {status ? <small>完成后可刷新日报查看结果</small> : null}
+    {error ? <small role="alert">{error}</small> : null}
   </>;
 }
 
-export function ShopDailyPending({ coverage, filters, view, initialShop = "" }: {
+export function ShopDailyPending({ coverage, filters, view, initialShop = "", onFillReviewReceipt }: {
   coverage: ShopDailyCoverage;
   filters: ReportFilters;
   view: "shops" | "days";
   initialShop?: string;
+  onFillReviewReceipt: (focus: ReviewFocus) => void;
 }) {
   const causeId = React.useId();
   const [cause, setCause] = React.useState("");
@@ -108,13 +143,13 @@ export function ShopDailyPending({ coverage, filters, view, initialShop = "" }: 
             {expanded === shop.shopKey ? <>
               {!currentDetail?.shops ? <tr><td colSpan={4}>{statusMessage()}</td></tr> : null}
               {currentDetail?.shops?.flatMap(filterGaps).map((gap) => <tr className="day-row" key={gap.date}>
-                <td>{gap.date}</td><td>{gap.missing ? "无日报" : "已有日报待补"}</td><td /><td><GapStatus gap={gap} /></td>
+                <td>{gap.date}</td><td>{gap.missing ? "无日报" : "已有日报待补"}</td><td /><td><GapStatus gap={gap} shopKey={shop.shopKey} onFillReviewReceipt={onFillReviewReceipt} /></td>
               </tr>)}
             </> : null}
           </React.Fragment>) : days.slice(0, limit).map(({ shop, gap }) => <tr key={`${shop.shopKey}-${gap.date}`}>
             <td><strong>{gap.date} · {shop.shopName}</strong></td>
             <td>{gap.missing ? "无日报" : "已有日报待补"}</td>
-            <td><NodeStatus shop={shop} /></td><td><GapStatus gap={gap} /></td>
+            <td><NodeStatus shop={shop} /></td><td><GapStatus gap={gap} shopKey={shop.shopKey} onFillReviewReceipt={onFillReviewReceipt} /></td>
           </tr>)}
         </tbody>
       </table>

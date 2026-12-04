@@ -7870,6 +7870,10 @@ export type ShopDailyGap = ShopDailyGapCause & {
   missing: boolean;
   missingFields: string[];
   failedAt?: string;
+  canRecollect?: boolean;
+  recollectBlocked?: "update" | "mapping";
+  recollectStatus?: "queued" | "running";
+  canFillReviewReceipt?: boolean;
 };
 export type ShopDailyCoverageShop = {
   shopKey: string;
@@ -8040,6 +8044,13 @@ export function fetchShopDailyReport(input: { dateFrom?: string; dateTo?: string
   return requestJson<ShopDailyReportPayload>(`/api/shop-daily-report${query}`, { signal, cache: "no-store" });
 }
 
+export function recollectShopDailyGap(shopKey: string, date: string) {
+  return requestJson<{ ok: boolean; status: "queued" | "running" }>("/api/shop-daily-report/recollect", {
+    method: "POST",
+    body: JSON.stringify({ shopKey, date }),
+  });
+}
+
 export function fetchShopDailyOrders(input: { dateFrom: string; dateTo: string; shopKey: string; platform?: string; search?: string; page?: number; pageSize?: number }, signal?: AbortSignal) {
   const params = new URLSearchParams();
   Object.entries(input).forEach(([key, value]) => {
@@ -8064,6 +8075,13 @@ export function saveShopReviewOrders(rows: Array<Partial<ShopReviewOrder> & { sh
   return requestJson<{ ok: boolean; reviewOrders: ShopReviewOrder[] }>("/api/shop-daily-report/review-orders", {
     method: "POST",
     body: JSON.stringify({ rows }),
+  });
+}
+
+export function fillShopReviewReceipt(id: string, receivedAmount: number) {
+  return requestJson<{ ok: boolean; reviewOrder: ShopReviewOrder }>(`/api/shop-daily-report/review-orders/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ receivedAmount }),
   });
 }
 

@@ -72,4 +72,30 @@ assert.deepEqual(scopedShop.nodes, []);
 assert.equal("failedAt" in scopedShop.gaps[1], false);
 assert.ok(buildShopDailyCoverage({ ...fixtures, includeDetails: false }).shops.every((entry) => !("gaps" in entry)));
 assert.equal(buildShopDailyCoverage({ ...fixtures, report: { ...fixtures.report, filters: { dateFrom: dateTo, dateTo: dateFrom } } }), null);
+const actionRows = rows.concat({
+  ...directory[0], date: third, dataStatus: "incomplete", sources: { review: "registry" },
+  incompleteReasons: ["review_received_missing"],
+});
+const actions = {
+  ...fixtures, allowRecollect: true, allowReviewReceipt: true,
+  report: { ...fixtures.report, rows: actionRows },
+  storeIndex: fixtures.storeIndex.map((store) => ({ ...store, scopedShopCommands: true })),
+};
+const actionDays = (input) => buildShopDailyCoverage(input).shops.find((entry) => entry.shopKey === "good").gaps;
+const [receiptOnly, traffic] = actionDays(actions);
+assert.equal(receiptOnly.canFillReviewReceipt, true);
+assert.equal(receiptOnly.canRecollect, false);
+assert.equal(traffic.canRecollect, true);
+assert.equal(actionDays({ ...actions, allowReviewReceipt: false })[0].canFillReviewReceipt, false);
+assert.equal(actionDays({ ...actions, storeIndex: fixtures.storeIndex })[1].recollectBlocked, "update");
+assert.equal(actionDays({
+  ...actions,
+  storeIndex: actions.storeIndex.map((store) => store.storeId === "s1" ? { ...store, shopKey: "" } : store),
+  mappedShopKey: (_nodeId, storeId) => storeId === "s1" ? "good" : "",
+})[1].recollectBlocked, "mapping");
+const queued = actionDays({ ...actions, activeCommands: () => [{
+  targetShopKey: "good", type: "collect", mode: "upload", dates: [second], storeIds: ["s1"], status: "running",
+}] })[1];
+assert.equal(queued.canRecollect, false);
+assert.equal(queued.recollectStatus, "running");
 console.log("shop daily coverage tests passed");

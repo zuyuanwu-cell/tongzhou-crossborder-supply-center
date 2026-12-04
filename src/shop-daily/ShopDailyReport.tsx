@@ -6,6 +6,7 @@ import {
   deleteShopReviewOrder,
   fetchShopDailyOrders,
   fetchShopDailyReport,
+  fillShopReviewReceipt,
   importShopDailyReport,
   saveShopReviewOrders,
   updateShopFeeRules,
@@ -24,6 +25,7 @@ import "./shop-daily.css";
 
 type Filters = { dateFrom?: string; dateTo?: string; shopKey?: string; projectGroup?: string; country?: string; platform?: string; salesChannel?: string };
 type Section = "report" | "import" | "reviews" | "rules";
+type ReviewFocus = { shopKey: string; date: string };
 type View = "shops" | "days";
 type DataStatus = "complete" | "incomplete";
 const DAY_PAGE_SIZE = 200;
@@ -546,6 +548,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
   const [csvExporting, setCsvExporting] = React.useState(false);
   const [error, setError] = React.useState("");
   const [section, setSection] = React.useState<Section>("report");
+  const [reviewFocus, setReviewFocus] = React.useState<ReviewFocus | null>(null);
   const [view, setView] = React.useState<View>("shops");
   const [dataStatus, setDataStatus] = React.useState<DataStatus>("complete");
   const [showPendingMetrics, setShowPendingMetrics] = React.useState(false);
@@ -1008,7 +1011,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
       <div className="shop-daily-sections" role="tablist">
         <button className={section === "report" ? "active" : ""} type="button" onClick={() => setSection("report")}><Store size={15} />日报</button>
         {permissions.edit ? <button className={section === "import" ? "active" : ""} type="button" onClick={() => setSection("import")}><FileUp size={15} />导入数据</button> : null}
-        {permissions.edit ? <button className={section === "reviews" ? "active" : ""} type="button" onClick={() => setSection("reviews")}><ListChecks size={15} />测评登记 <span>{payload?.reviewOrders.length || 0}</span></button> : null}
+        {permissions.edit ? <button className={section === "reviews" ? "active" : ""} type="button" onClick={() => { setReviewFocus(null); setSection("reviews"); }}><ListChecks size={15} />测评登记 <span>{payload?.reviewOrders.length || 0}</span></button> : null}
         {permissions.cost ? <button className={section === "rules" ? "active" : ""} type="button" onClick={() => setSection("rules")}><Settings size={15} />费率规则 <span>{payload?.rules.length || 0}</span></button> : null}
       </div>
 
@@ -1170,7 +1173,11 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
               </button>
             </div>
 
-            {showPendingReasons && coverage ? <ShopDailyPending key={`${filterKey}-${payload?.generatedAt}-${pendingShop}`} coverage={coverage} filters={reportFilters} view={view} initialShop={pendingShop} /> : <div className="shop-daily-table-wrap">
+            {showPendingReasons && coverage ? <ShopDailyPending
+              key={`${filterKey}-${payload?.generatedAt}-${pendingShop}`}
+              coverage={coverage} filters={reportFilters} view={view} initialShop={pendingShop}
+              onFillReviewReceipt={(focus) => { setReviewFocus(focus); setTableFullscreen(false); setSection("reviews"); }}
+            /> : <div className="shop-daily-table-wrap">
             <table className="shop-daily-table">
               <thead><tr><th className="sticky">{view === "shops" ? "店铺" : "日期 / 店铺"}</th>{headCells}{view === "days" && permissions.edit ? <th /> : null}</tr></thead>
               <tbody>
@@ -1253,7 +1260,8 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
       ) : section === "import" && permissions.edit ? (
         <ImportPanel payload={payload} onImported={load} />
       ) : section === "reviews" && permissions.edit ? (
-        <ReviewPanel payload={payload} onChanged={load} />
+        <ReviewPanel key={reviewFocus ? `${reviewFocus.shopKey}|${reviewFocus.date}` : "all-reviews"}
+          payload={payload} onChanged={load} focus={reviewFocus} onBack={() => { setReviewFocus(null); setSection("report"); }} />
       ) : section === "rules" && permissions.cost ? (
         <RulesPanel payload={payload} onSaved={load} />
       ) : null}
@@ -1487,14 +1495,38 @@ function ImportPanel({ payload, onImported }: { payload: ShopDailyReportPayload 
   );
 }
 
-function ReviewPanel({ payload, onChanged }: { payload: ShopDailyReportPayload | null; onChanged: () => Promise<void> }) {
+function ReviewPanel({ payload, onChanged, focus, onBack }: {
+  payload: ShopDailyReportPayload | null;
+  onChanged: () => Promise<void>;
+  focus: ReviewFocus | null;
+  onBack: () => void;
+}) {
   const today = new Date();
   const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
   const [draft, setDraft] = React.useState({ shopKey: "", date: todayKey, orderNo: "", amount: "", receivedAmount: "", quantity: "1", note: "" });
   const [busy, setBusy] = React.useState(false);
   const [message, setMessage] = React.useState("");
+  const [receipt, setReceipt] = React.useState<{ id: string; amount: string } | null>(null);
   const shops = payload?.options.shops || [];
   const shopLabel = new Map(shops.map((shop) => [shop.value, shop.label]));
+  const reviews = (payload?.reviewOrders || []).filter((row) => !focus || (row.shopKey === focus.shopKey && row.date === focus.date));
+  const receiptAmount = receipt?.amount.trim() ? Number(receipt.amount) : NaN;
+
+  async function saveReceipt() {
+    if (!receipt || !Number.isFinite(receiptAmount) || receiptAmount < 0) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      await fillShopReviewReceipt(receipt.id, receiptAmount);
+      setReceipt(null);
+      setMessage("已补录实际收款。");
+      await onChanged();
+    } catch (requestError) {
+      setMessage(requestError instanceof Error ? requestError.message : "补录失败");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function save() {
     setBusy(true);
@@ -1532,6 +1564,10 @@ function ReviewPanel({ payload, onChanged }: { payload: ShopDailyReportPayload |
 
   return (
     <div className="shop-daily-panel">
+      {focus ? <div className="shop-daily-gap-actions">
+        <button className="ghost-button" type="button" onClick={onBack}>返回待补数据</button>
+        <strong>补录测评实收 · {focus.date} · {shopLabel.get(focus.shopKey) || reviews[0]?.shopName || focus.shopKey}</strong>
+      </div> : <>
       <p className="shop-daily-hint">登记测评订单后，系统会从支付金额和订单数里扣除，并按「差额 + 数量 × 单位成本」计入测评成本。测评金额留空时，自动取中台同订单号的金额。某店某天有登记时，以登记为准，不再使用导入表里的测评列。</p>
       <div className="shop-daily-review-form">
         <label><span>店铺</span><select value={draft.shopKey} onChange={(event) => setDraft({ ...draft, shopKey: event.target.value })}><option value="">选择店铺</option>{shops.map((shop) => <option key={shop.value} value={shop.value}>{shop.label}{shop.platform ? ` · ${shop.platform}` : ""}</option>)}</select></label>
@@ -1543,27 +1579,40 @@ function ReviewPanel({ payload, onChanged }: { payload: ShopDailyReportPayload |
         <label className="wide"><span>备注</span><input value={draft.note} onChange={(event) => setDraft({ ...draft, note: event.target.value })} /></label>
         <button className="sync-button" type="button" disabled={busy || !draft.shopKey || !draft.date} onClick={() => void save()}><Plus size={15} />登记</button>
       </div>
-      {message ? <span className="shop-daily-message">{message}</span> : null}
+      </>}
+      {message ? <span className="shop-daily-message" role="status">{message}</span> : null}
       <div className="shop-daily-table-wrap">
         <table className="shop-daily-table compact">
           <thead><tr><th>日期</th><th>店铺</th><th>订单号</th>{payload?.permissions.revenue ? <><th>测评金额</th><th>实际收款</th></> : null}<th>数量</th><th>备注</th><th>登记人</th><th /></tr></thead>
           <tbody>
-            {(payload?.reviewOrders || []).map((row) => (
+            {reviews.map((row) => (
               <tr key={row.id}>
                 <td>{row.date}</td>
                 <td>{shopLabel.get(row.shopKey) || row.shopName || row.shopKey}</td>
                 <td>{row.orderNo || "—"}</td>
                 {payload?.permissions.revenue ? <td className="num">{row.amount === null ? <span className="muted">自动取订单</span> : fmtNum(row.amount)}</td> : null}
-                {payload?.permissions.revenue ? <td className="num">{row.receivedAmount === null ? <span className="muted">未填</span> : fmtNum(row.receivedAmount)}</td> : null}
+                {payload?.permissions.revenue ? <td className="num">
+                  {focus && receipt?.id === row.id ? <div className="shop-daily-gap-actions">
+                    <input aria-label="实际收款（本币）" type="number" min="0" step="any" value={receipt.amount}
+                      disabled={busy} onChange={(event) => setReceipt({ ...receipt, amount: event.target.value })} />
+                    <button className="ghost-button" type="button" disabled={busy || !Number.isFinite(receiptAmount) || receiptAmount < 0}
+                      onClick={() => void saveReceipt()}>保存</button>
+                    <button className="ghost-button" type="button" disabled={busy} onClick={() => setReceipt(null)}>取消</button>
+                  </div> : row.receivedAmount === null ? <span className="muted">未填</span> : fmtNum(row.receivedAmount)}
+                </td> : null}
                 <td className="num">{row.quantity}</td>
                 <td>{row.note}</td>
                 <td>{row.createdBy}</td>
-                <td><button className="shop-daily-icon" type="button" title="删除" onClick={() => void remove(row.id)}><Trash2 size={14} /></button></td>
+                <td>{focus ? row.receivedAmount === null && receipt?.id !== row.id && payload?.permissions.revenue ?
+                  <button className="ghost-button" type="button" disabled={busy} onClick={() => {
+                    setMessage(""); setReceipt({ id: row.id, amount: "" });
+                  }}>录入实收</button> : null
+                  : <button className="shop-daily-icon" type="button" title="删除" onClick={() => void remove(row.id)}><Trash2 size={14} /></button>}</td>
               </tr>
             ))}
           </tbody>
         </table>
-        {!payload?.reviewOrders.length ? <div className="shop-daily-empty"><p>当前日期范围内没有测评登记。</p></div> : null}
+        {!reviews.length ? <div className="shop-daily-empty"><p>{focus ? "该店当天没有测评登记。" : "当前日期范围内没有测评登记。"}</p></div> : null}
       </div>
     </div>
   );

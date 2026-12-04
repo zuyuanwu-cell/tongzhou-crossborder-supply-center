@@ -203,7 +203,14 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
         command.finishedAt = isoNow();
       }
     }
-    if (node.commands.length > MAX_COMMANDS_PER_NODE) node.commands = node.commands.slice(-MAX_COMMANDS_PER_NODE);
+    let excess = node.commands.length - MAX_COMMANDS_PER_NODE;
+    if (excess > 0) {
+      node.commands = node.commands.filter((command) => {
+        if (!excess || !COMMAND_FINAL_STATUSES.has(command.status)) return true;
+        excess -= 1;
+        return false;
+      });
+    }
   }
 
   function reconcileRunning(node, receivedCommands = new Set()) {
@@ -356,6 +363,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
       if (Array.isArray(payload.platforms)) node.platforms = payload.platforms.map((item) => text(item, 30)).filter(Boolean).slice(0, 10);
       node.status = {
         commandProtocol: payload.commandProtocol === 1 ? 1 : 0,
+        scopedShopCommands: payload.scopedShopCommands === true,
         running: Boolean(payload.running),
         currentRun: payload.currentRun && typeof payload.currentRun === "object" ? {
           id: text(payload.currentRun.id, 80),
@@ -408,9 +416,9 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
         }
       }
       if (payload.running === false || (payload.running === true && node.status.currentRun?.id)) reconcileRunning(node, received);
-      const commands = node.commands.filter((command) => command.status === "pending" || (
-        receiptProtocol && command.status === "delivered" && !received.has(command.id) &&
-        now() - (Date.parse(command.deliveredAt || command.createdAt) || 0) >= COMMAND_RECEIPT_LEASE_MS
+      const commands = node.commands.filter((command) => (!command.targetShopKey || node.status.scopedShopCommands) && (
+        command.status === "pending" || (receiptProtocol && command.status === "delivered" && !received.has(command.id) &&
+          now() - (Date.parse(command.deliveredAt || command.createdAt) || 0) >= COMMAND_RECEIPT_LEASE_MS)
       ));
       for (const command of commands) {
         command.status = "delivered";
@@ -420,8 +428,9 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
       return {
         node: { id: node.id, name: nodeDisplayName(node), autoClosePendingWindow: node.autoClosePendingWindow === true },
         schedule: node.schedule,
-        commands: commands.map(({ id, type, storeIds, dates, mode, refresh, fromRunId, source, note }) => ({
+        commands: commands.map(({ id, type, storeIds, dates, mode, refresh, fromRunId, source, note, targetShopKey }) => ({
           id, type, storeIds, dates, mode, ...(refresh === true ? { refresh: true } : {}), fromRunId, source: source || "", note: note || "",
+          ...(targetShopKey ? { targetShopKey } : {}),
         })),
         serverTime: isoNow(),
       };
@@ -523,7 +532,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
       return true;
     },
 
-    createCommand(nodeId, { type = "collect", storeIds = null, dates = null, mode = "upload", refresh = false, fromRunId = "", createdBy = "", source = "", note = "" } = {}) {
+    createCommand(nodeId, { type = "collect", storeIds = null, dates = null, mode = "upload", refresh = false, fromRunId = "", createdBy = "", source = "", note = "", targetShopKey = "" } = {}) {
       const node = nodeOrThrow(nodeId);
       if (!COMMAND_TYPES.has(type)) {
         const error = new Error("不支持的命令。");
@@ -535,11 +544,24 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
         error.statusCode = 409;
         throw error;
       }
+      if (targetShopKey && (!node.status?.scopedShopCommands || type !== "collect" || mode !== "upload" ||
+        !Array.isArray(storeIds) || storeIds.length !== 1 || !text(storeIds[0], 40) ||
+        !Array.isArray(dates) || dates.length !== 1 || !isDate(dates[0]))) {
+        const error = new Error("按日报补采需要支持该操作的采集节点，以及一家明确映射的店铺和一天日期。");
+        error.statusCode = 409;
+        throw error;
+      }
       if (refresh === true && (type !== "collect" || mode !== "upload" || !Array.isArray(storeIds) ||
         storeIds.length !== 1 || !text(storeIds[0], 40) || !Array.isArray(dates) ||
         !dates.length || dates.length > 62 || !dates.every(isDate))) {
         const error = new Error("历史重新采集需要明确指定一家店铺及日期，并使用写入模式。");
         error.statusCode = 400;
+        throw error;
+      }
+      expireCommands(node);
+      if (node.commands.length >= MAX_COMMANDS_PER_NODE && node.commands.every((command) => !COMMAND_FINAL_STATUSES.has(command.status))) {
+        const error = new Error("该节点的采集队列已满，请等待现有任务执行后再补采。");
+        error.statusCode = 429;
         throw error;
       }
       const command = {
@@ -549,6 +571,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
         dates: Array.isArray(dates) && dates.length ? dates.filter(isDate).slice(0, 62) : null,
         mode: mode === "preview" ? "preview" : "upload",
         ...(refresh === true ? { refresh: true } : {}),
+        ...(targetShopKey ? { targetShopKey: text(targetShopKey, 200) } : {}),
         fromRunId: text(fromRunId, 80),
         createdBy: text(createdBy, 80),
         source: text(source, 20),
@@ -585,7 +608,11 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
         throw error;
       }
       const original = node.commands.find(command => command.id === run.commandId);
-      return this.createCommand(nodeId, { type: "collect", storeIds: targets, dates: run.dates, mode: run.mode === "preview" ? "preview" : "upload", refresh: original?.refresh === true, fromRunId: runId, createdBy });
+      return this.createCommand(nodeId, {
+        type: "collect", storeIds: targets, dates: run.dates, mode: run.mode === "preview" ? "preview" : "upload",
+        refresh: original?.refresh === true, fromRunId: runId, createdBy,
+        targetShopKey: original?.targetShopKey, source: original?.targetShopKey ? original.source : "",
+      });
     },
 
     /** 所有节点上报的紫鸟店铺（带节点在线状态），数据质量用它找「哪个节点负责哪个店铺」。 */
@@ -601,6 +628,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
             online: summary.online,
             disabled: summary.disabled,
             running: summary.running,
+            scopedShopCommands: node.status?.scopedShopCommands === true,
             nodeFailure: summary.health?.nodeFailure && now() - Date.parse(summary.health.nodeFailure.at) < NODE_FAILURE_COOLDOWN_MS ? summary.health.nodeFailure : null,
             lastSeenAt: summary.lastSeenAt,
           });
