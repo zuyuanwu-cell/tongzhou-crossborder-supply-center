@@ -162,6 +162,7 @@ class ZiniaoCli {
     this.extraEnv = extraEnv;
     this.execStyle = null; // { command: "page"|"automation", flag: "--script", wrap: "expr"|"return" }
     this.helpCache = new Map();
+    this.spawnCount = 0;
   }
 
   get path() {
@@ -185,6 +186,7 @@ class ZiniaoCli {
         windowsHide: true,
         env: { ...process.env, ...this.extraEnv, NO_COLOR: "1" },
       });
+      this.spawnCount += 1;
       let stdout = "";
       let stderr = "";
       let finished = false;
@@ -282,11 +284,26 @@ class ZiniaoCli {
         code: "INVALID_NATIVE_CLICK",
       });
     }
-    return this.invokeZclaw("click_element", {
-      storeId: String(storeId),
-      selector: String(selector),
-      hint: String(hint || ""),
-    }, { timeoutMs });
+    return this.clickPageSelector(String(storeId), String(selector), hint, timeoutMs);
+  }
+
+  async clickPageSelector(storeId, selector, hint, timeoutMs) {
+    if (this.pageClickSupported !== false) {
+      try {
+        const result = await this.run(
+          ["page", "click", "--store-id", storeId, "--selector", selector, "--timeout", String(timeoutMs)],
+          { timeoutMs: timeoutMs + 30000, retries: 0 },
+        );
+        this.pageClickSupported = true;
+        return result;
+      } catch (error) {
+        // Fall back only when the CLI rejected the command before any click.
+        const detail = [error?.message, error?.stderr, error?.stdout].filter(Boolean).join("\n");
+        if (!/unknown command\s+["']?click|unknown flag:?\s+--(?:selector|timeout)/i.test(detail)) throw error;
+        this.pageClickSupported = false;
+      }
+    }
+    return this.invokeZclaw("click_element", { storeId, selector, hint: String(hint || "") }, { timeoutMs });
   }
 
   async help(sub) {
@@ -353,29 +370,47 @@ class ZiniaoCli {
     if (!IS_WIN) return null;
     const id = String(storeId);
     if (!/^[a-zA-Z0-9_-]{1,40}$/.test(id)) throw new Error("店铺 ID 无法用于进程状态核对");
+    // The Windows Script Host avoids starting PowerShell for every process
+    // check. Keep CIM as a fallback on machines that disable VBScript.
+    const systemDirectory = path.join(process.env.SystemRoot || "C:\\Windows", "System32");
+    const native = await this.runWindowProbe(path.join(systemDirectory, "cscript.exe"), [
+      "//Nologo", path.join(__dirname, "ziniao-window-state.vbs"), id,
+    ], 10000);
+    if (native.status === "open" || native.status === "closed") return native.status === "open";
+
     // On Windows, every store has a distinct Chromium profile. ZClaw page
     // commands can start the store and are unsuitable for checking closure.
     const script = String.raw`
 $ErrorActionPreference = 'Stop'
-$processes = @(Get-CimInstance Win32_Process -Filter "Name='ziniaobrowser.exe'")
-if ($processes | Where-Object { -not $_.CommandLine }) { throw 'Unreadable Ziniao process' }
+$processes = @(Get-CimInstance -Query "SELECT CommandLine FROM Win32_Process WHERE Name='ziniaobrowser.exe'" -OperationTimeoutSec 8)
 $active = $processes | Where-Object {
   $_.CommandLine -notmatch '(?:^|\s)--type=' -and
   $_.CommandLine -match '(?:^|\s)--user-data-dir=(?:"[^"]*[\\/]chrome_${id}"|\S*[\\/]chrome_${id})(?:\s|$)'
 }
-if ($active) { 'open' } else { 'closed' }
+if ($active) { 'open' }
+elseif ($processes | Where-Object { [string]::IsNullOrWhiteSpace($_.CommandLine) }) { 'unreadable' }
+else { 'closed' }
 `;
-    const bin = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-    return new Promise((resolve, reject) => {
-      execFile(bin, ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
-        { windowsHide: true, timeout: 8000 }, (error, stdout) => {
-          const status = stdout.trim();
-          if (error || !["open", "closed"].includes(status)) {
-            reject(new ZiniaoError("无法读取紫鸟店铺进程状态", { code: "WINDOW_UNCONFIRMED" }));
-            return;
-          }
-          resolve(status === "open");
-        });
+    const fallback = await this.runWindowProbe(
+      path.join(systemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
+      18000,
+    );
+    if (fallback.status === "open" || fallback.status === "closed") return fallback.status === "open";
+    throw new ZiniaoError(`无法读取紫鸟店铺进程状态（${native.reason} / ${fallback.reason}）`, { code: "WINDOW_UNCONFIRMED" });
+  }
+
+  runWindowProbe(bin, args, timeout) {
+    return new Promise((resolve) => {
+      execFile(bin, args, { windowsHide: true, timeout }, (error, stdout) => {
+        if (error) {
+          const reason = error.killed || error.code === "ETIMEDOUT" ? "查询超时" : `查询失败 ${error.code || "未知"}`;
+          resolve({ reason });
+          return;
+        }
+        const status = stdout.trim();
+        resolve({ status, reason: status === "unreadable" ? "存在无法识别的浏览器进程" : "查询结果无效" });
+      });
     });
   }
 
@@ -475,7 +510,20 @@ if ($active) { 'open' } else { 'closed' }
    * 运行一段异步页面代码（函数体，可 await，最终 return 一个可 JSON 化的值）。
    * 先启动、写入 window.__tzJobs[id]，再轮询读取，兼容 CLI 不等待 Promise 的情况。
    */
-  async runInPage(storeId, asyncBody, { timeoutMs = 90000, pollMs = 1000 } = {}) {
+  async runInPage(storeId, asyncBody, { timeoutMs = 90000, pollMs = 1000, synchronous = false } = {}) {
+    if (synchronous) {
+      const script = `(function(){
+        try {
+          const value = (function(){${asyncBody}\n})();
+          return "TZJSON:" + JSON.stringify({ value });
+        } catch (error) {
+          return "TZJSON:" + JSON.stringify({ error: String(error && error.stack || error) });
+        }
+      })()`;
+      const state = await this.evaluate(storeId, script, { timeoutMs });
+      if (state?.error) throw new ZiniaoError(`页面脚本出错：${String(state.error).slice(0, 300)}`, { type: "exec", code: "PAGE_SCRIPT_ERROR" });
+      return state?.value;
+    }
     const id = `j${Date.now().toString(36)}${crypto.randomBytes(3).toString("hex")}`;
     const starter = `(function(){var w=window;w.__tzJobs=w.__tzJobs||{};w.__tzJobs[${JSON.stringify(id)}]={done:false};`
       + `(async function(){${asyncBody}\n})().then(function(v){w.__tzJobs[${JSON.stringify(id)}]={done:true,value:v};},`

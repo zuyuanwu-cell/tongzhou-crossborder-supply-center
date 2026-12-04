@@ -314,7 +314,7 @@ const nativeSelectorsFor = (element, marker) => {
     const value = String(element && element.getAttribute(name) || "").trim();
     if (!value || !/^[a-z0-9_.:-]+$/i.test(value)) return;
     const selector = '[' + name + '="' + value + '"]';
-    const matches = Array.from(document.querySelectorAll(selector) || []).filter(visible);
+    const matches = document.querySelectorAll(selector);
     if (matches.length === 1 && matches[0] === element) selectors.push(selector);
   };
   addStableAttribute("elementtiming");
@@ -324,7 +324,7 @@ const nativeSelectorsFor = (element, marker) => {
   const type = String(element && (element.type || element.getAttribute("type")) || "").toLowerCase();
   if (tag && type) {
     const typed = tag + '[type="' + type + '"]';
-    const matches = Array.from(document.querySelectorAll(typed) || []).filter(visible);
+    const matches = document.querySelectorAll(typed);
     if (matches.length === 1 && matches[0] === element) selectors.push(typed);
   }
   element.setAttribute("data-tz-login-target", marker);

@@ -66,33 +66,68 @@ function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "tzzs-test-"));
 }
 
-test("紫鸟原生点击只透传店铺、临时选择器和提示，不接触登录凭据", async () => {
+test("紫鸟原生点击走页面命令，旧命令只在 CLI 不支持时回退", async () => {
   const cli = new ZiniaoCli();
-  let invocation = null;
-  cli.invokeZclaw = async (tool, args, options) => {
-    invocation = { tool, args, options };
+  const calls = [];
+  let clickError = null;
+  cli.run = async (args, options) => {
+    calls.push({ args, options });
+    if (clickError) throw clickError;
     return { ok: true };
   };
-
-  await cli.clickElement({
+  cli.invokeZclaw = async (tool, args, options) => {
+    calls.push({ tool, args, options });
+    return { ok: true };
+  };
+  const click = {
     storeId: "store-1",
     selector: '[data-tz-login-target="login-button"]',
     hint: "Shopee 登录按钮",
-  }, { timeoutMs: 12345 });
+  };
 
-  assert.deepEqual(invocation, {
+  await cli.clickElement(click, { timeoutMs: 12345 });
+  assert.deepEqual(calls.pop(), {
+    args: ["page", "click", "--store-id", click.storeId, "--selector", click.selector, "--timeout", "12345"],
+    options: { timeoutMs: 42345, retries: 0 },
+  });
+  clickError = Object.assign(new Error("Element could not be located"), { code: "ELEMENT_NOT_FOUND" });
+  await assert.rejects(() => cli.clickElement(click), clickError);
+  assert.equal(calls.length, 1, "failed click must not be replayed through the legacy command");
+
+  clickError = new Error('unknown command "click" for "ziniao-cli page"');
+  await cli.clickElement(click, { timeoutMs: 12345 });
+  assert.deepEqual(calls.pop(), {
     tool: "click_element",
-    args: {
-      storeId: "store-1",
-      selector: '[data-tz-login-target="login-button"]',
-      hint: "Shopee 登录按钮",
-    },
+    args: click,
     options: { timeoutMs: 12345 },
   });
+  const prior = calls.length;
+  await cli.clickElement(click);
+  assert.equal(calls.length, prior + 1, "known legacy CLI does not probe page click again");
   assert.throws(
     () => cli.clickElement({ storeId: "", selector: "" }),
     (error) => error.code === "INVALID_NATIVE_CLICK",
   );
+});
+
+test("同步页面探测只执行一次命令，保留结构化值和脚本报错", async () => {
+  const cli = new ZiniaoCli();
+  let calls = 0;
+  cli.evaluate = async (storeId, script) => {
+    assert.equal(storeId, "store-1");
+    calls += 1;
+    return decodeMarked(require("node:vm").runInNewContext(script));
+  };
+  assert.deepEqual(await cli.runInPage("store-1", 'return { href: "https://example.test", ready: true };', { synchronous: true }), {
+    href: "https://example.test",
+    ready: true,
+  });
+  assert.equal(calls, 1);
+  await assert.rejects(
+    cli.runInPage("store-1", 'throw new Error("page failed")', { synchronous: true }),
+    { code: "PAGE_SCRIPT_ERROR", message: /page failed/ },
+  );
+  assert.equal(calls, 2);
 });
 
 test("Shopee 58-column reports produce a complete bounded header diagnostic", () => {
@@ -923,19 +958,36 @@ test("采集断点：已成功上传的店铺日期不会重新打开紫鸟或�
     },
   });
   const collector = new Collector({ cli: noCollectionCli, store, zhongtaiFactory: () => ({}) });
-  const result = await collector.collectStore({
+  const target = {
     store: { storeId: "store-done", storeName: "已完成店铺" },
     targets: [{ id: "target-done", shopName: "已完成店铺", shopKey: "shop-done", country: "ID" }],
     template: {},
     platform: {},
     origin: "https://seller.shopee.co.id",
-  }, {
+  };
+  const request = {
     dates: { ID: ["2026-10-03"] },
     mode: "upload",
-  });
+  };
+  const result = await collector.collectStore(target, request);
   assert.equal(result.ok, true);
   assert.equal(result.rows.length, 0);
   assert.equal(result.skippedCheckpoints, 1);
+  await assert.rejects(collector.collectStore(target, { ...request, refresh: true }), /windowIsOpen/);
+  assert.equal(store.collectionCheckpoints()[checkpointKey]?.runId, "run-done");
+});
+
+test("Shopee 历史取消数必须覆盖目标日期的完整小时并与总数相符", () => {
+  const { parseHistoricalCancelledOrders } = require("../core/platforms/shopee");
+  const day = placeholderValues({ date: "2026-11-01", site: "MY" });
+  const points = Array.from({ length: 24 }, (_, hour) => ({ timestamp: Number(day.startTs) + hour * 3600, value: hour === 14 ? 2 : 0 }));
+  const result = (value, series = points) => ({ result: { cancelled_orders: { value, points: series } } });
+  assert.equal(parseHistoricalCancelledOrders(result(2), day, 26), 2);
+  assert.equal(parseHistoricalCancelledOrders(result(0, points.map(point => ({ ...point, value: 0 }))), day, 26), 0);
+  assert.equal(parseHistoricalCancelledOrders(result(2, points.slice(1)), day, 26), null);
+  assert.equal(parseHistoricalCancelledOrders(result(2), placeholderValues({ date: "2026-11-02", site: "MY" }), 26), null);
+  assert.equal(parseHistoricalCancelledOrders(result(3), day, 26), null);
+  assert.equal(parseHistoricalCancelledOrders(result(2), day, 1), null);
 });
 
 test("定时：到点触发一次、错过 2 小时内补跑、不重复", () => {
@@ -1041,6 +1093,29 @@ test("紫鸟批次预检复查一次，重复跨店 CDP 错误暂停余下店铺
   assert.equal(stopped.nodeFailure.failureCategory, "browser_session");
   assert.deepEqual(attempted, ["alpha", "bravo"]);
   assert.equal(stopped.stores[2].failureCategory, "deferred");
+});
+
+test("定时写入跳过未绑定的 Shopee 店铺，已绑定和单店预览仍可执行", async () => {
+  const store = new ConfigStore(tempDir());
+  store.update((config) => {
+    config.storeCache = [
+      { storeId: "mapped", storeName: "Known Shop", platformName: "Shopee-印尼-本土" },
+      { storeId: "unmapped", storeName: "Unbound Shop", platformName: "Shopee-印尼-本土" },
+    ];
+    config.zhongtaiShops = [{ shopKey: "known", shopName: "Known Shop", platform: "shopee", countryCode: "ID" }];
+  });
+  const attempted = [];
+  const collector = new Collector({ store, cli: { probeBridge: async () => {} } });
+  collector.collectStore = async ({ store: shop }) => {
+    attempted.push(shop.storeId);
+    return { rows: [], issues: [] };
+  };
+  const schedule = await collector.collect({ trigger: "schedule", mode: "upload" });
+  assert.equal(schedule.status, "partial");
+  assert.equal(schedule.stores.find(({ storeId }) => storeId === "unmapped").failureCategory, "mapping");
+  assert.deepEqual(attempted, ["mapped"]);
+  await collector.collect({ storeIds: ["unmapped"], mode: "preview" });
+  assert.deepEqual(attempted, ["mapped", "unmapped"]);
 });
 
 test("取值：缺字段与比例换算", () => {
@@ -1160,6 +1235,15 @@ test("零配置：识别站点、内置模板取值、自动对应中台店铺",
     null,
     "同分候选必须交给用户确认，不能静默串店",
   );
+});
+
+test("Shopee 补采可以区分新旧日报采集断点", () => {
+  const store = new ConfigStore(tempDir());
+  store.markCollectionCheckpoints([{ key: "legacy" }, { key: "v3", templateVersion: 3 }, { key: "v4", templateVersion: 4 }]);
+  assert.equal(store.hasCollectionCheckpoint("legacy"), true);
+  assert.equal(store.hasCollectionCheckpoint("legacy", 4), false);
+  assert.equal(store.hasCollectionCheckpoint("v3", 4), false);
+  assert.equal(store.hasCollectionCheckpoint("v4", 4), true);
 });
 
 test("Shopee 取消订单只读取已确认订单口径的关键指标", async () => {

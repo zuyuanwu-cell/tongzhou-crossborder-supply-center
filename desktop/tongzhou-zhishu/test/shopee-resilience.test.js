@@ -278,6 +278,27 @@ test("Shopee 登录原生点击可在稳定选择器失效后自动回退临时�
   assert.equal(info.href, "https://seller.shopee.co.id/portal/sale/order");
 });
 
+test("Shopee 登录按钮在当前页均未定位时保留分类且不重启浏览器", async () => {
+  const clicked = [];
+  const collector = new Collector({
+    cli: {
+      clickElement: async ({ selector }) => {
+        clicked.push(selector);
+        throw Object.assign(new Error("Element could not be located"), { code: "ELEMENT_NOT_FOUND" });
+      },
+      runInPage: async (_storeId, body) => body.includes("TZ_SHOPEE_LOGIN_RECOVERY")
+        ? { attempted: true, method: "login-button", nativeSelectors: ["#login", "button[type=submit]"] }
+        : { href: "https://seller.shopee.co.id/account/signin", title: "Login", text: "Login" },
+    },
+    store: storeStub(),
+  });
+  await assert.rejects(
+    collector.ensurePage("store-login-missing", shopee, "https://seller.shopee.co.id/portal/sale/order"),
+    { code: "ELEMENT_NOT_FOUND", stage: "page_ready", retryable: false },
+  );
+  assert.deepEqual(clicked, ["#login", "button[type=submit]"]);
+});
+
 test("Shopee 已登录页面首次 CDP 瞬断时原位重附着，不关闭店铺窗口", async () => {
   let pageReads = 0;
   const storeActions = [];

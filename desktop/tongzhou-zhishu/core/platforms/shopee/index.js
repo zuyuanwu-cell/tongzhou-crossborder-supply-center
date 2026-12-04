@@ -32,6 +32,28 @@ const DISCOVERY_PAGES = Object.freeze([
 
 const API_PATTERN = "/api/(mydata|pas)/";
 
+const historyCancellationEndpoint = Object.freeze({
+  id: "orderPerformance",
+  label: "商业分析·已确认订单取消数",
+  method: "GET",
+  url: "{origin}/api/mydata/dashboard/order-performance/?start_time={startTs}&end_time={endTsNext}&period=day&fetag=fetag&order_type=confirmed",
+  body: null,
+  headers: {},
+  optional: true,
+});
+
+function parseHistoricalCancelledOrders(result, day, confirmed) {
+  const count = result?.result?.cancelled_orders;
+  if (!Number.isSafeInteger(confirmed) || !Number.isSafeInteger(count?.value) || count.value < 0 ||
+    count.value > confirmed || !Array.isArray(count.points)) return null;
+  const start = Number(day.startTs);
+  const end = Number(day.endTsNext);
+  const hours = (end - start) / 3600;
+  if (hours !== count.points.length || !hours || !count.points.every((point, index) =>
+    point?.timestamp === start + index * 3600 && Number.isSafeInteger(point.value) && point.value >= 0)) return null;
+  return count.points.reduce((sum, point) => sum + point.value, 0) === count.value ? count.value : null;
+}
+
 /** 紫鸟店铺是否为 Shopee：紫鸟平台名形如「Shopee-印尼-本土」。 */
 function matchStore(store) {
   return /shopee|虾皮/i.test(String(store.platformName || ""));
@@ -216,6 +238,8 @@ module.exports = {
   builtinTemplates,
   identityRequests,
   parseIdentity,
+  historyCancellationEndpoint,
+  parseHistoricalCancelledOrders,
   defaultTemplateId: BUILTIN_LOCAL.id,
   shopIdHint: "CNSC 多站点时填写 Shopee 店铺 ID（卖家中心地址栏 cnsc_shop_id= 后面的数字）",
 };
