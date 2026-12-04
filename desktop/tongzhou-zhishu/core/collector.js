@@ -81,7 +81,7 @@ function classifyFailure(error) {
   if (codes.includes("BRIDGE_UNAVAILABLE") || /无法连接紫鸟浏览器\s*Bridge/i.test(message)) return "bridge";
   if (codes.includes("WINDOW_UNCONFIRMED")) return "window";
   if (codes.includes("STORE_ALREADY_OPEN")) return "preopened";
-  if (/未绑定设备|错误码[:：]?\s*104/i.test(message)) return "device";
+  if (/未绑定设备|待绑定设备|错误码[:：]?\s*104/i.test(message)) return "device";
   if (codes.includes("STORE_MAPPING_REQUIRED") || /mapping|required.*shop|店铺.*映射|映射.*店铺/i.test(message)) return "mapping";
   // 业务脚本抛出的 429 也可能被 ZClaw 包成 PAGE_SCRIPT_ERROR，必须优先进入全局限流熔断。
   if (codes.includes("SHOPEE_RATE_LIMIT") || /HTTP\s*429|rate.?limit|限流/i.test(message)) return "rate_limit";
@@ -1396,6 +1396,14 @@ class Collector {
     }
     let lease = null;
     let stage = "window_open";
+    let phaseStarted = performance.now();
+    const phaseTimes = {};
+    const setStage = (next) => {
+      const now = performance.now();
+      phaseTimes[stage] = (phaseTimes[stage] || 0) + now - phaseStarted;
+      phaseStarted = now;
+      stage = next;
+    };
     try {
       onProgress({ storeId: store.storeId, phase: "preflight", message: `${store.storeName}：预检模板、店铺映射与历史断点` });
       onProgress({ storeId: store.storeId, phase: "open", message: `打开 ${store.storeName}` });
@@ -1409,9 +1417,9 @@ class Collector {
       } else {
         await this.openAt(store.storeId, page);
       }
-      stage = "page_ready";
+      setStage("page_ready");
       await this.ensurePage(store.storeId, platform, page);
-      stage = "collection";
+      setStage("collection");
       onProgress({ storeId: store.storeId, phase: "preflight", message: `${store.storeName}：紫鸟网络、CDP、卖家中心页面与登录态正常` });
       let pageIdentity = null;
       if (platform.identityPageBody && platform.parsePageIdentity) {
@@ -1488,7 +1496,7 @@ class Collector {
             storeId: store.storeId, targetId: targetForOrderReport.id, country: targetForOrderReport.country, date,
           })));
       if (shouldFetchShopeeReport && !enrichShopeeOrders && !refresh) {
-        stage = "order_report";
+        setStage("order_report");
         const target = targets[0];
         const targetDates = pendingDates.get(target.id) || [];
         try {
@@ -1512,7 +1520,7 @@ class Collector {
           }
         }
       }
-      stage = "build_rows";
+      setStage("build_rows");
       for (const target of targets) {
         const info = siteInfo(target.country);
         const targetDates = pendingDates.get(target.id) || [];
@@ -1654,21 +1662,27 @@ class Collector {
       }
       const screenshots = [];
       if (targets.length === 1 && platform.pageCheck && this.config().quality?.pageCheck !== false) {
+        setStage("page_check");
         await this.pageCheck({ store, target: targets[0], platform, origin, rows, issues, screenshots, onProgress });
       }
       return { ok: true, rows, issues, screenshots, skippedCheckpoints };
     } catch (error) {
       error.stage ||= stage;
       if (lease?.instance && runId && !this.cancelRequested) {
+        setStage("failure_screenshot");
         await this.captureFailureEvidence({ lease, runId, targets, pendingDates, error });
       }
       throw error;
     } finally {
       if (lease && this.windowLease === lease) {
+        setStage("window_close");
         try {
           if (lease.closeFailed) throw collectionError("WINDOW_UNCONFIRMED", `${lease.storeName}：恢复连接时未能关闭窗口`, "window_close");
-          if (!lease.owned) throw collectionError("WINDOW_UNCONFIRMED", `${lease.storeName}：窗口归属未确认`, "window_open");
-          await this.closeCollectedWindow(lease);
+          if (lease.owned) {
+            await this.closeCollectedWindow(lease);
+          } else if (await this.cli.windowIsOpen(lease.storeId) !== false) {
+            throw collectionError("WINDOW_UNCONFIRMED", `${lease.storeName}：窗口归属未确认`, "window_open");
+          }
           this.setPendingWindow(null);
         } catch (error) {
           // Keep the shop result, even if closing failed after the results were obtained.
@@ -1677,6 +1691,8 @@ class Collector {
           this.windowLease = null;
         }
       }
+      setStage("finished");
+      if (runId) this.log("info", `${store.storeName} 阶段耗时：${Object.entries(phaseTimes).map(([phase, elapsed]) => `${phase} ${(elapsed / 1000).toFixed(1)}秒`).join(" / ")}`);
     }
   }
 

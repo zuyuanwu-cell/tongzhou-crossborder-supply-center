@@ -1142,6 +1142,46 @@ test("紫鸟采集收尾：保留人工窗口，采集窗口关闭确认失败�
   assert.deepEqual(action.slice(next - 3, next), [["close", "first"], ["check", "first"], ["check", "next"]]);
 });
 
+test("设备未绑定且确认未打开窗口时继续采集下一家", async (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new ConfigStore(dir);
+  const opened = new Set();
+  const cli = {
+    probeBridge: async () => {},
+    windowIsOpen: async (id) => opened.has(id),
+    openStore: async ({ storeId }) => {
+      if (storeId === "unbound") throw new Error("紫鸟账号待绑定设备");
+      opened.add(storeId);
+      return { reused: false };
+    },
+    visit: async () => {},
+    closeStore: async ({ storeId }) => opened.delete(storeId),
+  };
+  const collector = new Collector({ cli, store, waits: { fresh: 0 } });
+  collector.ensurePage = async () => {};
+  collector.runReplayBatches = async () => ({ results: { "next|2026-12-03|traffic": { status: 200, json: { visitors: 4 } } } });
+  collector.plan = () => ({
+    skipped: [],
+    plan: ["unbound", "next"].map((storeId) => ({
+      store: { storeId, storeName: storeId },
+      targets: [{ id: storeId, shopName: storeId, country: "ID" }],
+      template: {
+        endpoints: [{ id: "traffic", method: "GET", url: "https://seller.shopee.co.id/traffic" }],
+        metrics: { visitors: { endpoint: "traffic", path: "visitors" } },
+      },
+      platform: { id: "shopee" },
+      origin: "https://seller.shopee.co.id",
+    })),
+  });
+  const run = await collector.collect({ dates: ["2026-12-03"], mode: "local" });
+  assert.deepEqual(run.stores.map((item) => item.status), ["failed", "ok"]);
+  assert.equal(run.stores[0].failureCategory, "device");
+  assert.equal(run.nodeFailure, undefined);
+  assert.equal(run.rowCount, 1);
+  assert.equal(opened.size, 0);
+});
+
 test("紫鸟批次预检复查一次，重复跨店 CDP 错误暂停余下店铺", async () => {
   const store = new ConfigStore(tempDir());
   let checks = 0;
