@@ -9,13 +9,14 @@ import {
 import "./slow-moving-risk.css";
 
 const labels: Record<SlowRiskLevel, string> = {
-  clearance: "优先清仓评估", watch: "优先关注", verify: "待核实", normal: "常规跟踪", supplies: "测评耗材",
+  clearance: "优先清仓评估", watch: "优先关注", verify: "待核实", moving: "已有动销", normal: "常规跟踪", supplies: "测评耗材",
 };
 const numbers = new Intl.NumberFormat("zh-CN");
 const amounts = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const units = (value: number | null) => value === null ? "—" : numbers.format(value);
 const money = (value: number | null) => value === null ? "—" : "¥" + amounts.format(value);
-const percent = (value: number | null) => value === null ? "待核实" : (value * 100).toFixed(1) + "%";
+const percent = (value: number | null) => value === null ? "—" : (value * 100).toFixed(1) + "%";
+const rentStatusLabels = { warehouse_only: "仅有仓级汇总", fx_missing: "缺折算汇率", missing: "缺 SKU 明细" };
 const messageOf = (error: unknown) => error instanceof Error ? error.message : "操作失败，请重试。";
 const displayTime = (value: string) => value ? new Date(value).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" }) : "—";
 const initialFilters: SlowRiskFilters = { warehouseId: "", country: "", keyword: "", level: "", rentMonth: "", page: 1 };
@@ -32,19 +33,31 @@ function saveWorkbook(blob: Blob, filename: string) {
 function WarehouseCard({ item, selected, onSelect, onBills }: {
   item: SlowRiskWarehouse; selected: boolean; onSelect: () => void; onBills: () => void;
 }) {
+  const coverage = item.coverage;
+  const stockCount = coverage?.stockSkus || 0;
   return <article className={`smr-warehouse ${selected ? "selected" : ""} ${item.clearanceCount ? "priority" : ""}`}>
     <div className="smr-warehouse-top">
       <div className="smr-warehouse-name"><Warehouse size={17} /><button type="button" className="smr-link" onClick={onSelect}>{item.name}</button></div>
       {item.needsReview && <span className="smr-level verify">有待核实数据</span>}
     </div>
     <dl className="smr-card-values">
-      <div><dt>清仓评估 SKU</dt><dd>{units(item.clearanceCount)}</dd></div>
+      <div><dt>已确认清仓评估</dt><dd>{units(item.clearanceCount)}</dd></div>
       <div><dt>涉及可售库存</dt><dd>{units(item.clearanceQty)} 件<small>{money(item.clearanceValue)}</small></dd></div>
       <div><dt>{item.hasRestrictedTotals ? "授权 SKU 仓租小计" : "期间已确认账单"}</dt><dd>{money(item.periodRent)}{item.pendingRent !== null && <small>待扣费 {money(item.pendingRent)}</small>}</dd></div>
     </dl>
+    {coverage && stockCount > 0 ? <div className="smr-coverage" aria-label="经营 SKU 数据覆盖">
+      <span>已有动销 <b>{units(coverage.movingSkus)}</b></span>
+      <span>确认零出库 <b>{units(coverage.zeroSalesSkus)}</b></span>
+      <span>动销待核对 <b>{units(coverage.unknownSalesSkus)}</b></span>
+      <span>在库批次 <b>{units(coverage.batchSkus)}/{units(stockCount)}</b></span>
+      <span>期间 SKU 仓租 <b>{units(coverage.periodRentSkus)}/{units(stockCount)}</b></span>
+      {coverage.recentInboundSkus > 0 ? <span>近 30 天首次入库 <b>{units(coverage.recentInboundSkus)}</b></span> : null}
+    </div> : null}
     <div className="smr-warehouse-meta">
       <span>{item.window.from} 至 {item.window.to} · {item.timezone}</span>
       <span>{item.rentSource}{!item.rentCovered && " · 账单覆盖待核实"}</span>
+      {coverage?.disputedMonths.length ? <span className="smr-coverage-alert">{coverage.disputedMonths.join("、")} 出库总量待对账</span> : null}
+      {selected && coverage ? <span>销售出库统计 {coverage.shipmentWindow.from} 至 {coverage.shipmentWindow.to}（仓库当地日期）</span> : null}
     </div>
     <div className="smr-warehouse-actions">
       <button type="button" onClick={onSelect}>{selected ? "查看全部仓库" : "查看 SKU"}</button>
@@ -69,7 +82,7 @@ function RowDetail({ detail }: { detail: SlowRiskRowDetail }) {
         <td>{percent(lot.rent === null || !detail.unitCost ? null : lot.rent / (lot.qty * detail.unitCost))}</td>
         <td>{detail.clearanceLotIds.includes(lot.id) ? <span className="smr-level clearance">优先清仓评估</span> : "—"}
           {detail.unitCost && lot.rent !== null && lot.rent >= lot.qty * detail.unitCost && <small className="smr-high">仓租已达该批货值</small>}</td>
-      </tr>)}</tbody></table></div> : <p className="smr-empty">暂无可核对的在库批次。</p>}
+      </tr>)}</tbody></table></div> : <p className="smr-empty">{detail.recentFirstInbound ? "WMS 已确认该 SKU 在近 30 天首次入库，批次日期及数量仍待接入。" : "暂无可核对的在库批次。"}</p>}
     <h3>SKU 仓租明细</h3>
     {detail.rentLines.length ? <div className="smr-scroll smr-detail-table"><table>
       <thead><tr>{["账单 / 明细号", "计租期间", "入库批次", "计费数量", "原币金额", "折合人民币", "汇率 / 生效日", "来源"].map((label) => <th key={label}>{label}</th>)}</tr></thead>
@@ -77,7 +90,7 @@ function RowDetail({ detail }: { detail: SlowRiskRowDetail }) {
         <td>{line.billNo}<small>{line.lineId}</small></td><td>{line.from} 至 {line.to}</td><td>{line.lotId || "—"}</td>
         <td>{units(line.billedQty)}</td><td>{line.currency} {numbers.format(line.amount)}</td><td>{money(line.amountCny)}</td>
         <td>{line.rate ?? "—"}<small>{line.rateDate}</small></td><td>{line.source === "excel" ? "原始账单导入" : "WMS"}</td>
-      </tr>)}</tbody></table></div> : <p className="smr-empty">暂无可核对的 SKU 仓租明细。</p>}
+      </tr>)}</tbody></table></div> : <p className="smr-empty">{detail.periodRentStatus === "warehouse_only" ? "选定期间已有仓级账单，SKU 计费记录待接入。" : "暂无可核对的 SKU 仓租明细。"}</p>}
   </>;
 }
 
@@ -280,20 +293,29 @@ export default function SlowMovingRiskPage() {
     <section className="smr-panel smr-sku">
       <header className="smr-section-heading"><h2>SKU 滞销与仓租</h2><small>{loading ? "正在刷新…" : units(report?.total ?? null) + " 个仓库 SKU"}</small></header>
       <div className="smr-scroll"><table aria-busy={loading}>
-        <thead><tr>{["仓库 / SKU", "可售 / 锁定", "最老库龄", "近 30 天有效出库", "在库货值", "期间已确认仓租", "当前库存累计仓租", "仓租占货值", "处理建议"].map((label) => <th key={label}>{label}</th>)}</tr></thead>
+        <thead><tr>{["仓库 / SKU", "可售 / 锁定", "最老库龄", "近 30 个完整日出库", "在库货值", "期间已确认仓租", "当前库存累计仓租", "仓租占货值", "处理建议"].map((label) => <th key={label}>{label}</th>)}</tr></thead>
         <tbody>{report?.rows.map((row) => <tr key={JSON.stringify([row.warehouseId, row.sku])}>
           <td><button className="smr-link" type="button" onClick={() => {
             const warehouse = report.warehouses.find((item) => item.id === row.warehouseId);
             if (warehouse) setPanel({ warehouse, sku: row.sku });
           }}>{row.sku}</button><small>{row.warehouseName} · {row.name}</small></td>
           <td>{units(row.available)} / {units(row.locked)}</td>
-          <td>{row.maxAge === null ? "—" : row.maxAge + " 天"}{row.agedAvailable !== null && row.agedAvailable > 0 && <small>满 30 天可售 {units(row.agedAvailable)} 件</small>}</td>
-          <td>{units(row.sales30)}{!row.salesComplete && <small>部分数据</small>}<small>最近出库 {row.lastSale || "—"}</small></td>
-          <td>{money(row.value)}<small>{row.costSource}</small></td><td>{money(row.periodRent)}</td>
-          <td>{money(row.activeRent)}<small>{row.through}</small></td>
+          <td>
+            {row.maxAge === null ? "—" : row.maxAge + " 天"}
+            {row.agedAvailable !== null && row.agedAvailable > 0 ? <small>满 30 天可售 {units(row.agedAvailable)} 件</small> : null}
+            {row.maxAge === null ? <small>{row.recentFirstInbound ? "近 30 天首次入库" : row.onHand ? "待核对批次" : ""}</small> : null}
+          </td>
+          <td>
+            <span>{row.sales30 !== null && row.sales30 > 0 && !row.salesComplete ? `已确认 ${units(row.sales30)} 件` : units(row.sales30)}</span>
+            {!row.salesComplete && <small>{row.salesEvidence === "unknown" ? "未核实有无出库" : "出库总量待核对"}</small>}
+            <small>{row.soldToday ? "今天有出库" : row.lastSale ? `最近出库 ${row.lastSale}` : ""}</small>
+          </td>
+          <td>{money(row.value)}<small>{row.costSource || (row.onHand && row.value === null ? "缺货值成本或汇率" : "")}</small></td>
+          <td>{money(row.periodRent)}{row.periodRentStatus && row.periodRentStatus !== "confirmed" ? <small>{rentStatusLabels[row.periodRentStatus]}</small> : null}</td>
+          <td>{money(row.activeRent)}<small>{row.through || (row.onHand ? "待核对批次仓租" : "")}</small></td>
           <td className={row.highRent ? "smr-high" : ""}>{percent(row.ratio)}{row.highRent && <small>仓租已达货值</small>}</td>
           <td><span className={`smr-level ${row.level}`}>{labels[row.level]}</span>
-            {row.clearanceQty > 0 ? <small>建议评估 {units(row.clearanceQty)} 件</small> : <small>{row.reasons[0] || row.recommendation}</small>}
+            {row.clearanceQty > 0 ? <small>建议评估 {units(row.clearanceQty)} 件</small> : <small>{row.level === "verify" ? row.reasons[0] || row.recommendation : row.recommendation}</small>}
           </td>
         </tr>)}</tbody>
       </table></div>

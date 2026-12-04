@@ -9,21 +9,25 @@ import { parseXlsx } from "./xlsx-lite.js";
 const base = "/api/inventory/slow-moving-risk";
 const text = (value) => String(value ?? "").trim();
 const statuses = { pending: "待扣费", confirmed: "已确认" };
+const salesLabels = { activity: "已有动销", zero: "确认零出库", unknown: "动销待核对" };
+const skuRentLabels = { confirmed: "有已核对 SKU 费用", warehouse_only: "仅有仓级汇总", missing: "缺 SKU 明细", fx_missing: "缺折算汇率" };
 
 function workbookForRisk(warehouses, rows) {
   const billLabels = new Map(warehouses.map((row) => [row.id, row.name]));
   return workbookFromSheets([
     ["仓库优先级", [
-      ["仓库", "国家", "期间开始", "期间结束", "建议清仓SKU", "建议处理量", "涉及可售货值CNY", "选定期间已确认账单CNY（按账单日期）", "待确认仓租CNY", "数据待核实", "仓租来源"],
+      ["仓库", "国家", "期间开始", "期间结束", "建议清仓SKU", "建议处理量", "涉及可售货值CNY", "选定期间已确认账单CNY（按账单日期）", "待确认仓租CNY", "数据待核实", "仓租来源", "在库经营SKU", "已有动销SKU", "动销待核对SKU", "已核对在库批次SKU", "有期间仓租金额SKU", "出库待对账月份"],
       ...warehouses.map((row) => [row.name, row.country, row.window.from, row.window.to, row.clearanceCount,
-        row.clearanceQty, row.clearanceValue, row.periodRent, row.pendingRent, row.needsReview ? "是" : "", row.rentSource]),
+        row.clearanceQty, row.clearanceValue, row.periodRent, row.pendingRent, row.needsReview ? "是" : "", row.rentSource,
+        row.coverage.stockSkus, row.coverage.movingSkus, row.coverage.unknownSalesSkus, row.coverage.batchSkus, row.coverage.periodRentSkus, row.coverage.disputedMonths.join("、")]),
     ]],
     ["SKU 滞销预警", [
       ["仓库", "SKU", "商品", "可售", "锁定", "最老库龄", "最近有效出库", "近30天有效出库", "成本来源", "单件成本CNY", "库存货值CNY",
-        "选定期间已确认账单CNY（按账单日期）", "当前库存累计仓租CNY", "累计计租截至", "仓租占货值", "风险", "建议处理量", "建议", "数据待核实原因", "累计仓租计算口径"],
+        "选定期间已确认账单CNY（按账单日期）", "当前库存累计仓租CNY", "累计计租截至", "仓租占货值", "风险", "建议处理量", "建议", "数据待核实原因", "累计仓租计算口径", "动销证据", "30日出库已对账", "期间SKU仓租状态", "近30天首次入库"],
       ...rows.map((row) => [row.warehouseName, row.sku, row.name, row.available, row.locked, row.maxAge, row.lastSale, row.sales30,
         row.costSource, row.unitCost, row.value, row.periodRent, row.activeRent, row.through,
-        row.ratio === null ? "" : (row.ratio * 100).toFixed(2) + "%", rentLevels[row.level], row.clearanceQty, row.recommendation, row.reasons.join("；"), row.rentBasis]),
+        row.ratio === null ? "" : (row.ratio * 100).toFixed(2) + "%", rentLevels[row.level], row.clearanceQty, row.recommendation, row.reasons.join("；"), row.rentBasis,
+        salesLabels[row.salesEvidence], row.salesComplete ? "是" : "待核对", skuRentLabels[row.periodRentStatus], row.recentFirstInbound ? "WMS确认" : ""]),
     ]],
     ["仓租明细", [
       ["仓库", "SKU", "账单号", "明细号", "批次", "计租起日", "计租止日", "原币", "原币金额", "CNY", "汇率", "汇率生效日", "来源", "账单状态"],
@@ -67,12 +71,15 @@ async function workbookBytes(req) {
 export function createSlowMovingRiskApi({ getContext, rentStore, getAuth, hasPermission, sendJson, readJson, appendActionLog, corsOrigin, now = () => new Date() }) {
   const reports = new Map();
   const previews = new Map();
-  function report(context, rentMonth) {
-    const { warehouses } = context;
-    const cacheKey = context.cacheKey + "|" + rentMonth;
-    const prior = reports.get(cacheKey);
-    if (prior && prior.revisions === context.revisions && Date.now() - prior.at < 45_000) return prior.value;
-    const value = buildSlowMovingRisk({ ...context, ...context.getData(), rentMonth, warehouses: warehouses.map((warehouse) => ({ ...warehouse, facts: rentStore.get(warehouse.id) })) });
+  function report(context, rentMonth, warehouseId) {
+    const allKey = JSON.stringify([context.cacheKey, rentMonth]);
+    const cacheKey = warehouseId ? JSON.stringify([allKey, warehouseId]) : allKey;
+    for (const prior of [reports.get(cacheKey), warehouseId && reports.get(allKey)]) {
+      if (prior && prior.revisions === context.revisions && Date.now() - prior.at < 45_000) return prior.value;
+    }
+    const warehouses = warehouseId ? context.warehouses.filter((warehouse) => warehouse.id === warehouseId) : context.warehouses;
+    const value = buildSlowMovingRisk({ ...context, ...context.getData(warehouses.map(({ id }) => id)), rentMonth,
+      warehouses: warehouses.map((warehouse) => ({ ...warehouse, facts: rentStore.get(warehouse.id) })) });
     reports.set(cacheKey, { at: Date.now(), revisions: context.revisions, value });
     while (reports.size > 6) reports.delete(reports.keys().next().value);
     return value;
@@ -147,7 +154,7 @@ export function createSlowMovingRiskApi({ getContext, rentStore, getAuth, hasPer
       if (rentMonth && (!/^20\d{2}-(0[1-9]|1[0-2])$/.test(rentMonth) || rentMonth > dateKeyInTimezone(now()).slice(0, 7))) {
         return json({ ok: false, message: "请选择本月或更早的仓租月份。" }, 400);
       }
-      const value = report(context, rentMonth);
+      const value = report(context, rentMonth, warehouseId);
       const country = text(url.searchParams.get("country"));
       const keyword = text(url.searchParams.get("keyword")).slice(0, 150).toUpperCase();
       const level = text(url.searchParams.get("level"));

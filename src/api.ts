@@ -5362,9 +5362,15 @@ export function fetchInventoryValue(input: { period?: InventoryValuePeriod; ware
 }
 
 
-export type SlowRiskLevel = "clearance" | "watch" | "verify" | "normal" | "supplies";
+export type SlowRiskLevel = "clearance" | "watch" | "verify" | "moving" | "normal" | "supplies";
 export type SlowRiskFilters = { warehouseId?: string; country?: string; keyword?: string; level?: SlowRiskLevel | ""; rentMonth?: string; page?: number };
+export type SlowRiskCoverage = {
+  stockSkus: number; movingSkus: number; zeroSalesSkus: number; unknownSalesSkus: number;
+  batchSkus: number; recentInboundSkus: number; periodRentSkus: number; activeRentSkus: number; valuedSkus: number;
+  shipmentWindow: { from: string; to: string }; disputedMonths: string[]; warehouseOnlyRent: boolean;
+};
 export type SlowRiskWarehouse = {
+  coverage?: SlowRiskCoverage;
   id: string; name: string; country: string; timezone: string; window: { from: string; to: string };
   stockAt: string; orderAt: string; rentAt: string; rentSource: string; stockKnown: boolean; salesComplete: boolean; rentCovered: boolean;
   periodRent: number | null; pendingRent: number | null; hasRestrictedTotals: boolean; needsReview: boolean;
@@ -5375,6 +5381,8 @@ export type SlowRiskRow = {
   available: number | null; locked: number | null; onHand: number | null; maxAge: number | null; agedAvailable: number | null;
   value: number | null; unitCost: number | null; costSource: string; costEffectiveOn: string;
   sales30: number | null; salesComplete: boolean; lastSale: string;
+  salesEvidence?: "activity" | "zero" | "unknown"; soldToday?: boolean; recentFirstInbound?: boolean;
+  periodRentStatus?: "confirmed" | "warehouse_only" | "fx_missing" | "missing";
   periodRent: number | null; activeRent: number | null; ratio: number | null; through: string; highRent: boolean;
   level: SlowRiskLevel; recommendation: string; clearanceQty: number; clearanceLotIds: string[]; reasons: string[];
 };

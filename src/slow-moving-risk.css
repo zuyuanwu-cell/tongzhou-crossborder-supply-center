@@ -82,10 +82,14 @@
 .smr-warehouse.selected { border-color: #7094cf; box-shadow: inset 0 0 0 1px #7094cf; }
 .smr-warehouse-name { color: var(--smr-blue); }
 .smr-card-values, .smr-facts { display: grid; gap: 8px; font-variant-numeric: tabular-nums; }
-.smr-card-values { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.smr-card-values { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(94px, 1.25fr); }
 .smr-card-values > div { background: #f3f6fb; border-radius: 7px; padding: 7px; }
 .smr-card-values dt { min-height: 2.6em; font-size: 11px; }
 .smr-card-values dd { font-weight: 750; overflow-wrap: anywhere; }
+.smr-card-values > div:last-child dd { font-size: 14px; overflow-wrap: normal; }
+.smr-coverage { display: flex; flex-wrap: wrap; gap: 5px 12px; color: var(--smr-note); font-size: 11px; }
+.smr-coverage b { color: var(--smr-ink); font-variant-numeric: tabular-nums; }
+.smr-coverage-alert { color: #7d4f10; }
 .smr-card-values small, .smr-warehouse-meta > span, .smr-facts span, .smr-facts small, .smr-page td small { display: block; }
 .smr-warehouse-meta { display: grid; gap: 3px; color: var(--smr-note); font-size: 11px; overflow-wrap: anywhere; }
 .smr-warehouse-actions button { min-height: 29px; }
@@ -93,7 +97,7 @@
 .smr-level { display: inline-block; padding: 3px 7px; border-radius: 5px; font-size: 11px; font-weight: 700; white-space: nowrap; }
 .smr-level.clearance { color: #982b21; background: #fdeae4; }
 .smr-level.watch, .smr-level.verify { color: #7d4f10; background: #fff3d8; }
-.smr-level.normal { color: #255b44; background: #e8f4ec; }
+.smr-level.normal, .smr-level.moving { color: #255b44; background: #e8f4ec; }
 .smr-level.supplies { color: #385376; background: #e9f0f9; }
 .smr-high { color: #982b21; }
 .smr-notice {

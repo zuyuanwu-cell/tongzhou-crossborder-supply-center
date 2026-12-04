@@ -5282,7 +5282,7 @@ function slowMovingRiskContext(auth) {
         shipmentWindows: account ? [account.accountShipments?.window].filter(Boolean) : monthlyShipmentWindows(warehouse.id),
         disputedShipmentMonths: Object.keys(orders?.reportCoverageDisputes || {}).filter((month) => orders.reportCoverageDisputes[month]?.reason),
         skuAllowed: (sku) => reconciliationSkuAllowed({ sku }, scopes),
-        rentNote: warehouse.providerId === "sea_wms" ? "已定位仓储账单，待开通明细读取授权"
+        rentNote: warehouse.providerId === "sea_wms" ? "TopWMS 商家库存接口仅提供 SKU 汇总，待接入批次及仓租明细"
           : !(connection.warehouseCode || accountCode) ? "待核对 WMS 仓库代码" : warehouseRentSyncIds.has(warehouse.id) ? "等待 WMS 仓租同步" : "等待启用仓租同步，可导入仓库账单",
       };
     });
@@ -5292,14 +5292,17 @@ function slowMovingRiskContext(auth) {
     revisions: JSON.stringify([cachedWarehouseSync.syncedAt, cachedOrdersSync.dataRevisionAt, cachedOrdersSync.syncedAt,
       warehouses.map(({ id }) => warehouseRentStore.get(id).revision)]),
     allowWarehouseTotals: !scopes.skus.length,
-    getData: () => {
-      const ids = new Set(warehouses.map((row) => row.id));
+    getData: (warehouseIds = warehouses.map((row) => row.id)) => {
+      const ids = new Set(warehouseIds);
       const today = dateKeyInTimezone();
-      const independentAccounts = [...accountFacts.values()];
+      const independentAccounts = [...accountFacts].filter(([id]) => ids.has(id)).map(([, facts]) => facts);
       const stock = (cachedWarehouseSync.inventory || []).filter((row) => ids.has(row.warehouseId) && !accountFacts.has(row.warehouseId));
       const orders = (cachedOrdersSync.orders || []).filter((row) => ids.has(row.warehouseId) && !accountFacts.has(row.warehouseId));
+      const inventory = stock.concat(independentAccounts.flatMap((account) => account.accountStock?.rows || []));
       return {
-        inventory: buildInventorySnapshotRows(stock.concat(independentAccounts.flatMap((account) => account.accountStock?.rows || []))),
+        inventory: buildInventorySnapshotRows(inventory).map((row, index) => ({
+          ...row, firstInboundNotBefore: inventory[index].firstInboundNotBefore,
+        })),
         orders: orders.concat(independentAccounts.flatMap((account) => account.accountShipments?.rows || [])),
         reviewOrders: new Set(shopDailyReportStore.listReviewOrders({ dateFrom: addBusinessDays(today, -120) })
           .map((row) => normalizeReturnIdentifier(row.orderNo)).filter(Boolean)),

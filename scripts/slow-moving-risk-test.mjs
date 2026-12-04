@@ -89,6 +89,40 @@ assert.equal(ledgerMonth.warehouses[0].rentCovered, true);
 assert.equal(ledgerMonth.warehouses[0].bills[0].source, "topwms_reconciliation");
 assert.equal(ledgerMonth.rows[0].periodRent, null);
 assert.equal(ledgerMonth.rows[0].ratio, null);
+assert.equal(ledgerMonth.rows[0].periodRentStatus, "warehouse_only");
+assert.equal(ledgerMonth.warehouses[0].coverage.warehouseOnlyRent, true);
+
+const movementWithoutDetail = calculate(0, {
+  ...ledgerOptions, rentMonth: "2026-11",
+  warehouseOverrides: { providerId: "sea_wms", disputedShipmentMonths: ["2026-11"] },
+  stock: [{ ...inventory[0], firstInboundNotBefore: "2026-11-10" }],
+  orders: [order],
+});
+assert.equal(movementWithoutDetail.rows[0].level, "moving");
+assert.equal(movementWithoutDetail.rows[0].sales30, 3);
+assert.equal(movementWithoutDetail.rows[0].salesComplete, false);
+assert.equal(movementWithoutDetail.rows[0].salesEvidence, "activity");
+assert.equal(movementWithoutDetail.rows[0].activeRent, null);
+assert.equal(movementWithoutDetail.rows[0].recentFirstInbound, true);
+assert.equal(movementWithoutDetail.rows[0].maxAge, null, "首次入库时间范围不可当作最老在库批次库龄");
+assert.equal(movementWithoutDetail.warehouses[0].coverage.movingSkus, 1);
+assert.equal(movementWithoutDetail.warehouses[0].coverage.recentInboundSkus, 1);
+assert.deepEqual(movementWithoutDetail.warehouses[0].coverage.disputedMonths, ["2026-11"]);
+const unverifiedNoSales = calculate(0, {
+  ...ledgerOptions, rentMonth: "2026-11",
+  warehouseOverrides: { providerId: "sea_wms", shipmentWindows: [], disputedShipmentMonths: ["2026-11"] },
+  stock: [{ ...inventory[0], firstInboundNotBefore: "2026-10-01" }],
+});
+assert.equal(unverifiedNoSales.rows[0].sales30, null);
+assert.equal(unverifiedNoSales.rows[0].salesEvidence, "unknown");
+assert.equal(unverifiedNoSales.rows[0].level, "verify");
+assert.equal(unverifiedNoSales.rows[0].recentFirstInbound, false);
+assert.equal(unverifiedNoSales.warehouses[0].coverage.unknownSalesSkus, 1);
+const shippedToday = calculate(800, { orders: [{ ...order, verifiedShippedAt: "2026-12-02" }] });
+assert.equal(shippedToday.rows[0].sales30, 0, "完整统计日的销量不含今天");
+assert.equal(shippedToday.rows[0].salesEvidence, "activity");
+assert.equal(shippedToday.rows[0].soldToday, true);
+assert.equal(shippedToday.rows[0].level, "watch", "今天有实发物流证据，不能建议清仓");
 const ledgerRecent = calculate(0, ledgerOptions).warehouses[0];
 assert.equal(ledgerRecent.periodRent, null);
 assert.equal(ledgerRecent.rentCovered, false);
@@ -167,14 +201,18 @@ const authMap = {
   ops: { view: true, manage: false, user: { id: "ops" } },
 };
 const sendJson = (res, code, value) => { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(value)); };
+const dataScopesRead = [];
 const app = createSlowMovingRiskApi({
   rentStore: store, corsOrigin: "http://localhost", now: () => now,
   getContext: (auth) => ({
     warehouses: auth.user.id === "finance" ? [warehouse, east] : [warehouse], cacheKey: auth.user.id,
     get revisions() { return String(store.get(warehouse.id).revision); },
     allowWarehouseTotals: auth.user.id !== "restricted",
-    getData: () => ({ now, inventory, orders: [], costFor: () => ({ unitCostCny: 10 }),
-      rateFor: () => ({ rateToCny: 1, effectiveDate: "2026-01-01" }) }),
+    getData: (warehouseIds) => {
+      dataScopesRead.push(warehouseIds);
+      return { now, inventory, orders: [], costFor: () => ({ unitCostCny: 10 }),
+        rateFor: () => ({ rateToCny: 1, effectiveDate: "2026-01-01" }) };
+    },
   }),
   getAuth: (req) => authMap[req.headers.authorization] || { user: {} },
   hasPermission: (auth, perm) => perm === "inventory_value" ? auth.view : auth.manage,
@@ -195,6 +233,10 @@ const get = (path = "", actor = "finance", options = {}) => fetch("http://127.0.
 try {
   assert.equal((await get("", "")).status, 403);
   assert.equal((await get("?warehouseId=sea", "other")).status, 403);
+  const selected = await get("?warehouseId=sea");
+  assert.equal(selected.status, 200);
+  assert.deepEqual((await selected.json()).warehouses.map(({ id }) => id), ["sea"]);
+  assert.deepEqual(dataScopesRead[0], ["sea"], "单仓查询仅聚合该仓，仓库选择范围仍保持完整");
   assert.equal((await get("/bills?warehouseId=russia", "restricted")).status, 403);
   assert.equal((await get("/import/template", "ops")).status, 403);
   assert.equal((await get("/import/template", "restricted")).status, 403);

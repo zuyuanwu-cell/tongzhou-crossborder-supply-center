@@ -2409,6 +2409,21 @@ async function syncSeaStockupOrdersFromApi(connection) {
   };
 }
 
+async function readSeaRecentFirstInbound(credentials, warehouseId, today) {
+  if (!new URL(credentials.baseUrl).hostname.endsWith(".topwms.com") || !warehouseId) return { from: "", skus: new Set() };
+  // Keep a one-day boundary buffer between the report and the WMS query clocks.
+  const from = addBusinessDays(today, -28);
+  const rows = await fetchSeaPageList(credentials, "/goods_sku_warehouse/search_page", {
+    warehouseId, pageSize: 100, isShowAllStock: 1,
+    searchTimeField: "gmtFirstInStorage",
+    searchTimeStart: formatDateTimeForWms(from),
+    searchTimeEnd: `${today} 23:59:59`,
+  }, 3);
+  const skus = new Set(rows.filter((row) => firstText(row.warehouseId) === String(warehouseId))
+    .map((row) => firstText(row.goodsSkuWarehouseId)).filter(Boolean));
+  return { from, skus };
+}
+
 export async function syncSeaWarehouse(connection) {
   const credentials = seaCredentials(connection);
   if (!hasSeaCredentials(credentials)) {
@@ -2431,7 +2446,13 @@ export async function syncSeaWarehouse(connection) {
   });
 
   const products = productRows.map((item) => normalizeSeaProduct(item, connection)).filter((item) => item.sku);
-  const rawInventory = inventoryRows.map((item) => normalizeSeaInventory(item, connection)).filter((item) => item.sku);
+  const today = dateKeyInTimezone(new Date(), "Asia/Shanghai");
+  const recent = inventoryRows.length ? await readSeaRecentFirstInbound(credentials, resolvedWarehouseId, today)
+    .catch(() => null) : null;
+  const rawInventory = inventoryRows.map((item) => ({
+    ...normalizeSeaInventory(item, connection),
+    ...(recent?.skus.has(firstText(item.goodsSkuWarehouseId)) ? { firstInboundNotBefore: recent.from } : {}),
+  })).filter((item) => item.sku);
   const inventory = alignInventorySkuWithProducts(rawInventory, products, connection);
 
   return {
