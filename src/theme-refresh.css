@@ -2690,6 +2690,79 @@
 .access-user-role-picker select:focus { border-color: #2b67b0; box-shadow: 0 0 0 3px rgba(43,103,176,.08); }
 
 .access-create-user form { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.access-user-search, .access-application-view {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+  color: var(--access-muted);
+  font-size: 12px;
+}
+.access-search-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 1 360px;
+  min-width: min(100%, 250px);
+  padding: 0 10px;
+  border: 1px solid var(--access-line);
+  border-radius: 9px;
+  background: #f9fbfe;
+}
+.access-search-field:focus-within { border-color: #2b67b0; }
+.access-search-field input {
+  width: 100%;
+  min-height: 36px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #173e70;
+}
+.access-application-view button[aria-pressed="true"] {
+  color: #164a8c;
+  border-color: #a6c4e4;
+  background: #eaf2fc;
+}
+.access-application-panel .notice { margin: 0 0 12px; }
+.access-preview-dialog {
+  width: min(740px, calc(100vw - 28px));
+  max-height: min(760px, calc(100dvh - 32px));
+  padding: 0;
+  border: 1px solid #cad9ea;
+  border-radius: 14px;
+  background: #fff;
+  color: #18273f;
+  box-shadow: 0 24px 70px rgba(15, 31, 53, .26);
+}
+.access-preview-dialog::backdrop { background: rgba(16, 34, 56, .48); }
+.access-preview-dialog > header {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid #dbe5f0;
+  background: #fff;
+}
+.access-preview-dialog > header h2 { margin: 0; font-size: 18px; }
+.access-preview-dialog > header p { margin: 5px 0 0; color: #516a87; font-size: 13px; }
+.access-preview-body { padding: 14px 18px 18px; }
+.access-preview-summary { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-bottom: 12px; font-size: 12px; }
+.access-preview-summary span { color: #516a87; }
+.access-preview-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 10px; align-items: start; }
+.access-preview-groups section { overflow: hidden; border: 1px solid #dbe5f0; border-radius: 9px; }
+.access-preview-groups h3 { margin: 0; padding: 8px 10px; background: #edf3fb; font-size: 13px; }
+.access-preview-groups ul { display: grid; gap: 7px; margin: 0; padding: 10px; list-style: none; }
+.access-preview-groups li { display: flex; align-items: center; gap: 7px; font-size: 13px; }
+.access-preview-groups li svg { flex: none; color: #285993; }
+.access-preview-groups li.is-child { padding-left: 13px; }
+.access-preview-direct { margin-top: 12px; color: #516a87; font-size: 12px; }
+.access-preview-direct summary { cursor: pointer; }
+.access-preview-direct ul { margin-bottom: 0; padding-left: 18px; }
 .access-create-user input,
 .access-create-user select { color: #173e70; border-color: #d1ddea; background: #f9fbfe; }
 .access-create-user select { background: #f9fbfe; }

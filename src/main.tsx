@@ -254,6 +254,7 @@ import { ShopDailyReport } from "./shop-daily/ShopDailyReport";
 import { CollectorCenter } from "./collector/CollectorCenter";
 import { WmsProductPriceSyncDialog } from "./WmsProductPriceSyncDialog";
 import { WmsProductAttributeSyncDialog } from "./WmsProductAttributeSyncDialog";
+import { DistributorApplicationsAdmin } from "./DistributorApplicationsAdmin";
 import { MiaoshouReconciliationDetails } from "./miaoshou/ReconciliationDetails";
 import { CollaborationIdentityAdmin } from "./CollaborationIdentityAdmin";
 import { PartnerCollaborationWorkspace } from "./PartnerCollaborationWorkspace";
@@ -8995,6 +8996,56 @@ function LegacyUserManagement({ userPayload, projectTeams, warehousePayload }: {
 }
 
 type AccessManagedUser = UserManagementPayload["users"][number];
+
+function UserAccessPreview({ user, scope, onClose }: { user: AccessManagedUser; scope: string; onClose: () => void }) {
+  const { t } = useI18n();
+  const titleId = React.useId();
+  const dialog = React.useRef<HTMLDialogElement>(null);
+  const disabled = user.status === "disabled";
+  const menus = disabled ? [] : visibleNavItems(user);
+  const directPages = disabled ? [] : authorizedNavItems(user, true).filter((item) => item.hidden);
+
+  React.useEffect(() => {
+    const element = dialog.current;
+    if (element && !element.open) element.showModal();
+  }, []);
+
+  return <dialog className="access-preview-dialog" ref={dialog} aria-labelledby={titleId} onClose={onClose}>
+    <header>
+      <div>
+        <h2 id={titleId}>可见页面与菜单</h2>
+        <p>{user.displayName} · @{user.username} · {user.roleLabel}</p>
+      </div>
+      <button className="icon-button" type="button" aria-label="关闭权限预览" onClick={() => dialog.current?.close()} autoFocus><X size={18} /></button>
+    </header>
+    <div className="access-preview-body">
+      {disabled ? <p className="notice warning">账号已停用，当前无法登录。</p> : <>
+        <div className="access-preview-summary">
+          <strong>已保存权限 · {menus.length} 个侧栏入口</strong>
+          <span>数据范围 {scope === "全部数据" ? "按模块权限" : scope}</span>
+        </div>
+        <div className="access-preview-groups">
+          {navSections.map((section) => {
+            const items = menus.filter((item) => item.section === section.id);
+            if (!items.length) return null;
+            return <section key={section.id}>
+              <h3>{t(section.label)}</h3>
+              <ul>{items.map((item) => <li key={item.hash} className={item.childOf ? "is-child" : ""} title={item.hash}>
+                <item.icon size={15} aria-hidden="true" />
+                <span>{t(navigationDisplayLabel(item.label))}</span>
+              </li>)}</ul>
+            </section>;
+          })}
+        </div>
+        {!menus.length ? <p className="stockup-empty">该账号暂无侧栏入口。</p> : null}
+        {directPages.length ? <details className="access-preview-direct">
+          <summary>可通过链接访问的页面 ({directPages.length})</summary>
+          <ul>{directPages.map((item) => <li key={item.hash} title={item.hash}>{t(navigationDisplayLabel(item.label))}</li>)}</ul>
+        </details> : null}
+      </>}
+    </div>
+  </dialog>;
+}
 type RoleDraft = {
   id: string;
   name: string;
@@ -9006,17 +9057,17 @@ type RoleDraft = {
 
 function UserManagement({ userPayload, projectTeams, warehousePayload, canManageShopAccess }: { userPayload: UserManagementPayload | null; projectTeams: WecomProjectTeam[]; warehousePayload: WarehousePayload | null; canManageShopAccess: boolean }) {
   const confirm = useConfirm();
-  const [workspace, setWorkspace] = React.useState<"users" | "roles">("users");
+  const [workspace, setWorkspace] = React.useState<"users" | "roles" | "applications">("users");
   const [localPayload, setLocalPayload] = React.useState<UserManagementPayload | null>(null);
   const [message, setMessage] = React.useState("");
   const [saving, setSaving] = React.useState(false);
   const [actionUserId, setActionUserId] = React.useState("");
   const [actionRoleId, setActionRoleId] = React.useState("");
-  const [actionApplicationId, setActionApplicationId] = React.useState("");
+  const [userSearch, setUserSearch] = React.useState("");
+  const [previewUserId, setPreviewUserId] = React.useState("");
   const [editingUserId, setEditingUserId] = React.useState("");
   const [editingRoleId, setEditingRoleId] = React.useState("");
   const [sourceApplicationId, setSourceApplicationId] = React.useState("");
-  const [applicationPayload, setApplicationPayload] = React.useState<DistributorApplicationPayload | null>(null);
   const [domesticWarehouseOptions, setDomesticWarehouseOptions] = React.useState<Array<{ id: string; name: string; country: string }>>([]);
   const [form, setForm] = React.useState({
     username: "",
@@ -9053,8 +9104,12 @@ function UserManagement({ userPayload, projectTeams, warehousePayload, canManage
   const users = visiblePayload?.users || [];
   const roles = visiblePayload?.roles || [];
   const permissionCatalog = visiblePayload?.permissionCatalog || [];
-  const applications = applicationPayload?.applications || [];
-  const pendingApplications = applications.filter((application) => application.status === "pending");
+  const searchTerms = userSearch.normalize("NFKC").toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const filteredUsers = users.filter((user) => {
+    const searchable = [user.username, user.displayName, user.roleLabel, user.roleTypeLabel].join(" ").normalize("NFKC").toLowerCase();
+    return searchTerms.every((term) => searchable.includes(term));
+  });
+  const previewUser = users.find((user) => user.id === previewUserId);
   const editingUser = users.find((user) => user.id === editingUserId) || null;
   const selectedCreateRole = roles.find((role) => role.id === form.roleId) || null;
   const selectedEditRole = roles.find((role) => role.id === permissionDraft.roleId) || null;
@@ -9070,7 +9125,6 @@ function UserManagement({ userPayload, projectTeams, warehousePayload, canManage
   }, [userPayload]);
 
   React.useEffect(() => {
-    void fetchDistributorApplications().then(setApplicationPayload).catch(() => setApplicationPayload(null));
     void fetchDomesticWarehouses()
       .then((data) => setDomesticWarehouseOptions(data.warehouses.map((warehouse) => ({ id: warehouse.id, name: warehouse.name, country: "中国 · 国内成品仓" }))))
       .catch(() => setDomesticWarehouseOptions([]));
@@ -9171,6 +9225,12 @@ function UserManagement({ userPayload, projectTeams, warehousePayload, canManage
     setSaving(true);
     setMessage("");
     try {
+      const source = sourceApplicationId
+        ? (await fetchDistributorApplications()).applications.find((application) => application.id === sourceApplicationId)
+        : undefined;
+      if (sourceApplicationId && (!source || !["pending", "contacted"].includes(source.status))) {
+        throw new Error("申请已处理，请从分销申请列表重新选择。");
+      }
       const result = await createUser({
         username: form.username,
         password: form.password,
@@ -9184,10 +9244,9 @@ function UserManagement({ userPayload, projectTeams, warehousePayload, canManage
       });
       setLocalPayload(result);
       let nextMessage = result.warning || `用户已创建并分配“${selectedCreateRole.name}”角色。`;
-      if (sourceApplicationId) {
+      if (source) {
         try {
-          const applicationResult = await updateDistributorApplicationStatus(sourceApplicationId, "approved");
-          setApplicationPayload(applicationResult);
+          await updateDistributorApplicationStatus(source.id, "approved", { expectedStatus: source.status });
           nextMessage += " 对应分销申请已标记为通过。";
         } catch (error) {
           nextMessage += ` 但申请状态更新失败：${error instanceof Error ? error.message : "请手动处理"}`;
@@ -9222,20 +9281,6 @@ function UserManagement({ userPayload, projectTeams, warehousePayload, canManage
     setSourceApplicationId(application.id);
     setMessage("已带入申请资料，请设置初始密码后创建账号。");
     window.setTimeout(() => document.getElementById("create-user-form")?.scrollIntoView({ behavior: "smooth", block: "start" }), 0);
-  }
-
-  async function handleApplicationStatus(applicationId: string, status: "pending" | "contacted" | "approved" | "rejected") {
-    setActionApplicationId(applicationId);
-    setMessage("");
-    try {
-      const result = await updateDistributorApplicationStatus(applicationId, status);
-      setApplicationPayload(result);
-      setMessage("分销申请状态已更新。");
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "分销申请状态更新失败。");
-    } finally {
-      setActionApplicationId("");
-    }
   }
 
   function openRoleEditor(role?: UserRoleDefinition, copy = false) {
@@ -9472,8 +9517,10 @@ function UserManagement({ userPayload, projectTeams, warehousePayload, canManage
       <nav className="access-workspace-tabs" aria-label="用户权限管理工作区">
         <button type="button" className={workspace === "users" ? "active" : ""} onClick={() => setWorkspace("users")}><Lock size={16} />用户账号<span>{users.length}</span></button>
         <button type="button" className={workspace === "roles" ? "active" : ""} onClick={() => setWorkspace("roles")}><ShieldCheck size={16} />角色模板<span>{roles.length}</span></button>
+        <button type="button" className={workspace === "applications" ? "active" : ""} onClick={() => setWorkspace("applications")}><ClipboardList size={16} />分销申请</button>
       </nav>
 
+      {previewUser ? <UserAccessPreview user={previewUser} scope={scopeSummary(previewUser)} onClose={() => setPreviewUserId("")} /> : null}
       {message ? <div className={`notice access-global-notice ${/失败|不能|不存在|不能为空|必须/.test(message) ? "warning" : ""}`} role="status">{message}</div> : null}
 
       {workspace === "roles" ? (
@@ -9527,12 +9574,32 @@ function UserManagement({ userPayload, projectTeams, warehousePayload, canManage
             </section>
           ) : null}
         </>
-      ) : (
+      ) : workspace === "applications" ? <DistributorApplicationsAdmin onCreateAccount={fillUserFromApplication} /> : (
         <>
-          {applications.length ? <section className="panel distributor-application-panel access-application-panel">
-            <div className="panel-heading"><div><p className="eyebrow">Partner Requests</p><h2>分销账号申请</h2></div><span className={`status-pill ${pendingApplications.length ? "warning" : "good"}`}>{pendingApplications.length ? `${pendingApplications.length} 条待处理` : "暂无待处理"}</span></div>
-            <div className="distributor-application-list">{applications.map((application) => <article className="distributor-application-item" key={application.id}><div><strong>{application.companyName}</strong><span>{application.contactName} · {application.market || "未填写市场"}</span><small>{[application.phone, application.wechat, application.email].filter(Boolean).join(" / ") || "未填写联系方式"}</small></div><span className={`status-pill ${application.status === "pending" ? "warning" : application.status === "approved" ? "good" : application.status === "rejected" ? "danger" : "muted"}`}>{application.status === "pending" ? "待处理" : application.status === "contacted" ? "已联系" : application.status === "approved" ? "已通过" : "已拒绝"}</span><div className="distributor-application-actions"><button type="button" className="sync-button compact-button" disabled={actionApplicationId === application.id} onClick={() => fillUserFromApplication(application)}><Plus size={14} />建账号</button><button type="button" className="ghost-button compact-button" disabled={actionApplicationId === application.id} onClick={() => void handleApplicationStatus(application.id, "contacted")}>已联系</button><button type="button" className="ghost-button compact-button danger-button" disabled={actionApplicationId === application.id} onClick={() => void handleApplicationStatus(application.id, "rejected")}>拒绝</button></div></article>)}</div>
-          </section> : null}
+          <section className="panel stockup-panel access-user-panel">
+            <div className="panel-heading"><div><p className="eyebrow">Accounts</p><h2>账号与权限来源</h2><p>角色变化统一继承，个人只保存额外允许和单独禁止。</p></div><button type="button" className="sync-button compact-button" onClick={() => document.getElementById("create-user-form")?.scrollIntoView({ behavior: "smooth", block: "start" })}><Plus size={15} />创建用户</button></div>
+            <div className="access-user-search">
+              <label className="access-search-field"><Search size={16} aria-hidden="true" /><input type="search" aria-label="搜索用户" value={userSearch} onChange={(event) => setUserSearch(event.target.value)} placeholder="搜索账号、姓名或角色" /></label>
+              <span role="status">显示 {filteredUsers.length} / {users.length} 个账号</span>
+            </div>
+            <div className="stockup-table">
+              <div className="stockup-row stockup-head user-row access-user-row"><span>账号</span><span>姓名</span><span>主角色</span><span>状态</span><span>权限与数据范围</span><span>操作</span></div>
+              {filteredUsers.map((user) => <React.Fragment key={user.id}>
+                <article className={`stockup-row user-row access-user-row ${editingUserId === user.id ? "editing" : ""}`}><button type="button" className="user-account-link" aria-expanded={editingUserId === user.id} onClick={() => openPermissionEditor(user)}>{user.username}</button><span>{user.displayName || "-"}</span><span><span className={`status-pill ${user.role === "admin" ? "good" : user.role === "direct" ? "warning" : user.role === "distributor" ? "danger" : "muted"}`}>{user.roleLabel}</span><small className="access-role-type">{user.roleTypeLabel || user.role}</small></span><span className={`status-pill ${user.status === "disabled" ? "danger" : "good"}`}>{user.statusLabel || (user.status === "disabled" ? "停用" : "启用")}</span><span className="user-permission-summary"><strong>{user.permissions.length} 项有效权限</strong><small>角色 {user.permissionSources?.inherited.length || user.rolePermissions?.length || 0} · 加权 {user.permissionSources?.added.length || 0} · 禁止 {user.permissionSources?.denied.length || 0}</small><small>数据：{scopeSummary(user)}</small></span><span className="user-actions"><button type="button" className="sync-button compact-button" disabled={actionUserId === user.id} onClick={() => openPermissionEditor(user)}><ShieldCheck size={14} />{editingUserId === user.id ? "收起" : "配置"}</button><button type="button" className="ghost-button compact-button" onClick={() => setPreviewUserId(user.id)}>预览权限</button><button type="button" className="ghost-button compact-button" disabled={actionUserId === user.id} onClick={() => void handleStatusChange(user)}>{user.status === "disabled" ? "启用" : "停用"}</button><button type="button" className="ghost-button compact-button danger-button" disabled={actionUserId === user.id} onClick={() => void handleDeleteUser(user)}>删除</button></span></article>
+                {editingUserId === user.id ? <section className="permission-editor access-user-editor" aria-label={`配置 ${user.displayName || user.username} 的权限`}>
+                  <div className="permission-editor-heading"><div><p className="eyebrow">Effective Access</p><h3>{user.displayName || user.username} · 权限控制台</h3><span>先选择主角色，再配置这个账号独有的例外和数据范围。</span></div><span className="status-pill warning">最终 {userPreviewPermissions.length} 项</span></div>
+                  {canManageShopAccess && user.id ? <UserShopAccessEditor key={user.id} userId={user.id} userName={user.displayName || user.username || user.id} accessVersion={JSON.stringify([user.permissions, user.permissionOverrides, user.dataScopes, user.status])} confirm={confirm} /> : null}
+                  <div className="access-user-role-picker"><label><span>主角色</span><select value={permissionDraft.roleId} onChange={(event) => setPermissionDraft((current) => ({ ...current, roleId: event.target.value }))}>{roles.filter((role) => role.status === "active" || role.id === user.roleId).map((role) => <option value={role.id} key={role.id}>{role.name} · {role.typeLabel}</option>)}</select></label><div><strong>{selectedEditRole?.permissions.length || 0}</strong><span>角色继承</span></div><div><strong>{permissionDraft.allow.filter((permission) => !selectedEditRole?.permissions.includes(permission)).length}</strong><span>额外允许</span></div><div><strong>{permissionDraft.deny.length}</strong><span>单独禁止</span></div></div>
+                  <div className="permission-groups">{Array.from(new Set(permissionCatalog.map((item) => item.group))).map((group) => <fieldset className="permission-group" key={group}><legend>{group}</legend>{permissionCatalog.filter((item) => item.group === group).map((permission) => { const hardDenied = hardDeniedForType(selectedEditRole?.type || user.role).includes(permission.key); const inherited = Boolean(selectedEditRole?.permissions.includes(permission.key)); const denied = permissionDraft.deny.includes(permission.key); const added = permissionDraft.allow.includes(permission.key) && !inherited; const derivedDailyView = permission.key === "shop_daily_view" && Boolean(userPreview && canViewShopDaily(userPreview)); const checked = !hardDenied && !denied && (inherited || added || derivedDailyView); const source = hardDenied ? "系统边界" : denied ? "个人禁止" : added ? "个人加权" : inherited ? "角色继承" : derivedDailyView ? "现有权限已开通" : "未授予"; return <label className={`permission-toggle access-source-${hardDenied ? "locked" : denied ? "denied" : added ? "added" : inherited ? "inherited" : "none"} ${hardDenied ? "locked" : ""}`} key={permission.key}><input type="checkbox" checked={checked} disabled={hardDenied} onChange={() => toggleUserPermission(permission.key)} /><span><strong>{permission.label}</strong><small>{source} · {/_manage|_sync|_run|_edit/.test(permission.key) ? "操作" : "查看"}</small></span></label>; })}</fieldset>)}</div>
+                  <div className="permission-guardrail"><ShieldCheck size={18} /><span><strong>当前编辑的菜单预览：</strong>{userPreviewMenus.length ? userPreviewMenus.join("、") : "无"}。绿色为角色继承，蓝色为个人加权，红色为个人禁止。</span></div>
+                  <section className="access-data-scope"><header><div><p className="eyebrow">Data Boundary</p><h4>数据范围</h4></div><span>国家 ∩ 仓库 ∩ SKU</span></header><p>三类条件会同时生效。任何一个已填写条件不匹配，页面即使有权限也会显示无数据；全部留空表示查看全部。</p><div className="permission-scope-grid"><label><span>国家范围</span><textarea value={permissionDraft.countries} onChange={(event) => setPermissionDraft((current) => ({ ...current, countries: event.target.value }))} placeholder="留空=全部；多个国家用逗号分隔" /></label><label><span>SKU 范围</span><textarea value={permissionDraft.skus} onChange={(event) => setPermissionDraft((current) => ({ ...current, skus: event.target.value }))} placeholder="留空=全部；多个 SKU 用逗号或换行分隔" /></label><fieldset className="permission-warehouse-scope"><legend>{selectedEditRole?.type === "warehouse" ? "可处理仓库 *" : "仓库范围"}</legend><p>{selectedEditRole?.type === "warehouse" ? "仓库协作方至少选择一个仓库。" : "不选择表示全部仓库。"}</p><div className="warehouse-account-options compact">{warehouseOptions.map((warehouse) => <label className={permissionDraft.warehouseIds.includes(warehouse.id) ? "selected" : ""} key={warehouse.id}><input type="checkbox" checked={permissionDraft.warehouseIds.includes(warehouse.id)} onChange={() => setPermissionDraft((current) => ({ ...current, warehouseIds: current.warehouseIds.includes(warehouse.id) ? current.warehouseIds.filter((id) => id !== warehouse.id) : [...current.warehouseIds, warehouse.id] }))} /><span><strong>{warehouse.name}</strong><small>{warehouse.country || "未配置国家"}</small></span></label>)}</div>{permissionDraft.warehouseIds.some((id) => !warehouseOptions.some((warehouse) => warehouse.id === id)) ? <div className="warehouse-account-warning">包含已移除的仓库绑定，请重新选择。</div> : null}</fieldset></div></section>
+                  {selectedEditRole?.type !== "warehouse" ? <div className="notification-profile-grid"><div className="notification-profile-copy"><p className="eyebrow">Project Notification</p><h4>项目群通知身份</h4><span>仅影响该用户提交工单后的默认通知路由。</span></div><label><span>默认项目团队</span><select value={permissionDraft.notificationTeamId} onChange={(event) => setPermissionDraft((current) => ({ ...current, notificationTeamId: event.target.value }))}><option value="">全局运营群</option>{projectTeams.filter((team) => team.enabled).map((team) => <option value={team.id} key={team.id}>{team.name}</option>)}</select></label><label><span>企业微信 UserID</span><input value={permissionDraft.wecomUserId} onChange={(event) => setPermissionDraft((current) => ({ ...current, wecomUserId: event.target.value }))} placeholder="例如：zhangsan_01" /></label></div> : null}
+                  <div className="permission-editor-actions"><button type="button" className="ghost-button" onClick={() => setEditingUserId("")}>取消</button><button type="button" className="sync-button" disabled={actionUserId === user.id || !selectedEditRole} onClick={() => void savePermissionEditor(user)}><ShieldCheck size={15} />{actionUserId === user.id ? "保存中" : "保存并立即生效"}</button></div>
+                </section> : null}
+              </React.Fragment>)}
+              {!filteredUsers.length ? <div className="stockup-empty">{users.length ? "没有匹配的用户" : visiblePayload ? "暂无用户，请先创建账号。" : "正在读取用户…"}</div> : null}
+            </div>
+          </section>
 
           <section className="panel warehouse-auth-form access-create-user" id="create-user-form">
             <div className="panel-heading"><div><p className="eyebrow">Create Account</p><h2>创建用户</h2><p>先选择主角色，账号会自动继承该角色的默认权限。</p></div>{sourceApplicationId ? <span className="status-pill warning">来自分销申请</span> : null}</div>
@@ -9544,27 +9611,6 @@ function UserManagement({ userPayload, projectTeams, warehousePayload, canManage
               {selectedCreateRole?.type === "warehouse" ? <fieldset className="warehouse-account-scope warehouse-auth-wide"><legend>负责仓库 *</legend><p>仓库协作方必须绑定至少一个仓库，数据和操作都会按仓库隔离。</p><div className="warehouse-account-options">{warehouseOptions.map((warehouse) => <label className={form.warehouseIds.includes(warehouse.id) ? "selected" : ""} key={warehouse.id}><input type="checkbox" checked={form.warehouseIds.includes(warehouse.id)} onChange={() => setForm((current) => ({ ...current, warehouseIds: current.warehouseIds.includes(warehouse.id) ? current.warehouseIds.filter((id) => id !== warehouse.id) : [...current.warehouseIds, warehouse.id] }))} /><span><strong>{warehouse.name}</strong><small>{warehouse.country || "未配置国家"}</small></span></label>)}</div></fieldset> : <><label><span>默认项目通知群</span><select value={form.notificationTeamId} onChange={(event) => setForm((current) => ({ ...current, notificationTeamId: event.target.value }))}><option value="">全局运营群</option>{projectTeams.filter((team) => team.enabled).map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}</select></label><label><span>企业微信 UserID</span><input value={form.wecomUserId} onChange={(event) => setForm((current) => ({ ...current, wecomUserId: event.target.value }))} placeholder="用于群内 @本人" /></label></>}
               <div className="warehouse-auth-actions"><button type="submit" className="sync-button" disabled={saving || !selectedCreateRole}><Lock size={16} />{saving ? "创建中" : "创建用户"}</button></div>
             </form>
-          </section>
-
-          <section className="panel stockup-panel access-user-panel">
-            <div className="panel-heading"><div><p className="eyebrow">Accounts</p><h2>账号与权限来源</h2><p>角色变化统一继承，个人只保存额外允许和单独禁止。</p></div><span className="status-pill muted">{users.length} 个账号</span></div>
-            <div className="stockup-table">
-              <div className="stockup-row stockup-head user-row access-user-row"><span>账号</span><span>姓名</span><span>主角色</span><span>状态</span><span>权限与数据范围</span><span>操作</span></div>
-              {users.map((user) => <React.Fragment key={user.id}>
-                <article className={`stockup-row user-row access-user-row ${editingUserId === user.id ? "editing" : ""}`}><button type="button" className="user-account-link" aria-expanded={editingUserId === user.id} onClick={() => openPermissionEditor(user)}>{user.username}</button><span>{user.displayName || "-"}</span><span><span className={`status-pill ${user.role === "admin" ? "good" : user.role === "direct" ? "warning" : user.role === "distributor" ? "danger" : "muted"}`}>{user.roleLabel}</span><small className="access-role-type">{user.roleTypeLabel || user.role}</small></span><span className={`status-pill ${user.status === "disabled" ? "danger" : "good"}`}>{user.statusLabel || (user.status === "disabled" ? "停用" : "启用")}</span><span className="user-permission-summary"><strong>{user.permissions.length} 项有效权限</strong><small>角色 {user.permissionSources?.inherited.length || user.rolePermissions?.length || 0} · 加权 {user.permissionSources?.added.length || 0} · 禁止 {user.permissionSources?.denied.length || 0}</small><small>数据：{scopeSummary(user)}</small></span><span className="user-actions"><button type="button" className="sync-button compact-button" disabled={actionUserId === user.id} onClick={() => openPermissionEditor(user)}><ShieldCheck size={14} />{editingUserId === user.id ? "收起" : "配置"}</button><button type="button" className="ghost-button compact-button" disabled={actionUserId === user.id} onClick={() => void handleStatusChange(user)}>{user.status === "disabled" ? "启用" : "停用"}</button><button type="button" className="ghost-button compact-button danger-button" disabled={actionUserId === user.id} onClick={() => void handleDeleteUser(user)}>删除</button></span></article>
-                {editingUserId === user.id ? <section className="permission-editor access-user-editor" aria-label={`配置 ${user.displayName || user.username} 的权限`}>
-                  <div className="permission-editor-heading"><div><p className="eyebrow">Effective Access</p><h3>{user.displayName || user.username} · 权限控制台</h3><span>先选择主角色，再配置这个账号独有的例外和数据范围。</span></div><span className="status-pill warning">最终 {userPreviewPermissions.length} 项</span></div>
-                  {canManageShopAccess && user.id ? <UserShopAccessEditor key={user.id} userId={user.id} userName={user.displayName || user.username || user.id} accessVersion={JSON.stringify([user.permissions, user.permissionOverrides, user.dataScopes, user.status])} confirm={confirm} /> : null}
-                  <div className="access-user-role-picker"><label><span>主角色</span><select value={permissionDraft.roleId} onChange={(event) => setPermissionDraft((current) => ({ ...current, roleId: event.target.value }))}>{roles.filter((role) => role.status === "active" || role.id === user.roleId).map((role) => <option value={role.id} key={role.id}>{role.name} · {role.typeLabel}</option>)}</select></label><div><strong>{selectedEditRole?.permissions.length || 0}</strong><span>角色继承</span></div><div><strong>{permissionDraft.allow.filter((permission) => !selectedEditRole?.permissions.includes(permission)).length}</strong><span>额外允许</span></div><div><strong>{permissionDraft.deny.length}</strong><span>单独禁止</span></div></div>
-                  <div className="permission-groups">{Array.from(new Set(permissionCatalog.map((item) => item.group))).map((group) => <fieldset className="permission-group" key={group}><legend>{group}</legend>{permissionCatalog.filter((item) => item.group === group).map((permission) => { const hardDenied = hardDeniedForType(selectedEditRole?.type || user.role).includes(permission.key); const inherited = Boolean(selectedEditRole?.permissions.includes(permission.key)); const denied = permissionDraft.deny.includes(permission.key); const added = permissionDraft.allow.includes(permission.key) && !inherited; const derivedDailyView = permission.key === "shop_daily_view" && Boolean(userPreview && canViewShopDaily(userPreview)); const checked = !hardDenied && !denied && (inherited || added || derivedDailyView); const source = hardDenied ? "系统边界" : denied ? "个人禁止" : added ? "个人加权" : inherited ? "角色继承" : derivedDailyView ? "现有权限已开通" : "未授予"; return <label className={`permission-toggle access-source-${hardDenied ? "locked" : denied ? "denied" : added ? "added" : inherited ? "inherited" : "none"} ${hardDenied ? "locked" : ""}`} key={permission.key}><input type="checkbox" checked={checked} disabled={hardDenied} onChange={() => toggleUserPermission(permission.key)} /><span><strong>{permission.label}</strong><small>{source} · {/_manage|_sync|_run|_edit/.test(permission.key) ? "操作" : "查看"}</small></span></label>; })}</fieldset>)}</div>
-                  <div className="permission-guardrail"><ShieldCheck size={18} /><span><strong>最终可见菜单：</strong>{userPreviewMenus.length ? userPreviewMenus.join("、") : "无"}。绿色为角色继承，蓝色为个人加权，红色为个人禁止。</span></div>
-                  <section className="access-data-scope"><header><div><p className="eyebrow">Data Boundary</p><h4>数据范围</h4></div><span>国家 ∩ 仓库 ∩ SKU</span></header><p>三类条件会同时生效。任何一个已填写条件不匹配，页面即使有权限也会显示无数据；全部留空表示查看全部。</p><div className="permission-scope-grid"><label><span>国家范围</span><textarea value={permissionDraft.countries} onChange={(event) => setPermissionDraft((current) => ({ ...current, countries: event.target.value }))} placeholder="留空=全部；多个国家用逗号分隔" /></label><label><span>SKU 范围</span><textarea value={permissionDraft.skus} onChange={(event) => setPermissionDraft((current) => ({ ...current, skus: event.target.value }))} placeholder="留空=全部；多个 SKU 用逗号或换行分隔" /></label><fieldset className="permission-warehouse-scope"><legend>{selectedEditRole?.type === "warehouse" ? "可处理仓库 *" : "仓库范围"}</legend><p>{selectedEditRole?.type === "warehouse" ? "仓库协作方至少选择一个仓库。" : "不选择表示全部仓库。"}</p><div className="warehouse-account-options compact">{warehouseOptions.map((warehouse) => <label className={permissionDraft.warehouseIds.includes(warehouse.id) ? "selected" : ""} key={warehouse.id}><input type="checkbox" checked={permissionDraft.warehouseIds.includes(warehouse.id)} onChange={() => setPermissionDraft((current) => ({ ...current, warehouseIds: current.warehouseIds.includes(warehouse.id) ? current.warehouseIds.filter((id) => id !== warehouse.id) : [...current.warehouseIds, warehouse.id] }))} /><span><strong>{warehouse.name}</strong><small>{warehouse.country || "未配置国家"}</small></span></label>)}</div>{permissionDraft.warehouseIds.some((id) => !warehouseOptions.some((warehouse) => warehouse.id === id)) ? <div className="warehouse-account-warning">包含已移除的仓库绑定，请重新选择。</div> : null}</fieldset></div></section>
-                  {selectedEditRole?.type !== "warehouse" ? <div className="notification-profile-grid"><div className="notification-profile-copy"><p className="eyebrow">Project Notification</p><h4>项目群通知身份</h4><span>仅影响该用户提交工单后的默认通知路由。</span></div><label><span>默认项目团队</span><select value={permissionDraft.notificationTeamId} onChange={(event) => setPermissionDraft((current) => ({ ...current, notificationTeamId: event.target.value }))}><option value="">全局运营群</option>{projectTeams.filter((team) => team.enabled).map((team) => <option value={team.id} key={team.id}>{team.name}</option>)}</select></label><label><span>企业微信 UserID</span><input value={permissionDraft.wecomUserId} onChange={(event) => setPermissionDraft((current) => ({ ...current, wecomUserId: event.target.value }))} placeholder="例如：zhangsan_01" /></label></div> : null}
-                  <div className="permission-editor-actions"><button type="button" className="ghost-button" onClick={() => setEditingUserId("")}>取消</button><button type="button" className="sync-button" disabled={actionUserId === user.id || !selectedEditRole} onClick={() => void savePermissionEditor(user)}><ShieldCheck size={15} />{actionUserId === user.id ? "保存中" : "保存并立即生效"}</button></div>
-                </section> : null}
-              </React.Fragment>)}
-              {!users.length ? <div className="stockup-empty">暂无用户，请先创建账号。</div> : null}
-            </div>
           </section>
         </>
       )}

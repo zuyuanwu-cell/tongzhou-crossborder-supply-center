@@ -1176,9 +1176,12 @@ function saveActionLogCache() {
   saveJsonCache(actionLogCachePath, cachedActionLog);
 }
 
-function saveDistributorApplicationsCache() {
-  cachedDistributorApplications = normalizeDistributorApplications(cachedDistributorApplications);
-  saveJsonCache(distributorApplicationsPath, cachedDistributorApplications);
+function saveDistributorApplicationsCache(input) {
+  const next = normalizeDistributorApplications(input);
+  const temporaryPath = `${distributorApplicationsPath}.tmp`;
+  saveJsonCache(temporaryPath, next);
+  renameSync(temporaryPath, distributorApplicationsPath);
+  cachedDistributorApplications = next;
 }
 
 function saveOutsourcingOrderCache(payload) {
@@ -1235,32 +1238,33 @@ function distributorApplicationId(prefix = "dist-app") {
 }
 
 function normalizeDistributorApplications(input = {}) {
-  const applications = Array.isArray(input?.applications) ? input.applications : [];
+  const records = Array.isArray(input?.applications) ? input.applications : [];
+  const applications = records.filter((item) => item && typeof item === "object")
+    .map((item) => ({
+      id: String(item.id || distributorApplicationId()).trim(),
+      companyName: String(item.companyName || "").trim(),
+      contactName: String(item.contactName || "").trim(),
+      phone: String(item.phone || "").trim(),
+      wechat: String(item.wechat || "").trim(),
+      email: String(item.email || "").trim(),
+      market: String(item.market || "").trim(),
+      note: String(item.note || "").trim(),
+      sourceSku: String(item.sourceSku || "").trim(),
+      status: ["pending", "contacted", "approved", "rejected"].includes(item.status) ? item.status : "pending",
+      createdAt: String(item.createdAt || new Date().toISOString()),
+      updatedAt: String(item.updatedAt || item.createdAt || new Date().toISOString()),
+    }))
+    .filter((item) => item.id && item.companyName && item.contactName);
   return {
     ok: true,
     source: "local",
     updatedAt: input?.updatedAt || "",
     counts: {
       applications: applications.length,
-      pending: applications.filter((item) => (item.status || "pending") === "pending").length,
+      pending: applications.filter((item) => item.status === "pending").length,
+      archived: applications.filter((item) => item.status === "rejected").length,
     },
-    applications: applications
-      .map((item) => ({
-        id: String(item.id || distributorApplicationId()).trim(),
-        companyName: String(item.companyName || "").trim(),
-        contactName: String(item.contactName || "").trim(),
-        phone: String(item.phone || "").trim(),
-        wechat: String(item.wechat || "").trim(),
-        email: String(item.email || "").trim(),
-        market: String(item.market || "").trim(),
-        note: String(item.note || "").trim(),
-        sourceSku: String(item.sourceSku || "").trim(),
-        status: ["pending", "contacted", "approved", "rejected"].includes(item.status) ? item.status : "pending",
-        createdAt: item.createdAt || new Date().toISOString(),
-        updatedAt: item.updatedAt || item.createdAt || new Date().toISOString(),
-      }))
-      .filter((item) => item.id && item.companyName && item.contactName)
-      .slice(0, 500),
+    applications,
   };
 }
 
@@ -1350,8 +1354,10 @@ function appendLoginActionLog(req, user, method) {
   });
 }
 
-function publicDistributorApplications() {
-  return normalizeDistributorApplications(cachedDistributorApplications);
+function publicDistributorApplications(view = "active") {
+  const { applications, ...payload } = cachedDistributorApplications;
+  const filtered = view === "all" ? applications : applications.filter((item) => (item.status === "rejected") === (view === "archived"));
+  return { ...payload, applications: view === "archived" ? filtered.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) : filtered };
 }
 
 function createDistributorApplication(payload = {}) {
@@ -1373,11 +1379,10 @@ function createDistributorApplication(payload = {}) {
   if (!application.companyName) throw new Error("请填写公司或店铺名称。");
   if (!application.contactName) throw new Error("请填写联系人。");
   if (!application.phone && !application.wechat && !application.email) throw new Error("请至少填写手机号、微信或邮箱中的一种联系方式。");
-  cachedDistributorApplications = normalizeDistributorApplications({
+  saveDistributorApplicationsCache({
     updatedAt: now,
-    applications: [application, ...(cachedDistributorApplications.applications || [])],
+    applications: [application, ...cachedDistributorApplications.applications],
   });
-  saveDistributorApplicationsCache();
   appendActionLog({ role: "guest", user: { id: "guest", username: "guest", displayName: application.contactName, role: "guest", roleLabel: "外部分销申请" } }, "提交分销账号申请", "distributor_application", application.companyName, {
     applicationId: application.id,
     market: application.market,
@@ -1389,17 +1394,26 @@ function createDistributorApplication(payload = {}) {
   return application;
 }
 
-function updateDistributorApplicationStatus(applicationId, status) {
-  const allowed = new Set(["pending", "contacted", "approved", "rejected"]);
-  const nextStatus = allowed.has(status) ? status : "";
-  if (!nextStatus) throw new Error("无效的申请状态。");
-  const application = (cachedDistributorApplications.applications || []).find((item) => item.id === applicationId);
-  if (!application) throw new Error("分销账号申请不存在。");
-  application.status = nextStatus;
-  application.updatedAt = new Date().toISOString();
-  cachedDistributorApplications.updatedAt = application.updatedAt;
-  saveDistributorApplicationsCache();
-  return application;
+function updateDistributorApplicationStatus(applicationId, status, expectedStatus) {
+  if (!["pending", "contacted", "approved", "rejected"].includes(status)) {
+    throw Object.assign(new Error("无效的申请状态。"), { statusCode: 400 });
+  }
+  const applications = cachedDistributorApplications.applications;
+  const current = applications.find((item) => item.id === applicationId);
+  if (!current) throw Object.assign(new Error("分销账号申请不存在。"), { statusCode: 404 });
+  if (status === current.status) return { application: current, changed: false };
+  if (current.status === "rejected" && status !== "pending") {
+    throw Object.assign(new Error("此申请已归档，请先恢复为待处理。"), { statusCode: 409 });
+  }
+  if (expectedStatus && current.status !== expectedStatus) {
+    throw Object.assign(new Error("申请状态已更新，请刷新后重试。"), { statusCode: 409 });
+  }
+  const application = { ...current, status, updatedAt: new Date().toISOString() };
+  saveDistributorApplicationsCache({
+    updatedAt: application.updatedAt,
+    applications: applications.map((item) => item.id === applicationId ? application : item),
+  });
+  return { application, changed: true, previousStatus: current.status };
 }
 
 function isWeakInternalAccessCode(value) {
@@ -9485,7 +9499,7 @@ function agentSourceForType(type, auth) {
     };
   }
   if (type === "distributor_application") {
-    const applications = publicDistributorApplications();
+    const applications = publicDistributorApplications("all");
     return { records: applications.applications || [], updatedAt: applications.updatedAt || "", sourceSystem: "local" };
   }
   if (type === "warehouse_connection") {
@@ -12188,7 +12202,8 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 401, { ok: false, message: "当前账号没有用户管理权限。" });
         return;
       }
-      sendJson(res, 200, publicDistributorApplications());
+      const view = url.searchParams.get("view") === "archived" ? "archived" : "active";
+      sendJson(res, 200, publicDistributorApplications(view));
       return;
     }
 
@@ -12207,12 +12222,15 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const payload = await parseRequestBody(req);
-      const application = updateDistributorApplicationStatus(decodeURIComponent(distributorApplicationStatusMatch[1]), String(payload.status || ""));
-      appendActionLog(auth, "更新分销账号申请状态", "distributor_application", application.companyName, {
-        applicationId: application.id,
-        status: application.status,
-      });
-      sendJson(res, 200, { ok: true, application, ...publicDistributorApplications() });
+      const view = url.searchParams.get("view") === "archived" ? "archived" : "active";
+      const { application, changed, previousStatus } = updateDistributorApplicationStatus(
+        decodeURIComponent(distributorApplicationStatusMatch[1]), String(payload.status || ""), String(payload.expectedStatus || ""),
+      );
+      if (changed) {
+        const action = application.status === "rejected" ? "拒绝并归档分销账号申请" : previousStatus === "rejected" ? "恢复分销账号申请" : "更新分销账号申请状态";
+        appendActionLog(auth, action, "distributor_application", application.companyName, { applicationId: application.id, status: application.status, previousStatus });
+      }
+      sendJson(res, 200, { ...publicDistributorApplications(view), application });
       return;
     }
 

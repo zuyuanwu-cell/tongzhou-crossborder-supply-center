@@ -573,6 +573,7 @@ export type DistributorApplicationPayload = {
   counts: {
     applications: number;
     pending: number;
+    archived?: number;
   };
   applications: DistributorApplication[];
 };
@@ -4881,14 +4882,21 @@ export function submitDistributorApplication(input: {
   });
 }
 
-export function fetchDistributorApplications() {
-  return requestJson<DistributorApplicationPayload>("/api/distributor-applications");
+export type DistributorApplicationView = "active" | "archived";
+
+export function fetchDistributorApplications(view: DistributorApplicationView = "active", signal?: AbortSignal) {
+  return requestJson<DistributorApplicationPayload>(`/api/distributor-applications?view=${view}`, { signal, cache: "no-store" });
 }
 
-export function updateDistributorApplicationStatus(id: string, status: DistributorApplication["status"]) {
-  return requestJson<DistributorApplicationPayload & { application: DistributorApplication }>(`/api/distributor-applications/${encodeURIComponent(id)}/status`, {
+export function updateDistributorApplicationStatus(
+  id: string,
+  status: DistributorApplication["status"],
+  options: { view?: DistributorApplicationView; expectedStatus?: string } = {},
+) {
+  const view = options.view || "active";
+  return requestJson<DistributorApplicationPayload & { application: DistributorApplication }>(`/api/distributor-applications/${encodeURIComponent(id)}/status?view=${view}`, {
     method: "PATCH",
-    body: JSON.stringify({ status }),
+    body: JSON.stringify({ status, expectedStatus: options.expectedStatus }),
   });
 }
 

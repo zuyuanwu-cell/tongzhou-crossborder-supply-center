@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -10,6 +10,12 @@ const port = 19787 + Math.floor(Math.random() * 1000);
 const baseUrl = `http://127.0.0.1:${port}`;
 const accessCode = "custom-role-api-test";
 let child = null;
+
+const applicationCache = join(cacheDir, "distributor-applications.json");
+writeFileSync(applicationCache, JSON.stringify({ applications: [{
+  id: "legacy-rejected", companyName: "历史申请", contactName: "联系人", status: "rejected",
+  createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-02T00:00:00Z",
+}] }));
 
 function startServer() {
   child = spawn(process.execPath, ["server/server.js"], {
@@ -142,7 +148,50 @@ try {
   const protectedDelete = await jsonRequest("/api/roles/role-admin", { token, method: "DELETE" });
   assert.equal(protectedDelete.response.status, 400);
 
-  console.log("user roles API tests passed");
+  const base = "/api/distributor-applications";
+  const denied = await jsonRequest(`${base}?view=archived`);
+  assert.equal(denied.response.status, 401);
+  const legacyArchive = await jsonRequest(`${base}?view=archived`, { token });
+  assert.deepEqual(legacyArchive.payload.applications.map((application) => application.id), ["legacy-rejected"]);
+  assert.equal(legacyArchive.payload.applications[0].updatedAt, "2026-10-02T00:00:00Z");
+
+  const submitted = await jsonRequest(base, {
+    method: "POST", body: { companyName: "分销申请测试", contactName: "测试联系人", phone: "13800000000", note: "原始备注" },
+  });
+  assert.equal(submitted.response.status, 201);
+  const applicationId = submitted.payload.application.id;
+  const change = `${base}/${applicationId}/status`;
+  const activeBefore = await jsonRequest(base, { token });
+  assert.deepEqual(activeBefore.payload.applications.map((application) => application.id), [applicationId]);
+  const deniedMutation = await jsonRequest(change, { method: "PATCH", body: { status: "rejected" } });
+  assert.equal(deniedMutation.response.status, 401);
+
+  const rejected = await jsonRequest(change, { token, method: "PATCH", body: { status: "rejected", expectedStatus: "pending" } });
+  assert.equal(rejected.response.status, 200);
+  assert.equal(rejected.payload.application.status, "rejected");
+  assert.equal(rejected.payload.applications.length, 0);
+  assert.equal(rejected.payload.counts.archived, 2);
+  const repeated = await jsonRequest(change, { token, method: "PATCH", body: { status: "rejected", expectedStatus: "pending" } });
+  assert.equal(repeated.payload.application.updatedAt, rejected.payload.application.updatedAt);
+  const stored = JSON.parse(readFileSync(applicationCache, "utf8"));
+  const storedApplication = stored.applications.find((application) => application.id === applicationId);
+  assert.equal(storedApplication.status, "rejected");
+  assert.equal(storedApplication.note, "原始备注");
+  const archived = await jsonRequest(`${base}?view=archived`, { token });
+  assert.equal(archived.payload.applications[0].id, applicationId);
+  const attemptedApproval = await jsonRequest(change, { token, method: "PATCH", body: { status: "approved" } });
+  assert.equal(attemptedApproval.response.status, 409);
+
+  const restored = await jsonRequest(`${change}?view=archived`, { token, method: "PATCH", body: { status: "pending", expectedStatus: "rejected" } });
+  assert.equal(restored.response.status, 200);
+  assert.equal(restored.payload.counts.pending, 1);
+  assert.deepEqual(restored.payload.applications.map((application) => application.id), ["legacy-rejected"]);
+  const stale = await jsonRequest(change, { token, method: "PATCH", body: { status: "contacted", expectedStatus: "rejected" } });
+  assert.equal(stale.response.status, 409);
+  const activeAgain = await jsonRequest(base, { token });
+  assert.equal(activeAgain.payload.applications[0].id, applicationId);
+
+  console.log("user roles and distributor application API tests passed");
 } finally {
   await stopServer();
   rmSync(cacheDir, { recursive: true, force: true });
