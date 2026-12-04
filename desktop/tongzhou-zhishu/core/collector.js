@@ -576,6 +576,14 @@ class Collector {
     if (url) {
       await this.waitCancelable(this.waits.fresh);
       await this.cli.visit({ storeId: lease.storeId, url, waitUntil: "domcontentloaded", timeoutMs: 45000 });
+      // The process can appear after the launcher acknowledges the new window.
+      if (lease.wasOpen === false && !lease.instance) {
+        const ready = await this.cli.windowIsOpen(lease.storeId, { identity: true }).catch(() => null);
+        if (typeof ready === "string") {
+          lease.instance = ready;
+          this.setPendingWindow({ storeId: lease.storeId, storeName: lease.storeName, instance: ready });
+        }
+      }
     }
   }
 
@@ -1668,7 +1676,7 @@ class Collector {
       return { ok: true, rows, issues, screenshots, skippedCheckpoints };
     } catch (error) {
       error.stage ||= stage;
-      if (lease?.instance && runId && !this.cancelRequested) {
+      if (lease?.owned && lease.wasOpen === false && runId && !this.cancelRequested) {
         setStage("failure_screenshot");
         await this.captureFailureEvidence({ lease, runId, targets, pendingDates, error });
       }
@@ -1705,7 +1713,7 @@ class Collector {
     if (!date) return;
     try {
       const active = await this.cli.windowIsOpen(lease.storeId, { identity: true });
-      if (active !== lease.instance) return;
+      if (!active || (lease.instance && active !== lease.instance)) return;
       const file = await this.cli.screenshot({ storeId: lease.storeId, timeoutMs: 4_000 });
       const image = await this.imageEncoder(file);
       if (image?.base64 && image.bytes <= 1024 * 1024) {

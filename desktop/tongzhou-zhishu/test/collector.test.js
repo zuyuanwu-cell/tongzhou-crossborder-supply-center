@@ -147,6 +147,37 @@ test("中断后只自动关闭仍与原归属证据匹配的窗口", async (t) =
   assert.equal(store.get().pendingCollectionWindow, null);
 });
 
+test("开窗进程稍晚出现时记录归属，失败截图可在本轮开窗后留证", async (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new ConfigStore(dir);
+  store.update((config) => { config.node = { id: "node_1" }; });
+  const instance = "open:111:20261204131000";
+  let active = false;
+  let shots = 0;
+  const collector = new Collector({
+    store, waits: { fresh: 0 }, cli: {
+      openStore: async () => ({ reused: false }),
+      visit: async () => { active = instance; },
+      windowIsOpen: async () => active,
+      screenshot: async () => { shots += 1; return "captured"; },
+    },
+    imageEncoder: async () => ({ base64: "/9j/2Q==", bytes: 4 }),
+  });
+  const lease = { storeId: "sample", storeName: "Sample", wasOpen: false };
+  await collector.openCollectedWindow(lease, "https://seller.shopee.co.id");
+  assert.equal(store.get().pendingCollectionWindow.instance, instance);
+  const error = Object.assign(new Error("Shopee 要求安全验证"), { code: "CAPTCHA", stage: "page_ready" });
+  const input = { lease, runId: "run_evidence", targets: [{ id: "tg" }], pendingDates: new Map([["tg", ["2026-12-02"]]]), error };
+  active = "open:112:20261204131200";
+  await collector.captureFailureEvidence(input);
+  assert.equal(shots, 0, "窗口进程已经更换时不截图");
+  active = instance;
+  await collector.captureFailureEvidence(input);
+  assert.equal(shots, 1);
+  assert.equal(store.failureEvidenceQueue()[0].runId, "run_evidence");
+});
+
 test("紫鸟原生点击走页面命令，旧命令只在 CLI 不支持时回退", async () => {
   const cli = new ZiniaoCli();
   const calls = [];
