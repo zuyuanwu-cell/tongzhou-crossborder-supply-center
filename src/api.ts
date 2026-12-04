@@ -7848,7 +7848,44 @@ export type ShopReviewOrder = {
 
 export type ShopDailyShopOption = { value: string; label: string; country: string; platform: string; projectGroup: string; standalone?: boolean };
 
+export type ShopDailyGapCause = { code: string; label: string; action: string };
+export type ShopDailyGap = ShopDailyGapCause & {
+  date: string;
+  missing: boolean;
+  missingFields: string[];
+  failedAt?: string;
+};
+export type ShopDailyCoverageShop = {
+  shopKey: string;
+  shopName: string;
+  country: string;
+  platform: string;
+  projectGroup: string;
+  days: number;
+  completeDays: number;
+  incompleteDays: number;
+  missingDays: number;
+  collection: string;
+  nodes: { name: string; online: boolean; disabled: boolean }[];
+  causes: (ShopDailyGapCause & { count: number })[];
+  gaps?: ShopDailyGap[];
+};
+export type ShopDailyCoverage = {
+  totals: {
+    completeDays: number;
+    incompleteDays: number;
+    missingDays: number;
+    completeShops: number;
+    partialShops: number;
+    noCompleteShops: number;
+    causes: Record<string, number>;
+  };
+  shops: ShopDailyCoverageShop[];
+  labels: Record<string, string>;
+};
+
 export type ShopDailyReportPayload = {
+  coverage?: ShopDailyCoverage | null;
   ok: boolean;
   generatedAt: string;
   dataVersion: string;
@@ -7975,13 +8012,14 @@ export type ShopDailyImportResult = {
   written?: number;
 };
 
-export function fetchShopDailyReport(input: { dateFrom?: string; dateTo?: string; shopKey?: string; projectGroup?: string; country?: string; platform?: string; salesChannel?: string } = {}, signal?: AbortSignal, options: { rows?: boolean } = {}) {
+export function fetchShopDailyReport(input: { dateFrom?: string; dateTo?: string; shopKey?: string; projectGroup?: string; country?: string; platform?: string; salesChannel?: string } = {}, signal?: AbortSignal, options: { rows?: boolean; coverageDetails?: boolean } = {}) {
   const params = new URLSearchParams();
   Object.entries(input).forEach(([key, value]) => {
     if (value) params.set(key, value);
   });
   // 默认不带逐日明细（几十倍体积），需要时由页面单独取。
   if (options.rows === false) params.set("rows", "0");
+  if (options.coverageDetails) params.set("coverageDetails", "1");
   const query = params.toString() ? `?${params.toString()}` : "";
   return requestJson<ShopDailyReportPayload>(`/api/shop-daily-report${query}`, { signal, cache: "no-store" });
 }
@@ -8142,6 +8180,7 @@ export type CollectorSchedule = { enabled: boolean; times: string[]; lookbackDay
 export type CollectorRunUpload = { ok: boolean; dryRun: boolean; rowCount: number; written: number; shopCount: number; message: string } | null;
 
 export type CollectorNodeSummary = {
+  alias?: string;
   id: string;
   name: string;
   hostname: string;
@@ -8195,7 +8234,7 @@ export function fetchCollectorNode(nodeId: string, signal?: AbortSignal) {
   return requestJson<{ ok: boolean; node: CollectorNodeDetail }>(`/api/collector/nodes/${encodeURIComponent(nodeId)}`, { signal });
 }
 
-export function updateCollectorNode(nodeId: string, patch: { name?: string; disabled?: boolean; schedule?: Partial<CollectorSchedule> }) {
+export function updateCollectorNode(nodeId: string, patch: { name?: string; alias?: string; disabled?: boolean; schedule?: Partial<CollectorSchedule> }) {
   return requestJson<{ ok: boolean; node: CollectorNodeDetail }>(`/api/collector/nodes/${encodeURIComponent(nodeId)}`, { method: "PATCH", body: JSON.stringify(patch) });
 }
 

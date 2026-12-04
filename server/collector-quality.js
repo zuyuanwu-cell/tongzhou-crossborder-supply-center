@@ -693,6 +693,15 @@ export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayM
     attachScreenshot,
     attachFailureScreenshot,
     evidenceDetail,
+    reportEvidence(shopKey, date) {
+      return state.evidence[cellKey(shopKey, date)] || null;
+    },
+    reportFailure(shopKey, date) {
+      return state.failureEvidence[cellKey(shopKey, date)] || null;
+    },
+    mappedShopKey(nodeId, storeId) {
+      return state.storeKeys[`${nodeId}|${storeId}`]?.shopKey || "";
+    },
     screenshotFile,
     evaluate,
     plan,

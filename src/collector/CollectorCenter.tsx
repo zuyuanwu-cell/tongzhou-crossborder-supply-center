@@ -103,7 +103,8 @@ export function CollectorCenter({ canEdit = true }: { canEdit?: boolean }) {
   const [errorsOnly, setErrorsOnly] = React.useState(false);
   const [notice, setNotice] = React.useState("");
   const [busy, setBusy] = React.useState("");
-  const [draft, setDraft] = React.useState({ enabled: false, times: "09:30", lookbackDays: 3, name: "" });
+  const [draft, setDraft] = React.useState({ enabled: false, times: "09:30", lookbackDays: 3 });
+  const [aliasDraft, setAliasDraft] = React.useState("");
   const [range, setRange] = React.useState({ mode: "auto" as "auto" | "custom", from: today(-3), to: today(-1) });
   const logSeq = React.useRef(0);
 
@@ -126,7 +127,10 @@ export function CollectorCenter({ canEdit = true }: { canEdit?: boolean }) {
       const [{ node }, runResult] = await Promise.all([fetchCollectorNode(nodeId), fetchCollectorRuns(nodeId)]);
       setDetail(node);
       setRuns(runResult.runs);
-      if (resetDraft) setDraft({ enabled: node.schedule.enabled, times: node.schedule.times.join(", "), lookbackDays: node.schedule.lookbackDays, name: node.name });
+      if (resetDraft) {
+        setDraft({ enabled: node.schedule.enabled, times: node.schedule.times.join(", "), lookbackDays: node.schedule.lookbackDays });
+        setAliasDraft(node.alias ?? (node.name === node.hostname ? "" : node.name));
+      }
     } catch (loadError) {
       setNotice(loadError instanceof Error ? loadError.message : "读取节点详情失败");
     }
@@ -182,10 +186,20 @@ export function CollectorCenter({ canEdit = true }: { canEdit?: boolean }) {
     const times = draft.times.split(/[,，\s]+/).filter(Boolean);
     const invalid = times.filter((time) => !/^([01]?\d|2[0-3]):[0-5]\d$/.test(time));
     if (invalid.length) throw new Error(`时间格式不对：${invalid.join("、")}（例如 09:30）`);
-    const { node } = await updateCollectorNode(selectedId, { name: draft.name, schedule: { enabled: draft.enabled, times, lookbackDays: draft.lookbackDays } });
-    setDraft({ enabled: node.schedule.enabled, times: node.schedule.times.join(", "), lookbackDays: node.schedule.lookbackDays, name: node.name });
+    const { node } = await updateCollectorNode(selectedId, { schedule: { enabled: draft.enabled, times, lookbackDays: draft.lookbackDays } });
+    setDraft({ enabled: node.schedule.enabled, times: node.schedule.times.join(", "), lookbackDays: node.schedule.lookbackDays });
     return "已保存，节点会在 1 分钟内按新计划执行。";
   });
+
+  const saveAlias = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!canEdit || busy) return;
+    void act("alias", async () => {
+      const { node } = await updateCollectorNode(selectedId, { alias: aliasDraft.trim() });
+      setAliasDraft(node.alias || "");
+      return node.alias ? "已保存节点别名" : "已恢复使用电脑名";
+    });
+  };
 
   const collectNow = () => act("collect", async () => {
     const dates = range.mode === "custom" ? dateList(range.from, range.to) : undefined;
@@ -290,7 +304,7 @@ export function CollectorCenter({ canEdit = true }: { canEdit?: boolean }) {
                 <div>
                   <h4>{detail.name} <span className={`cc-dot ${nodeState(detail).tone}`}>{nodeState(detail).label}</span></h4>
                   <p>
-                    {detail.hostname || "—"} · 同舟智数 v{detail.version || "?"} · {detail.pairedBy ? `${detail.pairedBy} 于 ${formatTime(detail.pairedAt)} 配对` : ""}
+                    原电脑名 {detail.hostname || "—"} · 同舟智数 v{detail.version || "?"} · {detail.pairedBy ? `${detail.pairedBy} 于 ${formatTime(detail.pairedAt)} 配对` : ""}
                     {detail.health ? <> · 紫鸟 {detail.health.ziniaoCli ? "正常" : <b className="bad">{detail.health.ziniaoMessage || "异常"}</b>}</> : null}
                   </p>
                   {detail.running && detail.currentRun ? <p className="info">正在采集：{detail.currentRun.progress || "…"}（{formatTime(detail.currentRun.startedAt)} 开始）</p> : null}
@@ -303,6 +317,11 @@ export function CollectorCenter({ canEdit = true }: { canEdit?: boolean }) {
                 ) : null}
               </div>
 
+              {canEdit ? <form className="cc-alias-form" onSubmit={saveAlias}>
+                <label className="cc-field"><span>节点别名</span><input maxLength={60} value={aliasDraft} onChange={(event) => setAliasDraft(event.target.value)} placeholder="例如 天翼云 · Shopee 采集" /></label>
+                <button type="submit" className="cc-btn" disabled={Boolean(busy) || aliasDraft.trim() === (detail.alias ?? (detail.name === detail.hostname ? "" : detail.name))}><Save size={14} />保存别名</button>
+                <small className="cc-muted">留空后保存可恢复电脑名</small>
+              </form> : null}
               {notice ? <div className="cc-notice"><CheckCircle2 size={15} />{notice}<button type="button" onClick={() => setNotice("")}><X size={13} /></button></div> : null}
 
               <div className="cc-tabs">
@@ -319,7 +338,6 @@ export function CollectorCenter({ canEdit = true }: { canEdit?: boolean }) {
                     <label className="cc-check"><input type="checkbox" checked={draft.enabled} disabled={!canEdit} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} />开启</label>
                     <label className="cc-field"><span>采集时间（节点电脑的本地时间，多个用逗号分隔）</span><input value={draft.times} disabled={!canEdit} onChange={(event) => setDraft({ ...draft, times: event.target.value })} placeholder="09:30, 21:30" /></label>
                     <label className="cc-field"><span>每次采集最近几天</span><input type="number" min={1} max={31} value={draft.lookbackDays} disabled={!canEdit} onChange={(event) => setDraft({ ...draft, lookbackDays: Number(event.target.value) || 3 })} /></label>
-                    <label className="cc-field"><span>节点名称</span><input value={draft.name} disabled={!canEdit} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>
                     {canEdit ? <button type="button" className="cc-btn primary" onClick={saveSchedule} disabled={busy === "schedule"}><Save size={14} />保存计划</button> : null}
                     {detail.nextRunAt ? <small className="cc-muted">下次定时采集：{formatTime(detail.nextRunAt)}</small> : null}
                   </div>

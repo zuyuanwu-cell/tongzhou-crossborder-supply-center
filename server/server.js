@@ -99,6 +99,7 @@ import { buildPerformanceAnalyticsPayload, normalizePackagingFeeRules, normalize
 import { createPerformanceAnalyticsQueryService } from "./performance-query-service.js";
 import { miaoshouBusinessDate, normalizeMiaoshouRevenueBasis, MIAOSHOU_REVENUE_BASES } from "./miaoshou-performance.js";
 import { buildShopDailyReport, normalizeShopFeeRule, parseShopDailyImport, prepareShopDailyMetrics, validateShopFeeRule, METRIC_FIELDS as SHOP_DAILY_METRIC_FIELDS } from "./shop-daily-report.js";
+import { buildShopDailyCoverage } from "./shop-daily-coverage.js";
 import { initShopDailyReportStore } from "./shop-daily-report-db.js";
 import { projectShopDailyRow, projectShopDailyTikTok, projectShopReviewOrder, shopDailyPermissions } from "./shop-daily-access.js";
 import { createShopDailyIngestIdempotency } from "./shop-daily-ingest-idempotency.js";
@@ -6612,6 +6613,13 @@ async function buildShopDailyReportResponse(params = {}, auth = directAuth, timi
   }));
   // 默认视图（按店铺汇总）不需要逐日明细；90 天全部店铺的明细有十几 MB，只在「按日明细」、展开店铺、导出时再取。
   const includeRows = String(params.rows ?? "1") !== "0";
+  const coverage = t.time("coverage", () => buildShopDailyCoverage({
+    report, directory: context.materialization.shopDirectory?.shops || [], storeIndex: collectorCenter.storeIndex(),
+    runsForNode: (id) => collectorCenter.getRuns(id, { limit: 200 }),
+    evidenceFor: collectorQuality.reportEvidence, failureFor: collectorQuality.reportFailure,
+    mappedShopKey: collectorQuality.mappedShopKey,
+    showNodeDetails: permissions.collectorView, includeDetails: params.coverageDetails === "1",
+  }));
   const shopOptions = new Map();
   for (const shop of context.shops) shopOptions.set(shop.key, { value: shop.key, label: shop.displayName || shop.rawName, country: shop.country, platform: shop.platform, projectGroup: shop.projectGroup || "" });
   for (const row of [...report.rows, ...metrics]) if (!shopOptions.has(row.shopKey)) shopOptions.set(row.shopKey, { value: row.shopKey, label: row.shopName || row.shopKey, country: row.country || "", platform: row.platform || "", projectGroup: row.projectGroup || "", standalone: true });
@@ -6641,6 +6649,7 @@ async function buildShopDailyReportResponse(params = {}, auth = directAuth, timi
     currencies: report.currencies,
     incompleteCurrencies: report.incompleteCurrencies,
     quality: report.quality,
+    coverage,
     tiktok: projectShopDailyTikTok(report.tiktok, permissions),
     rules,
     reviewOrders: permissions.edit ? scopedReviews.map((row) => projectShopReviewOrder(row, permissions)) : [],
@@ -14202,6 +14211,7 @@ const server = http.createServer(async (req, res) => {
         platform: url.searchParams.get("platform") || "",
         salesChannel: url.searchParams.get("salesChannel") || "",
         rows: url.searchParams.get("rows") ?? "1",
+        coverageDetails: url.searchParams.get("coverageDetails") ?? "0",
       }, auth, res.timing);
       res.timing?.time("serialize", () => {});
       sendJson(res, 200, payload);
@@ -14510,8 +14520,8 @@ const server = http.createServer(async (req, res) => {
           if (!action && req.method === "PATCH") {
             if (!requireEdit()) return;
             const body = await parseRequestBody(req, 64 * 1024);
-            const node = collectorCenter.updateNode(nodeId, { name: body?.name, disabled: body?.disabled, schedule: body?.schedule, autoClosePendingWindow: body?.autoClosePendingWindow });
-            appendActionLog(auth, "修改采集节点", "collector_node", node.name, { nodeId, schedule: node.schedule, disabled: node.disabled, autoClosePendingWindow: node.autoClosePendingWindow });
+            const node = collectorCenter.updateNode(nodeId, { name: body?.name, alias: body?.alias, disabled: body?.disabled, schedule: body?.schedule, autoClosePendingWindow: body?.autoClosePendingWindow });
+            appendActionLog(auth, "修改采集节点", "collector_node", node.name, { nodeId, alias: node.alias, schedule: node.schedule, disabled: node.disabled, autoClosePendingWindow: node.autoClosePendingWindow });
             sendJson(res, 200, { ok: true, node });
             return;
           }

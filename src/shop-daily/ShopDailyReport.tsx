@@ -19,6 +19,7 @@ import {
   type ShopFeeRule,
 } from "../api";
 import { matchingShopDailyPreset, shopDailyDateRange, SHOP_DAILY_DATE_PRESETS, type ShopDailyDatePreset } from "./date-ranges";
+import { ShopDailyPending } from "./ShopDailyPending";
 import "./shop-daily.css";
 
 type Filters = { dateFrom?: string; dateTo?: string; shopKey?: string; projectGroup?: string; country?: string; platform?: string; salesChannel?: string };
@@ -547,6 +548,8 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
   const [section, setSection] = React.useState<Section>("report");
   const [view, setView] = React.useState<View>("shops");
   const [dataStatus, setDataStatus] = React.useState<DataStatus>("complete");
+  const [showPendingMetrics, setShowPendingMetrics] = React.useState(false);
+  const [pendingShop, setPendingShop] = React.useState("");
   const [tableFullscreen, setTableFullscreen] = React.useState(false);
   const [expandedShop, setExpandedShop] = React.useState("");
   const requestRef = React.useRef<AbortController | null>(null);
@@ -639,10 +642,11 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filterKey, detail]);
 
+  const showPendingReasons = dataStatus === "incomplete" && !showPendingMetrics && Boolean(payload?.coverage);
   React.useEffect(() => {
-    if (view === "days" && section === "report" && payload && payload.rowCount !== undefined && !payload.rowsIncluded && detail?.key !== filterKey) void loadDetail();
+    if (view === "days" && section === "report" && !showPendingReasons && payload && payload.rowCount !== undefined && !payload.rowsIncluded && detail?.key !== filterKey) void loadDetail();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, section, payload, filterKey, detail?.key]);
+  }, [view, section, showPendingReasons, payload, filterKey, detail?.key]);
 
   async function toggleShop(shopKey: string) {
     if (expandedShop === shopKey) {
@@ -694,6 +698,10 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
   const permissions = payload?.permissions || { view: false, edit: false, revenue: false, cost: false, profit: false, manageRules: false, allShops: false, collectorManage: false };
   const totals = payload?.totals;
   const quality = payload?.quality;
+  const coverage = payload?.coverage;
+  const coverageTotals = coverage?.totals;
+  const coverageByShop = new Map(coverage?.shops.map((shop) => [shop.shopKey, shop]));
+  const pendingCount = coverageTotals ? coverageTotals.incompleteDays + coverageTotals.missingDays : quality?.incompleteRows || 0;
   const singleCurrency = (payload?.currencies.length || 0) <= 1 ? payload?.currencies[0] || "" : "";
   const completeShopRows = payload?.shops || [];
   const incompleteShopRows = payload?.incompleteShops || [];
@@ -963,6 +971,8 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
 
   function selectDataStatus(value: DataStatus) {
     setDataStatus(value);
+    setShowPendingMetrics(false);
+    setPendingShop("");
     setExpandedShop("");
     setDayLimit(DAY_PAGE_SIZE);
   }
@@ -1139,32 +1149,45 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
             </div>
           ) : null}
 
+          {coverageTotals ? <div className="shop-daily-coverage-summary">
+            <strong>所选期间覆盖</strong>
+            <span>全期完整 {coverageTotals.completeShops} 家 · 部分完整 {coverageTotals.partialShops} 家 · 无完整日报 {coverageTotals.noCompleteShops} 家</span>
+          </div> : null}
           <div className={`shop-daily-table-shell ${tableFullscreen ? "is-fullscreen" : ""}`}>
             <div className="shop-daily-table-toolbar">
               <div className="shop-daily-view-toggle">
-                <button className={view === "shops" ? "active" : ""} type="button" onClick={() => setView("shops")}>按店铺汇总 <span>{shopRows.length}</span></button>
-                <button className={view === "days" ? "active" : ""} type="button" onClick={() => setView("days")}>按日明细 <span>{dayRowCount}</span></button>
+                <button className={view === "shops" ? "active" : ""} type="button" onClick={() => setView("shops")}>按店铺汇总 <span>{showPendingReasons ? coverage?.shops.filter((shop) => shop.incompleteDays || shop.missingDays).length : shopRows.length}</span></button>
+                <button className={view === "days" ? "active" : ""} type="button" onClick={() => setView("days")}>按日明细 <span>{showPendingReasons ? pendingCount : dayRowCount}</span></button>
               </div>
               <div className="shop-daily-data-toggle" role="group" aria-label="数据完整性筛选">
-                <button className={dataStatus === "complete" ? "active complete" : ""} type="button" onClick={() => selectDataStatus("complete")}>完整数据 <span>{quality?.completeRows || 0}</span></button>
-                <button className={dataStatus === "incomplete" ? "active incomplete" : ""} type="button" onClick={() => selectDataStatus("incomplete")}>待补数据 <span>{quality?.incompleteRows || 0}</span></button>
+                <button className={dataStatus === "complete" ? "active complete" : ""} type="button" onClick={() => selectDataStatus("complete")}>完整日报 <span>{quality?.completeRows || 0}</span></button>
+                <button className={dataStatus === "incomplete" ? "active incomplete" : ""} type="button" onClick={() => selectDataStatus("incomplete")}>待补数据 <span>{pendingCount}</span></button>
               </div>
+              {dataStatus === "incomplete" && coverage ? <button className="shop-daily-fullscreen-button" type="button" onClick={() => setShowPendingMetrics((value) => !value)}>{showPendingReasons ? "查看指标" : "查看待补原因"}</button> : null}
               <small className="shop-daily-table-range">{payload ? `${payload.filters.dateFrom} 至 ${payload.filters.dateTo}` : `${reportFilters.dateFrom || ""} 至 ${reportFilters.dateTo || ""}`}{payload?.materializationStale ? " · 中台订单正在后台更新" : ""}</small>
               <button className="shop-daily-fullscreen-button" type="button" onClick={() => setTableFullscreen((current) => !current)} aria-label={tableFullscreen ? "退出全屏" : "全屏查看数据表"} title={tableFullscreen ? "退出全屏（Esc）" : "全屏查看数据表"}>
                 {tableFullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}{tableFullscreen ? "退出全屏" : "全屏"}
               </button>
             </div>
 
-            <div className="shop-daily-table-wrap">
+            {showPendingReasons && coverage ? <ShopDailyPending key={`${filterKey}-${payload?.generatedAt}-${pendingShop}`} coverage={coverage} filters={reportFilters} view={view} initialShop={pendingShop} /> : <div className="shop-daily-table-wrap">
             <table className="shop-daily-table">
               <thead><tr><th className="sticky">{view === "shops" ? "店铺" : "日期 / 店铺"}</th>{headCells}{view === "days" && permissions.edit ? <th /> : null}</tr></thead>
               <tbody>
-                {view === "shops" ? shopRows.map((shop: ShopDailyShopSummary) => (
+                {view === "shops" ? shopRows.map((shop: ShopDailyShopSummary) => {
+                  const coverageShop = coverageByShop.get(shop.shopKey);
+                  return (
                   <React.Fragment key={shop.shopKey}>
                     <tr className={`shop-row ${dataStatus === "incomplete" ? "is-incomplete" : ""}`} onClick={() => void toggleShop(shop.shopKey)}>
                       <td className="sticky">
                         <strong>{shop.shopName}</strong>
-                        <small>{[shop.platform, shop.country, shop.projectGroup].filter(Boolean).join(" · ")} · {dataStatus === "complete" ? `完整 ${shop.days} 天${shop.incompleteDays ? ` · 待补 ${shop.incompleteDays} 天` : ""}` : `待补 ${shop.days} 天 · 已排除出合计${shop.completeDays ? ` · 另有完整 ${shop.completeDays} 天` : ""}`}{shop.standaloneShop ? " · 未匹配中台" : ""}</small>
+                        <small>{[shop.platform, shop.country, shop.projectGroup].filter(Boolean).join(" · ")} · {dataStatus === "complete" ? (coverageShop ? `完整 ${coverageShop.completeDays}/${coverageShop.days} 天` : `完整 ${shop.days} 天${shop.incompleteDays ? ` · 待补 ${shop.incompleteDays} 天` : ""}`) : `待补 ${shop.days} 天 · 已排除出合计${shop.completeDays ? ` · 另有完整 ${shop.completeDays} 天` : ""}`}{shop.standaloneShop ? " · 未匹配中台" : ""}</small>
+                        {dataStatus === "complete" && coverageShop && (coverageShop.incompleteDays || coverageShop.missingDays) ? <button className="shop-daily-gap-link attention" type="button" onClick={(event) => {
+                          event.stopPropagation();
+                          selectDataStatus("incomplete");
+                          setView("shops");
+                          setPendingShop(shop.shopKey);
+                        }}>待补 {coverageShop.incompleteDays} 天 · 无日报 {coverageShop.missingDays} 天</button> : null}
                         <span className="shop-daily-flags">{Object.entries(shop.flagCounts).map(([flag, count]) => <i key={flag}>{FLAG_LABEL[flag] || flag} {count}</i>)}</span>
                         {permissions.revenue ? <button className="shop-daily-order-link" type="button" onClick={(event) => {
                           event.stopPropagation();
@@ -1192,7 +1215,8 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
                       </tr>
                     )) : null}
                   </React.Fragment>
-                )) : dayRows.slice(0, dayLimit).map((row) => (
+                  );
+                }) : dayRows.slice(0, dayLimit).map((row) => (
                   <tr className={row.dataStatus === "incomplete" ? "is-incomplete" : ""} key={`${row.shopKey}-${row.date}`}>
                     <td className="sticky">
                       <strong>{row.date} · {row.shopName}</strong>
@@ -1223,7 +1247,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
                 <p>{dataStatus === "complete" ? "可切换到「待补数据」查看缺口，或调整上方日期和店铺筛选。" : "当前范围的数据均已满足经营合计口径。"}</p>
               </div>
             ) : null}
-            </div>
+            </div>}
           </div>
         </>
       ) : section === "import" && permissions.edit ? (

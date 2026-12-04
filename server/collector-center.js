@@ -22,6 +22,15 @@ function text(value, max = 200) {
   return String(value ?? "").trim().slice(0, max);
 }
 
+function nodeAlias(node) {
+  if (typeof node.alias === "string") return node.alias;
+  return node.name && node.name !== node.hostname && node.name !== "采集节点" ? node.name : "";
+}
+
+function nodeDisplayName(node) {
+  return nodeAlias(node) || node.hostname || "采集节点";
+}
+
 function hashToken(token) {
   return createHash("sha256").update(String(token || "")).digest("hex");
 }
@@ -244,7 +253,8 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
     const stores = node.status?.stores || [];
     return {
       id: node.id,
-      name: node.name,
+      name: nodeDisplayName(node),
+      alias: nodeAlias(node),
       hostname: node.hostname,
       platforms: node.platforms,
       version: node.version,
@@ -312,6 +322,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
         commands: [],
       };
       node.tokenHash = hashToken(token);
+      node.alias = nodeAlias(node);
       node.hostname = text(hostname, 120) || node.hostname;
       node.platforms = Array.isArray(platforms) ? platforms.map((item) => text(item, 30)).filter(Boolean).slice(0, 10) : node.platforms;
       node.version = text(version, 30) || node.version;
@@ -340,6 +351,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
       const node = nodeOrThrow(nodeId);
       node.lastSeenAt = isoNow();
       node.version = text(payload.version, 30) || node.version;
+      node.alias = nodeAlias(node);
       node.hostname = text(payload.hostname, 120) || node.hostname;
       if (Array.isArray(payload.platforms)) node.platforms = payload.platforms.map((item) => text(item, 30)).filter(Boolean).slice(0, 10);
       node.status = {
@@ -406,7 +418,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
       }
       scheduleSave();
       return {
-        node: { id: node.id, name: node.name, autoClosePendingWindow: node.autoClosePendingWindow === true },
+        node: { id: node.id, name: nodeDisplayName(node), autoClosePendingWindow: node.autoClosePendingWindow === true },
         schedule: node.schedule,
         commands: commands.map(({ id, type, storeIds, dates, mode, refresh, fromRunId, source, note }) => ({
           id, type, storeIds, dates, mode, ...(refresh === true ? { refresh: true } : {}), fromRunId, source: source || "", note: note || "",
@@ -492,7 +504,8 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
 
     updateNode(nodeId, patch = {}) {
       const node = nodeOrThrow(nodeId);
-      if (patch.name !== undefined) node.name = text(patch.name, 60) || node.name;
+      if (typeof patch.alias === "string") node.alias = text(patch.alias, 60);
+      else if (typeof patch.name === "string" && text(patch.name, 60)) node.alias = text(patch.name, 60);
       if (patch.disabled !== undefined) node.disabled = Boolean(patch.disabled);
       if (typeof patch.autoClosePendingWindow === "boolean") node.autoClosePendingWindow = patch.autoClosePendingWindow;
       if (patch.schedule) {
@@ -584,7 +597,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
           list.push({
             ...store,
             nodeId: node.id,
-            nodeName: node.name,
+            nodeName: summary.name,
             online: summary.online,
             disabled: summary.disabled,
             running: summary.running,

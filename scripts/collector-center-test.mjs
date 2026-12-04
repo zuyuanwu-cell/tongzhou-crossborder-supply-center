@@ -114,6 +114,18 @@ const again = reloaded.pairNode({ nodeId: node.id, hostname: "CLOUD-01" });
 assert.equal(again.node.id, node.id);
 assert.equal(reloaded.authenticate(token), null);
 assert.equal(reloaded.authenticate(again.token)?.id, node.id);
+
+assert.equal(again.node.alias, "云电脑-Shopee-1");
+assert.equal(reloaded.updateNode(node.id, { alias: "  天翼云·逐梦组  " }).name, "天翼云·逐梦组");
+const renamedBeat = reloaded.heartbeat(node.id, { hostname: "CLOUD-RENAMED", stores: [{ storeId: "1", storeName: "店A", platform: "Shopee", site: "ID" }] });
+assert.equal(renamedBeat.node.name, "天翼云·逐梦组");
+assert.equal(reloaded.storeIndex()[0].nodeName, "天翼云·逐梦组");
+assert.equal(reloaded.getNode(node.id).hostname, "CLOUD-RENAMED");
+reloaded.flush();
+const persistedAlias = createCollectorCenter({ filePath: file, now: () => clock });
+assert.equal(persistedAlias.getNode(node.id).alias, "天翼云·逐梦组");
+assert.equal(reloaded.updateNode(node.id, { alias: "" }).name, "CLOUD-RENAMED");
+assert.equal(reloaded.heartbeat(node.id, { hostname: "CLOUD-01" }).node.name, "CLOUD-01");
 reloaded.ackCommand(node.id, retry.id, { status: "rejected" });
 
 const interrupted = reloaded.createCommand(node.id, { type: "collect" });

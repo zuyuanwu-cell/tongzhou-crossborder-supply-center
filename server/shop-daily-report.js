@@ -415,6 +415,10 @@ export function buildShopDailyReport({
   const countryFilter = text(filters.country) ? normalizedCountryKey(filters.country) : "";
   const platformFilter = normalizedPlatform(filters.platform);
   const salesChannelFilter = text(filters.salesChannel).toUpperCase();
+  const matchesShop = (shop) => (!shopFilter || shop.shopKey === shopFilter)
+    && (!groupFilter || shop.projectGroup === groupFilter)
+    && (!countryFilter || shop.countryKey === countryFilter)
+    && (!platformFilter || normalizedPlatform(shop.platform) === platformFilter);
 
   const rows = [];
   const quality = {
@@ -432,10 +436,7 @@ export function buildShopDailyReport({
 
   for (const entry of cells.values()) {
     const shop = shopByKey.get(entry.shopKey);
-    if (shopFilter && shop.shopKey !== shopFilter) continue;
-    if (groupFilter && shop.projectGroup !== groupFilter) continue;
-    if (countryFilter && shop.countryKey !== countryFilter) continue;
-    if (platformFilter && normalizedPlatform(shop.platform) !== platformFilter) continue;
+    if (!matchesShop(shop)) continue;
     const matchingMetrics = salesChannelFilter
       ? entry.metrics.filter((metricRow) => text(metricRow.salesChannel).toUpperCase() === salesChannelFilter)
       : entry.metrics;
@@ -778,8 +779,10 @@ export function buildShopDailyReport({
     },
   };
 
+  const channelShops = salesChannelFilter ? new Set(publicRows.map((row) => row.shopKey)) : null;
   return {
     filters: { dateFrom, dateTo, shopKey: shopFilter, projectGroup: groupFilter, country: text(filters.country), platform: text(filters.platform), salesChannel: salesChannelFilter },
+    shopRoster: [...shopByKey.values()].filter((shop) => matchesShop(shop) && (!channelShops || channelShops.has(shop.shopKey))),
     rows: publicRows,
     shops: [...complete.shopSummaries.values()]
       .map((summary) => {

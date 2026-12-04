@@ -196,6 +196,9 @@
 .cc-detail-head p { margin: 0; color: var(--muted); font-size: 12.5px; }
 .cc-detail-head p.info { color: var(--blue, var(--cyan)); }
 .cc-detail-head .bad, .cc-table .bad { color: var(--red); }
+.cc-alias-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; }
+.cc-alias-form .cc-field { flex: 0 1 280px; min-width: min(180px, 100%); margin: 0; }
+.cc-alias-form small { align-self: center; }
 .cc-actions { display: flex; gap: 8px; align-items: flex-start; }
 
 .cc-tabs { display: flex; flex-wrap: wrap; gap: 6px; border-bottom: 1px solid var(--line); }
