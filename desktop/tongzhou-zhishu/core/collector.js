@@ -537,11 +537,17 @@ class Collector {
     const lease = { ...pending, owned: false };
     try {
       const open = await this.cli.windowIsOpen(lease.storeId, { identity: true });
-      if (open && open !== pending.instance) throw collectionError("WINDOW_UNCONFIRMED", "上一批窗口仍打开，无法确认窗口归属，请先关闭该店铺窗口", "window_close");
-      if (typeof open === "string") {
+      if (open) {
+        const matchesLease = typeof open === "string" && open === pending.instance;
+        const dedicatedRecovery = this.config().node?.autoClosePendingWindow === true;
+        if (!matchesLease && !dedicatedRecovery) {
+          throw collectionError("WINDOW_UNCONFIRMED", "上一批窗口仍打开，无法确认窗口归属，请先关闭该店铺窗口", "window_close");
+        }
         lease.owned = true;
-        await this.closeCollectedWindow(lease);
-        this.log("info", `${lease.storeName}：已恢复并关闭上次采集的残留窗口`);
+        lease.instance = typeof open === "string" ? open : "";
+        await this.closeCollectedWindow(lease, { requireClosed: !matchesLease });
+        const recovery = matchesLease ? "已恢复并关闭上次采集的残留窗口" : "专用采集节点已按店铺编号关闭上次采集的残留窗口";
+        this.log("info", `${lease.storeName}（${lease.storeId}）：${recovery}`);
       } else if (open === null) {
         await this.openCollectedWindow(lease, "", { recovering: true });
         await this.closeCollectedWindow(lease);
@@ -587,7 +593,7 @@ class Collector {
     }
   }
 
-  async closeCollectedWindow(lease) {
+  async closeCollectedWindow(lease, { requireClosed = false } = {}) {
     if (!lease.owned) return;
     let error;
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -608,7 +614,7 @@ class Collector {
       }
       try {
         const open = await this.cli.windowIsOpen(lease.storeId);
-        if (open === true || (open === null && !acknowledged)) {
+        if (open === true || (open === null && (requireClosed || !acknowledged))) {
           if (attempt === 0) await sleep(this.waits.closeRetry);
           continue;
         }
@@ -1920,7 +1926,8 @@ class Collector {
           if (sessionFailureCount >= 2) block(collectionError("CDP_ERROR", "连续两家店铺的浏览器会话异常，请检查紫鸟后再试", stage, lastError));
         }
         if (this.windowBlock && !blocked) {
-          if (this.config().pendingCollectionWindow?.instance) {
+          const { pendingCollectionWindow, node } = this.config();
+          if (pendingCollectionWindow && (pendingCollectionWindow.instance || node?.autoClosePendingWindow === true)) {
             try {
               await this.preflightBatch();
               this.windowBlock = null;

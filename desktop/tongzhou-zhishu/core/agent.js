@@ -159,6 +159,7 @@ class NodeAgent {
       if (error.status === 401 && this.onUnauthorized) this.onUnauthorized();
       return null;
     }
+    this.applyWindowRecovery(response.node);
     this.applySchedule(response.schedule);
     this.applyQuality(response.quality);
     this.applyMiaoshou(response.miaoshou);
@@ -198,6 +199,15 @@ class NodeAgent {
     } finally {
       this.flushingFailureEvidence = false;
     }
+  }
+
+  applyWindowRecovery(serverNode) {
+    const node = this.store.get().node;
+    if (!node?.id || serverNode?.id !== node.id) return;
+    const enabled = serverNode.autoClosePendingWindow === true;
+    if (Boolean(node.autoClosePendingWindow) === enabled) return;
+    this.store.update((config) => { config.node.autoClosePendingWindow = enabled; });
+    this.log("info", `中台${enabled ? "已启用" : "已关闭"}专用节点残留窗口自动关闭`);
   }
 
   applySchedule(schedule) {

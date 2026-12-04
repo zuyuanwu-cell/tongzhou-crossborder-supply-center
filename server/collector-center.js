@@ -254,6 +254,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
       lastSeenAt: node.lastSeenAt || "",
       online,
       schedule: node.schedule,
+      autoClosePendingWindow: node.autoClosePendingWindow === true,
       running: Boolean(node.status?.running),
       currentRun: node.status?.currentRun || null,
       health: node.status?.health || null,
@@ -405,7 +406,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
       }
       scheduleSave();
       return {
-        node: { id: node.id, name: node.name },
+        node: { id: node.id, name: node.name, autoClosePendingWindow: node.autoClosePendingWindow === true },
         schedule: node.schedule,
         commands: commands.map(({ id, type, storeIds, dates, mode, refresh, fromRunId, source, note }) => ({
           id, type, storeIds, dates, mode, ...(refresh === true ? { refresh: true } : {}), fromRunId, source: source || "", note: note || "",
@@ -493,6 +494,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
       const node = nodeOrThrow(nodeId);
       if (patch.name !== undefined) node.name = text(patch.name, 60) || node.name;
       if (patch.disabled !== undefined) node.disabled = Boolean(patch.disabled);
+      if (typeof patch.autoClosePendingWindow === "boolean") node.autoClosePendingWindow = patch.autoClosePendingWindow;
       if (patch.schedule) {
         node.schedule = normalizeSchedule(patch.schedule, node.schedule);
         node.scheduleInitialized = true;

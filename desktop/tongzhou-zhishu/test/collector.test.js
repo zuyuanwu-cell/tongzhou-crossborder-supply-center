@@ -147,6 +147,67 @@ test("中断后只自动关闭仍与原归属证据匹配的窗口", async (t) =
   assert.equal(store.get().pendingCollectionWindow, null);
 });
 
+test("专用节点按上一批店铺编号处理归属不明的残留窗口", async (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new ConfigStore(dir);
+  store.update((config) => { config.node = { id: "dedicated", autoClosePendingWindow: true }; });
+  const states = new Map([["previous-shop", true], ["other-shop", true]]);
+  const closes = [];
+  const collector = new Collector({
+    store, waits: { closeRetry: 0 },
+    cli: {
+      probeBridge: async () => {},
+      windowIsOpen: async (id) => states.get(id),
+      closeStore: async ({ storeId, strict }) => {
+        assert.equal(strict, true);
+        closes.push(storeId);
+        states.set(storeId, false);
+      },
+    },
+  });
+  collector.setPendingWindow({ storeId: "previous-shop", storeName: "上一家" });
+  await collector.preflightBatch();
+  assert.deepEqual(closes, ["previous-shop"]);
+  assert.equal(states.get("other-shop"), true);
+  assert.equal(store.get().pendingCollectionWindow, null);
+});
+
+test("专用节点关窗后拿不到退出确认时保留待清理记录", async (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new ConfigStore(dir);
+  store.update((config) => { config.node = { id: "dedicated", autoClosePendingWindow: true }; });
+  let observed = true;
+  let closes = 0;
+  const collector = new Collector({
+    store, waits: { closeRetry: 0 },
+    cli: {
+      probeBridge: async () => {},
+      windowIsOpen: async () => observed,
+      closeStore: async () => { closes += 1; observed = null; },
+    },
+  });
+  collector.setPendingWindow({ storeId: "previous-shop", storeName: "上一家" });
+  await assert.rejects(collector.preflightBatch(), /无法确认/);
+  assert.equal(closes, 2);
+  assert.equal(store.get().pendingCollectionWindow.storeId, "previous-shop");
+});
+
+test("窗口兜底开关只应用于本机配对节点，且可撤销", (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new ConfigStore(dir);
+  store.update((config) => { config.node = { id: "dedicated" }; });
+  const agent = new NodeAgent({ store, collector: {}, cli: {} });
+  agent.applyWindowRecovery({ id: "different-pc", autoClosePendingWindow: true });
+  assert.equal(store.get().node.autoClosePendingWindow, undefined);
+  agent.applyWindowRecovery({ id: "dedicated", autoClosePendingWindow: true });
+  assert.equal(new ConfigStore(dir).get().node.autoClosePendingWindow, true);
+  agent.applyWindowRecovery({ id: "dedicated", autoClosePendingWindow: false });
+  assert.equal(store.get().node.autoClosePendingWindow, false);
+});
+
 test("开窗进程稍晚出现时记录归属，失败截图可在本轮开窗后留证", async (t) => {
   const dir = tempDir();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

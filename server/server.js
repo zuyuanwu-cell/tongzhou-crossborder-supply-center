@@ -14510,8 +14510,8 @@ const server = http.createServer(async (req, res) => {
           if (!action && req.method === "PATCH") {
             if (!requireEdit()) return;
             const body = await parseRequestBody(req, 64 * 1024);
-            const node = collectorCenter.updateNode(nodeId, { name: body?.name, disabled: body?.disabled, schedule: body?.schedule });
-            appendActionLog(auth, "修改采集节点", "collector_node", node.name, { nodeId, schedule: node.schedule, disabled: node.disabled });
+            const node = collectorCenter.updateNode(nodeId, { name: body?.name, disabled: body?.disabled, schedule: body?.schedule, autoClosePendingWindow: body?.autoClosePendingWindow });
+            appendActionLog(auth, "修改采集节点", "collector_node", node.name, { nodeId, schedule: node.schedule, disabled: node.disabled, autoClosePendingWindow: node.autoClosePendingWindow });
             sendJson(res, 200, { ok: true, node });
             return;
           }

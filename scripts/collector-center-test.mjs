@@ -161,4 +161,12 @@ assert.equal(protocol.activeCommands(pilot).length, 0);
 beatWithReceipts([{ id: lost.id, status: "running" }]);
 assert.equal(protocol.activeCommands(pilot).length, 0, "迟到的执行中回执不能覆盖完成状态");
 
+const shared = protocol.pairNode({ hostname: "SHARED" }).node.id;
+assert.equal(protocol.heartbeat(pilot).node.autoClosePendingWindow, false);
+protocol.updateNode(pilot, { autoClosePendingWindow: true });
+assert.equal(protocol.getNode(pilot).autoClosePendingWindow, true);
+assert.equal(protocol.heartbeat(pilot).node.autoClosePendingWindow, true);
+assert.equal(protocol.heartbeat(shared).node.autoClosePendingWindow, false);
+assert.equal(protocol.updateNode(pilot, { autoClosePendingWindow: false }).autoClosePendingWindow, false);
+
 console.log("collector center tests passed");
