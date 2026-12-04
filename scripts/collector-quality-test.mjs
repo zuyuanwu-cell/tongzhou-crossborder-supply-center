@@ -28,6 +28,9 @@ assert.equal(evaluateCell({ metric: full, evidence: { templateVersion: 2 }, syst
 const verifiedDiff = evaluateCell({ metric: full, evidence: { templateVersion: 2, pageCheck: { status: "match", fields: {} } }, system: { orderCount: 40 } });
 assert.equal(verifiedDiff.status, "verified", "页面核对一致时妙手差异只提示");
 assert.ok(verifiedDiff.issues.some((issue) => issue.code === "miaoshou_diff"));
+const latest = { ...full, platform: "Shopee", confirmedOrderCount: 19, productClicks: 0, cancelledOrderCount: null };
+assert.equal(evaluateCell({ metric: latest, evidence: { templateVersion: 4, notReady: ["cancelledOrderCount"] } }).status, "pending");
+assert.equal(evaluateCell({ metric: { ...latest, cancelledOrderCount: 0 }, evidence: { templateVersion: 4 } }).status, "ok");
 const history = Array.from({ length: 10 }, () => ({ visitors: 3000, payAmount: 2600000, impressions: 30000 }));
 assert.equal(evaluateCell({ metric: full, evidence: { templateVersion: 2 }, history }).status, "ok");
 const anomaly = evaluateCell({ metric: { ...full, visitors: 120 }, evidence: { templateVersion: 2 }, history });
@@ -67,6 +70,10 @@ try {
     { shopKey: "k-ms", date: addDays(yesterday, -20), ...full },
   ];
   quality.recordEvidence("node1", [{ shopKey: "k-ms", shopName: "M&S", date: yesterday, evidence: evidence({ storeId: "s2", storeName: "M&S", notReady: ["impressions"], pageCheck: null }) }]);
+  const failedDate = addDays(yesterday, -1);
+  assert.equal(quality.attachFailureScreenshot("node1", { storeId: "s1", date: failedDate, runId: "run_evidence1", stage: "page_ready", category: "selector", base64: "/9j/2Q==" }).ok, true);
+  assert.match(quality.evidenceDetail("k-qlev", failedDate).notes[0], /采集失败截图/);
+  assert.match(quality.screenshotFile("k-qlev", failedDate).file, /failure.jpg$/);
   const evaluation = quality.evaluate({ metrics, storeIndex });
   const qlev = evaluation.rows.find((row) => row.shopKey === "k-qlev");
   assert.equal(qlev.cells[yesterday].status, "verified");
@@ -78,14 +85,16 @@ try {
   assert.equal(evaluation.stats.yesterday.verified, 1);
 
   const planned = quality.plan(evaluation);
-  assert.equal(planned.actions.length, 1, "同一节点的补采合并成一条命令");
-  const action = planned.actions[0];
-  assert.equal(action.nodeId, "node1");
-  assert.deepEqual(action.storeIds.sort(), ["s1", "s2"]);
-  assert.ok(action.dates.includes(addDays(yesterday, -20)), "旧口径历史也补采");
-  assert.ok(action.dates.includes(yesterday));
+  assert.equal(planned.actions.length, 2, "同一个节点只合并日期范围完全一致的店铺");
+  const qlevAction = planned.actions.find((action) => action.storeIds.includes("s1"));
+  const msAction = planned.actions.find((action) => action.storeIds.includes("s2"));
+  assert.equal(qlevAction.nodeId, "node1");
+  assert.deepEqual(qlevAction.storeIds, ["s1"]);
+  assert.deepEqual(msAction.storeIds, ["s2"]);
+  assert.ok(!qlevAction.dates.includes(addDays(yesterday, -20)));
+  assert.ok(msAction.dates.includes(addDays(yesterday, -20)), "旧口径历史也补采");
   assert.ok(planned.manual.some((item) => item.code === "ziniao_device" && item.storeName === "马来01162491731"), "设备未绑定列为人工处理");
-  quality.recordAttempts(action.keys, { nodeId: "node1", commandId: "cmd1" });
+  for (const action of planned.actions) quality.recordAttempts(action.keys, { nodeId: "node1", commandId: "cmd1" });
 
   // 刚补采过：90 分钟内不再派；节点上还有未完成命令也不派。
   assert.equal(quality.plan(quality.evaluate({ metrics, storeIndex })).actions.length, 0);
@@ -93,8 +102,8 @@ try {
   assert.equal(quality.plan(quality.evaluate({ metrics, storeIndex }), { activeCommands: () => [{ id: "x" }] }).actions.length, 0);
   // 旧口径只补采一次；缺失、未出数可以继续。
   const again = quality.plan(quality.evaluate({ metrics, storeIndex }));
-  assert.equal(again.actions.length, 1);
-  assert.ok(!again.actions[0].dates.includes(addDays(yesterday, -20)));
+  assert.ok(again.actions.length > 0);
+  assert.ok(again.actions.every((action) => !action.dates.includes(addDays(yesterday, -20))));
   // 节点正在采集：等它写完。
   assert.equal(quality.plan(quality.evaluate({ metrics, storeIndex: storeIndex.map((store) => ({ ...store, running: true })) })).actions.length, 0);
   // 节点离线：列为人工处理。

@@ -8221,7 +8221,7 @@ export function retryCollectorRun(nodeId: string, runId: string, storeIds?: stri
 
 // ---- 采集中心 · 数据质量 ----
 export type QualityStatus = "missing" | "error" | "incomplete" | "pending" | "refresh" | "warning" | "ok" | "verified";
-export type QualityField = "payAmount" | "orderCount" | "visitors" | "impressions" | "addToCart" | "adOnsite";
+export type QualityField = "payAmount" | "orderCount" | "visitors" | "impressions" | "addToCart" | "adOnsite" | "productClicks" | "confirmedOrderCount" | "cancelledOrderCount";
 export type QualityIssue = { code: string; level: string; message: string };
 export type QualityCell = {
   status: QualityStatus;
@@ -8255,7 +8255,7 @@ export type CollectorEvidence = {
   ok: boolean;
   summary: {
     shopKey: string; shopName: string; date: string; nodeId: string; storeId: string; storeName: string; site: string;
-    templateVersion: number; collectedAt: string; values: Partial<Record<QualityField, number>>; missing: string[]; notReady: string[];
+    templateVersion?: number; collectedAt: string; values?: Partial<Record<QualityField, number>>; missing?: string[]; notReady?: string[]; kind?: "failure";
     pageCheck: { at: string; date: string; status: "match" | "mismatch" | "unchecked"; message: string; orderType: string; fields: Partial<Record<QualityField, QualityPageCheckField>>; carried?: boolean } | null;
     hasScreenshot: boolean;
   };

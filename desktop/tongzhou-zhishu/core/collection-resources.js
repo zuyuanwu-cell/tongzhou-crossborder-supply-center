@@ -21,12 +21,14 @@ function sampleCollectionResources({ intervalMs = 5000, readCpu = cpuCounters, r
   let cpuSum = 0;
   let peakCpu = 0;
   let highCpuSamples = 0;
+  let consecutiveHighLoad = 0;
   const timer = setInterval(() => {
     const current = readCpu();
     const total = current.total - previous.total;
     const idle = current.idle - previous.idle;
     previous = current;
-    peakMemory = Math.max(peakMemory, readMemory());
+    const currentMemory = readMemory();
+    peakMemory = Math.max(peakMemory, currentMemory);
     if (total <= 0 || idle < 0) return;
     const cpu = Math.round(100 * Math.max(0, 1 - idle / total));
     histogram[cpu] += 1;
@@ -34,9 +36,11 @@ function sampleCollectionResources({ intervalMs = 5000, readCpu = cpuCounters, r
     cpuSum += cpu;
     peakCpu = Math.max(peakCpu, cpu);
     if (cpu >= 90) highCpuSamples += 1;
+    consecutiveHighLoad = cpu >= 90 || currentMemory >= 85 ? consecutiveHighLoad + 1 : 0;
   }, intervalMs);
   timer.unref();
   return {
+    isUnderPressure: () => consecutiveHighLoad >= 3,
     stop() {
       clearInterval(timer);
       if (!samples) return null;

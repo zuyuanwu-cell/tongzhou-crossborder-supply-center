@@ -66,6 +66,87 @@ function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "tzzs-test-"));
 }
 
+test("采集节点重启后恢复未执行指令并忽略已完成的重复指令", async (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new ConfigStore(dir);
+  store.update((config) => { config.node = { id: "node_1" }; });
+  const command = { id: "cmd_durable", type: "collect", storeIds: ["b"], dates: ["2026-12-03"] };
+  const calls = [];
+  const options = {
+    collector: { running: null }, cli: { path: "mock" },
+    clientFactory: () => ({ agent: async () => { throw new Error("ACK was lost"); } }),
+    runCollect: async (input) => {
+      calls.push(input);
+      return { id: "run_durable", status: "ok", rowCount: 1 };
+    },
+  };
+  new NodeAgent({ ...options, store }).enqueueCommands([command, command]);
+  const restarted = new NodeAgent({ ...options, store: new ConfigStore(dir) });
+  assert.equal(restarted.commandInbox()[0].status, "accepted");
+  await restarted.drain();
+  const later = new NodeAgent({ ...options, store: new ConfigStore(dir) });
+  later.enqueueCommands([command]);
+  await later.drain();
+  assert.equal(calls.length, 1);
+  assert.equal(later.commandInbox()[0].runId, "run_durable");
+});
+
+test("中断批次复用已有运行与落盘结果，只打开后续店铺", async (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new ConfigStore(dir);
+  const day = "2026-12-03";
+  const first = { _storeId: "a", shopName: "A", date: day, payAmount: 10 };
+  store.appendHistory({
+    id: "run_durable", commandId: "cmd_durable", startedAt: "2026-12-04T00:00:00.000Z",
+    status: "running", stores: [{ storeId: "a", status: "ok", rowCount: 1 }], rows: [first],
+  });
+  const uploads = [];
+  const collector = new Collector({
+    store,
+    cli: { probeBridge: async () => {} },
+    zhongtaiFactory: () => ({ ingest: async (rows) => {
+      uploads.push(rows);
+      return { rowCount: rows.length, written: rows.length };
+    } }),
+  });
+  collector.plan = () => ({ plan: ["a", "b"].map((storeId) => ({ store: { storeId, storeName: storeId }, targets: [{ country: "ID" }] })), skipped: [] });
+  const opened = [];
+  collector.collectStore = async ({ store: { storeId } }) => {
+    opened.push(storeId);
+    return { rows: [{ _storeId: storeId, shopName: "B", date: day, payAmount: 20 }], issues: [] };
+  };
+  const params = { commandId: "cmd_durable", dates: [day] };
+  assert.equal((await collector.collect(params)).id, "run_durable");
+  assert.equal((await collector.collect(params)).upload.written, 2);
+  assert.deepEqual(opened, ["b"]);
+  assert.deepEqual(uploads.map((rows) => rows.map((row) => row.shopName)), [["A", "B"]]);
+});
+
+test("中断后只自动关闭仍与原归属证据匹配的窗口", async (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new ConfigStore(dir);
+  const instance = "open:123:20261204130000";
+  let observed = "open:456:20261204130500";
+  let closes = 0;
+  const collector = new Collector({
+    store, cli: {
+      probeBridge: async () => {},
+      windowIsOpen: async () => observed,
+      closeStore: async () => { closes += 1; observed = false; },
+    },
+  });
+  collector.setPendingWindow({ storeId: "qlev", storeName: "QLEV", instance });
+  await assert.rejects(collector.preflightBatch(), /窗口归属/);
+  assert.equal(closes, 0);
+  observed = instance;
+  await collector.preflightBatch();
+  assert.equal(closes, 1);
+  assert.equal(store.get().pendingCollectionWindow, null);
+});
+
 test("紫鸟原生点击走页面命令，旧命令只在 CLI 不支持时回退", async () => {
   const cli = new ZiniaoCli();
   const calls = [];

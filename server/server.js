@@ -103,6 +103,7 @@ import { initShopDailyReportStore } from "./shop-daily-report-db.js";
 import { projectShopDailyRow, projectShopDailyTikTok, projectShopReviewOrder, shopDailyPermissions } from "./shop-daily-access.js";
 import { createShopDailyIngestIdempotency } from "./shop-daily-ingest-idempotency.js";
 import { createCollectorCenter } from "./collector-center.js";
+import { createCollectorDiagnostics } from "./collector-diagnostics.js";
 import { createCollectorQuality, addDays as qualityAddDays } from "./collector-quality.js";
 import { createMiaoshouRuleSchedule } from "./miaoshou-rule-schedule.js";
 import { createMiaoshouReviewSync } from "./miaoshou-review-sync.js";
@@ -609,6 +610,16 @@ const hermesModelGateway = createHermesModelGateway({
   sendJson,
   appendActionLog,
   canUpdate: () => hermesIntegrationStore.countActiveRuns() === 0,
+});
+const runCollectorDiagnostic = createCollectorDiagnostics({
+  requestModel: (input) => hermesModelGateway.diagnoseCollector(input),
+  isEnabled: (nodeId) => {
+    const rollout = collectorReleases.rollout();
+    if (rollout.mode !== "canary" || !rollout.canaryNodeIds.includes(nodeId)) return false;
+    const node = collectorCenter.getNode(nodeId);
+    return node.version === rollout.version && node.commandProtocol === 1;
+  },
+  append: (nodeId, line) => collectorCenter.appendLogs(nodeId, [line]),
 });
 const directAuth = {
   role: "admin",
@@ -6735,12 +6746,12 @@ function queueCollectorQualityCycle({ act = true, reason = "scheduled" } = {}) {
     }
 
     const evaluation = collectorQuality.evaluate({ metrics, systemDaily, storeIndex: collectorCenter.storeIndex() });
-    const planned = collectorQuality.plan(evaluation, { activeCommands: (nodeId) => collectorCenter.activeCommands(nodeId, { source: "quality" }) });
+    const planned = collectorQuality.plan(evaluation, { activeCommands: (nodeId) => collectorCenter.activeCommands(nodeId) });
     const created = [];
     if (job.act && collectorQuality.settings().autoBackfill) {
       for (const action of planned.actions) {
         try {
-          const command = collectorCenter.createCommand(action.nodeId, { type: "collect", storeIds: action.storeIds, dates: action.dates, mode: "upload", createdBy: "数据质量（自动）", source: "quality", note: action.note });
+          const command = collectorCenter.createCommand(action.nodeId, { type: "collect", storeIds: action.storeIds, dates: action.dates, mode: "upload", refresh: action.refresh === true, createdBy: "数据质量（自动）", source: "quality", note: action.note });
           collectorQuality.recordAttempts(action.keys, { nodeId: action.nodeId, commandId: command.id });
           collectorQuality.logAction({ type: "backfill", nodeId: action.nodeId, nodeName: action.nodeName, storeIds: action.storeIds, dates: action.dates, note: action.note, commandId: command.id, cells: action.keys.length });
           created.push({ ...action, commandId: command.id });
@@ -14291,6 +14302,7 @@ const server = http.createServer(async (req, res) => {
           const body = await parseRequestBody(req, 2 * 1024 * 1024);
           const run = collectorCenter.recordRun(node.id, body?.run || body);
           sendJson(res, 200, { ok: true, runId: run.id });
+          if (run.finishedAt) setImmediate(() => void runCollectorDiagnostic(node.id, run).catch(() => {}));
           return;
         }
         if (url.pathname === "/api/collector/agent/logs" && req.method === "POST") {
@@ -14302,6 +14314,14 @@ const server = http.createServer(async (req, res) => {
           const body = await parseRequestBody(req, 8 * 1024 * 1024);
           const result = collectorQuality.attachScreenshot(node.id, { storeId: String(body?.storeId || ""), date: String(body?.date || ""), shopName: String(body?.shopName || ""), mime: String(body?.mime || "image/jpeg"), base64: String(body?.base64 || "") });
           sendJson(res, result.ok ? 200 : 404, result);
+          return;
+        }
+        if (url.pathname === "/api/collector/agent/evidence/failure-screenshot" && req.method === "POST") {
+          const body = await parseRequestBody(req, 1536 * 1024);
+          const store = collectorCenter.storeIndex().find((item) => item.nodeId === node.id && item.storeId === body?.storeId);
+          const outcome = store ? collectorQuality.attachFailureScreenshot(node.id, body, store) : { ok: false };
+          sendJson(res, outcome.ok ? 200 : 404, outcome);
+          if (outcome.ok) scheduleCollectorQualityCycle();
           return;
         }
         const bundleMatch = url.pathname.match(/^\/api\/collector\/agent\/releases\/([^/]+)\/bundle$/);

@@ -13,6 +13,8 @@ const MAX_RUNS_PER_NODE = 200;
 const MAX_LOGS_PER_NODE = 3000;
 const MAX_COMMANDS_PER_NODE = 100;
 const COMMAND_EXPIRE_MS = 24 * 60 * 60 * 1000;
+const COMMAND_RECEIPT_LEASE_MS = 3 * 60 * 1000;
+const COMMAND_FINAL_STATUSES = new Set(["done", "failed", "rejected", "expired"]);
 const COMMAND_TYPES = new Set(["collect", "refresh-stores"]);
 const NODE_FAILURE_COOLDOWN_MS = 15 * 60 * 1000;
 
@@ -195,14 +197,15 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
     if (node.commands.length > MAX_COMMANDS_PER_NODE) node.commands = node.commands.slice(-MAX_COMMANDS_PER_NODE);
   }
 
-  function reconcileRunning(node) {
+  function reconcileRunning(node, receivedCommands = new Set()) {
     const current = node.status.currentRun;
     const records = node.runs.filter((run) => !run.finishedAt && run.status === "running");
     const runningCommands = node.commands.filter((command) => command.status === "running");
     const samples = node.missingRunHeartbeats || {};
     const missing = {};
     const isCurrent = (run, command) => Boolean(
-      (run && current?.id === run.id) || (command && current?.commandId === command.id)
+      (run && (current?.id === run.id || receivedCommands.has(run.commandId))) ||
+      (command && (current?.commandId === command.id || receivedCommands.has(command.id)))
     );
     function interrupted(key, activeAt) {
       const lastActivity = Date.parse(activeAt || "") || 0;
@@ -270,6 +273,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
         storeCount: lastRun.stores.length,
         upload: lastRun.upload,
       } : null,
+      commandProtocol: node.status?.commandProtocol || 0,
       pendingCommands: node.commands.filter((command) => command.status === "pending" || command.status === "delivered").length,
       ...(detail ? {
         stores,
@@ -338,6 +342,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
       node.hostname = text(payload.hostname, 120) || node.hostname;
       if (Array.isArray(payload.platforms)) node.platforms = payload.platforms.map((item) => text(item, 30)).filter(Boolean).slice(0, 10);
       node.status = {
+        commandProtocol: payload.commandProtocol === 1 ? 1 : 0,
         running: Boolean(payload.running),
         currentRun: payload.currentRun && typeof payload.currentRun === "object" ? {
           id: text(payload.currentRun.id, 80),
@@ -371,8 +376,29 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
         node.scheduleInitialized = true;
       }
       expireCommands(node);
-      if (payload.running === false || (payload.running === true && node.status.currentRun?.id)) reconcileRunning(node);
-      const commands = node.commands.filter((command) => command.status === "pending");
+      const receiptProtocol = payload.commandProtocol === 1;
+      const received = new Set();
+      if (receiptProtocol && Array.isArray(payload.commandReceipts)) {
+        for (const receipt of payload.commandReceipts.slice(0, MAX_COMMANDS_PER_NODE)) {
+          const command = node.commands.find((item) => item.id === receipt?.id);
+          if (!command || COMMAND_FINAL_STATUSES.has(command.status)) continue;
+          if (["accepted", "running"].includes(receipt.status)) {
+            command.receivedAt ||= isoNow();
+            if (command.status === "pending") {
+              command.status = "delivered";
+              command.deliveredAt ||= isoNow();
+            }
+            received.add(command.id);
+          } else if (["done", "failed", "rejected"].includes(receipt.status)) {
+            this.ackCommand(nodeId, command.id, receipt);
+          }
+        }
+      }
+      if (payload.running === false || (payload.running === true && node.status.currentRun?.id)) reconcileRunning(node, received);
+      const commands = node.commands.filter((command) => command.status === "pending" || (
+        receiptProtocol && command.status === "delivered" && !received.has(command.id) &&
+        now() - (Date.parse(command.deliveredAt || command.createdAt) || 0) >= COMMAND_RECEIPT_LEASE_MS
+      ));
       for (const command of commands) {
         command.status = "delivered";
         command.deliveredAt = isoNow();
@@ -443,7 +469,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
       if (!command) return null;
       // The run receipt can arrive before the acknowledgement and contains the upload outcome.
       const finalRun = node.runs.find((item) => item.commandId === command.id && item.finishedAt);
-      if (finalRun) return command;
+      if (finalRun || COMMAND_FINAL_STATUSES.has(command.status)) return command;
       command.status = ["running", "done", "failed", "rejected"].includes(status) ? status : "done";
       command.message = text(message, 500);
       if (runId) command.runId = text(runId, 80);

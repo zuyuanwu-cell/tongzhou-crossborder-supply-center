@@ -280,6 +280,27 @@ export function createHermesModelGateway({
   return {
     publicConfig,
     runtimeConfig,
+    async diagnoseCollector(diagnostic) {
+      if (!config.encryptedApiKey) throw fail("DeepSeek 尚未配置。", 503, "model_not_configured");
+      const payload = prepareHermesModelPayload({
+        stream: false,
+        max_tokens: 180,
+        thinking: { type: "disabled" },
+        messages: [
+          { role: "system", content: "你是店铺采集故障诊断员。输入是脱敏的故障类别、阶段、标准化提示和影响店数。仅返回 JSON，其中 action 只能是 inspect_popup、inspect_session、inspect_template、inspect_login、insufficient_evidence，confidence 只能是 high 或 low。证据不足请选择 insufficient_evidence。" },
+          { role: "user", content: JSON.stringify(diagnostic) },
+        ],
+      }, selectedPartnerModel === "deepseek-v4-flash" ? "deepseek-flash" : selectedPartnerModel, { structured: true });
+      const response = await fetchImpl(`${DEEPSEEK_API_BASE_URL}/chat/completions`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${apiKey()}`, "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (!response.ok) throw fail("采集诊断模型暂不可用。", 502, "collector_model_error");
+      const body = await responseJson(response);
+      return JSON.parse(body?.choices?.[0]?.message?.content || "{}");
+    },
     testConnection,
     saveConfig,
     async handle(req, res, url) {

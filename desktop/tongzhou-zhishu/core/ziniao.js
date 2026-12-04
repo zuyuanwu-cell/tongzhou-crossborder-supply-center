@@ -366,7 +366,7 @@ class ZiniaoCli {
     return this.run(["store", "list", "--limit", "1"], { timeoutMs: 8000, retries: 0 });
   }
 
-  async windowIsOpen(storeId) {
+  async windowIsOpen(storeId, { identity = false } = {}) {
     if (!IS_WIN) return null;
     const id = String(storeId);
     if (!/^[a-zA-Z0-9_-]{1,40}$/.test(id)) throw new Error("店铺 ID 无法用于进程状态核对");
@@ -376,19 +376,30 @@ class ZiniaoCli {
     const native = await this.runWindowProbe(path.join(systemDirectory, "cscript.exe"), [
       "//Nologo", path.join(__dirname, "ziniao-window-state.vbs"), id,
     ], 10000);
-    if (native.status === "open" || native.status === "closed") return native.status === "open";
+    const result = (status) => {
+      if (/^open:\d+:\d{14}$/.test(status || "")) return identity ? status : true;
+      if (status === "open") return true;
+      if (status === "closed") return false;
+      return null;
+    };
+    const nativeState = result(native.status);
+    if (nativeState !== null) return nativeState;
 
     // On Windows, every store has a distinct Chromium profile. ZClaw page
     // commands can start the store and are unsuitable for checking closure.
     const script = String.raw`
 $ErrorActionPreference = 'Stop'
-$processes = @(Get-CimInstance -Query "SELECT CommandLine FROM Win32_Process WHERE Name='ziniaobrowser.exe'" -OperationTimeoutSec 8)
+$processes = @(Get-CimInstance -Query "SELECT ProcessId, CreationDate, CommandLine FROM Win32_Process WHERE Name='ziniaobrowser.exe'" -OperationTimeoutSec 8)
 $active = $processes | Where-Object {
   $_.CommandLine -notmatch '(?:^|\s)--type=' -and
   $_.CommandLine -match '(?:^|\s)--user-data-dir=(?:"[^"]*[\\/]chrome_${id}"|\S*[\\/]chrome_${id})(?:\s|$)'
 }
-if ($active) { 'open' }
-elseif ($processes | Where-Object { [string]::IsNullOrWhiteSpace($_.CommandLine) }) { 'unreadable' }
+$unreadable = $processes | Where-Object { [string]::IsNullOrWhiteSpace($_.CommandLine) }
+if (@($active).Count -eq 1 -and $active.CreationDate -and -not $unreadable) {
+  'open:' + $active.ProcessId + ':' + $active.CreationDate.ToString('yyyyMMddHHmmss')
+}
+elseif ($active) { 'open' }
+elseif ($unreadable) { 'unreadable' }
 else { 'closed' }
 `;
     const fallback = await this.runWindowProbe(
@@ -396,7 +407,8 @@ else { 'closed' }
       ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
       18000,
     );
-    if (fallback.status === "open" || fallback.status === "closed") return fallback.status === "open";
+    const fallbackState = result(fallback.status);
+    if (fallbackState !== null) return fallbackState;
     throw new ZiniaoError(`无法读取紫鸟店铺进程状态（${native.reason} / ${fallback.reason}）`, { code: "WINDOW_UNCONFIRMED" });
   }
 

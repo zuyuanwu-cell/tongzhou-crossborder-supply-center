@@ -35,6 +35,9 @@ const FIELDS: { key: QualityField; label: string; money?: boolean }[] = [
   { key: "impressions", label: "曝光" },
   { key: "addToCart", label: "加购" },
   { key: "adOnsite", label: "站内广告费", money: true },
+  { key: "productClicks", label: "商品卡点击数" },
+  { key: "confirmedOrderCount", label: "已确认订单数" },
+  { key: "cancelledOrderCount", label: "取消订单数" },
 ];
 
 function formatNumber(value: number | null | undefined, money = false) {
@@ -308,6 +311,7 @@ function EvidenceDrawer({ selected, canEdit, onClose, onRecollected }: { selecte
   };
 
   const page = evidence?.summary.pageCheck || null;
+  const failedCapture = evidence?.summary.kind === "failure";
   return (
     <div className="dq-drawer-backdrop" onClick={onClose}>
       <aside className="dq-drawer" onClick={(event) => event.stopPropagation()}>
@@ -358,7 +362,7 @@ function EvidenceDrawer({ selected, canEdit, onClose, onRecollected }: { selecte
 
         {image ? (
           <figure className="dq-shot">
-            <figcaption>采集时的 Shopee 后台截图（昨天 · 已付款订单）<a href={image} target="_blank" rel="noreferrer"><ExternalLink size={12} />打开原图</a></figcaption>
+            <figcaption>{failedCapture ? "采集失败现场截图" : "Shopee 后台截图"}<a href={image} target="_blank" rel="noreferrer"><ExternalLink size={12} />打开原图</a></figcaption>
             <img src={image} alt={`${row.shopName} ${date} Shopee 后台截图`} />
           </figure>
         ) : null}
@@ -369,7 +373,8 @@ function EvidenceDrawer({ selected, canEdit, onClose, onRecollected }: { selecte
           {evidenceError ? <p className="bad">{evidenceError}</p> : null}
           {evidence ? (
             <>
-              <p className="cc-muted">{evidence.summary.storeName} · 采集于 {formatTime(evidence.summary.collectedAt)} · 模板版本 v{evidence.summary.templateVersion}</p>
+              <p className="cc-muted">{evidence.summary.storeName} · {formatTime(evidence.summary.collectedAt)}{evidence.summary.templateVersion ? ` · 模板版本 v${evidence.summary.templateVersion}` : ""}</p>
+              {failedCapture ? evidence.notes.map((note, index) => <p className="cc-muted" key={index}>{note}</p>) : null}
               {Object.entries(evidence.endpoints).map(([id, endpoint]) => (
                 <details key={id}>
                   <summary>{endpoint.label} <span className={endpoint.error ? "bad" : "cc-muted"}>{endpoint.error || `HTTP ${endpoint.status} · ${endpoint.ms}ms`}</span></summary>

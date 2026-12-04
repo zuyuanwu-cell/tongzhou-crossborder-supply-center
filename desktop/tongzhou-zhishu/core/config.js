@@ -77,6 +77,7 @@ class ConfigStore {
     this.historyFile = path.join(dir, "history.json");
     this.outboxFile = path.join(dir, "upload-outbox.json");
     this.checkpointsFile = path.join(dir, "collection-checkpoints.json");
+    this.failureEvidenceFile = path.join(dir, "failure-evidence-outbox.json");
     this.resultsDir = path.join(dir, "results");
     this.data = this.load();
   }
@@ -100,8 +101,9 @@ class ConfigStore {
   update(mutator) {
     const next = clone(this.data);
     mutator(next);
-    this.data = mergeDefaults(next);
-    this.save();
+    const merged = mergeDefaults(next);
+    writeAtomic(this.file, JSON.stringify(merged, null, 2));
+    this.data = merged;
     return this.data;
   }
 
@@ -192,6 +194,24 @@ class ConfigStore {
     const list = this.uploadOutbox().filter((item) => item.id !== id);
     writeAtomic(this.outboxFile, JSON.stringify(list, null, 2));
     return list;
+  }
+
+  failureEvidenceQueue() {
+    try {
+      const items = JSON.parse(fs.readFileSync(this.failureEvidenceFile, "utf8"));
+      return Array.isArray(items) ? items : [];
+    } catch {
+      return [];
+    }
+  }
+
+  queueFailureEvidence(record) {
+    const items = this.failureEvidenceQueue().filter((item) => item.id !== record.id);
+    writeAtomic(this.failureEvidenceFile, JSON.stringify([...items, record].slice(-20)));
+  }
+
+  removeFailureEvidence(id) {
+    writeAtomic(this.failureEvidenceFile, JSON.stringify(this.failureEvidenceQueue().filter((item) => item.id !== id)));
   }
 
   collectionCheckpoints() {

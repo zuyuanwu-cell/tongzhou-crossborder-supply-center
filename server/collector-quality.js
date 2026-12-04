@@ -8,7 +8,9 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-export const QUALITY_FIELDS = Object.freeze(["payAmount", "orderCount", "visitors", "impressions", "addToCart", "adOnsite"]);
+const BASE_QUALITY_FIELDS = ["payAmount", "orderCount", "visitors", "impressions", "addToCart", "adOnsite"];
+const SHOPEE_ANALYTICS_FIELDS = ["productClicks", "confirmedOrderCount", "cancelledOrderCount"];
+export const QUALITY_FIELDS = Object.freeze([...BASE_QUALITY_FIELDS, ...SHOPEE_ANALYTICS_FIELDS]);
 export const FIELD_LABELS = Object.freeze({
   payAmount: "支付金额",
   orderCount: "订单数",
@@ -16,6 +18,9 @@ export const FIELD_LABELS = Object.freeze({
   impressions: "曝光",
   addToCart: "加购",
   adOnsite: "站内广告费",
+  productClicks: "商品卡点击数",
+  confirmedOrderCount: "已确认订单数",
+  cancelledOrderCount: "取消订单数",
 });
 
 // 站点时区（小时）。用于判断某个站点的「昨天」是否已经结束。
@@ -54,7 +59,7 @@ export const STATUS_LABELS = Object.freeze({
 const MANUAL_PATTERNS = Object.freeze([
   {
     code: "ziniao_device",
-    test: /未绑定设备|错误码[:：]?\s*104|launch data/i,
+    test: /未绑定设备|待绑定设备|错误码[:：]?\s*104|launch data/i,
     title: "紫鸟账号未绑定设备",
     action: "在紫鸟客户端里把这个店铺授权给这台采集电脑（或在紫鸟后台给子账号绑定设备），完成后在数据质量里点「立即补采」。",
   },
@@ -168,8 +173,10 @@ export function evaluateCell({ metric = null, evidence = null, system = null, hi
     return { status: "missing", issues: [{ code: "missing", level: "error", message: "没有采集到这一天的数据" }], verified: false };
   }
   const sources = metric.fieldSources || {};
-  const collectedFields = QUALITY_FIELDS.filter((field) => sources[field] === "ziniao");
-  const missingFields = QUALITY_FIELDS.filter((field) => num(metric[field]) === null);
+  const hasShopeeAnalytics = Number(evidence?.templateVersion) >= 4 && !/tiktok/i.test(String(metric.platform || ""));
+  const required = hasShopeeAnalytics ? QUALITY_FIELDS : BASE_QUALITY_FIELDS;
+  const collectedFields = required.filter((field) => sources[field] === "ziniao");
+  const missingFields = required.filter((field) => num(metric[field]) === null);
   const notReady = new Set(Array.isArray(evidence?.notReady) ? evidence.notReady : []);
   const pendingFields = missingFields.filter((field) => notReady.has(field));
   const lackingFields = missingFields.filter((field) => !notReady.has(field) && (collectedFields.length || evidence));
@@ -221,7 +228,7 @@ export function evaluateCell({ metric = null, evidence = null, system = null, hi
         : levels.has("refresh") ? "refresh"
           : levels.has("warning") ? "warning"
             : verified ? "verified" : "ok";
-  return { status, issues, verified };
+  return { status, issues, verified, missingFields };
 }
 
 /** 需要自动补采的单元格：返回补采原因（null 表示不需要）。 */
@@ -234,7 +241,7 @@ function backfillReason(cell) {
 }
 
 function emptyState() {
-  return { version: 1, settings: { ...DEFAULT_QUALITY_SETTINGS }, evidence: {}, storeKeys: {}, attempts: {}, actions: [], lastCycle: null };
+  return { version: 1, settings: { ...DEFAULT_QUALITY_SETTINGS }, evidence: {}, failureEvidence: {}, storeKeys: {}, attempts: {}, actions: [], lastCycle: null };
 }
 
 export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayMs = 500 } = {}) {
@@ -358,8 +365,30 @@ export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayM
     return { ok: true, shopKey: mapping.shopKey };
   }
 
+  function attachFailureScreenshot(nodeId, { storeId, date, runId, stage, category, base64, at } = {}, store = null) {
+    const mapping = state.storeKeys[`${nodeId}|${storeId}`] || store;
+    if (!evidenceDir || state.settings.screenshot === false || !mapping?.shopKey || !isDate(date) || !base64 || !/^run_[a-z0-9]+$/i.test(runId || "")) return { ok: false };
+    const buffer = Buffer.from(String(base64), "base64");
+    if (buffer.length < 4 || buffer.length > 1024 * 1024 || buffer[0] !== 0xff || buffer[1] !== 0xd8 || buffer[2] !== 0xff) return { ok: false };
+    const time = Number(at) || now();
+    const key = cellKey(mapping.shopKey, date);
+    const previous = state.failureEvidence[key];
+    if (previous && Date.parse(previous.collectedAt) > time) return { ok: true };
+    if (Math.abs(now() - time) > 7 * 86_400_000) return { ok: false };
+    mkdirSync(join(evidenceDir, date), { recursive: true });
+    writeFileSync(evidenceFile(mapping.shopKey, date, "failure.jpg"), buffer, { mode: 0o600 });
+    state.failureEvidence[key] = { shopKey: mapping.shopKey, shopName: mapping.shopName || store?.storeName || "", date, nodeId, storeId, runId, stage: text(stage, 40), category: text(category, 40), kind: "failure", collectedAt: new Date(time).toISOString(), hasScreenshot: true, screenshotMime: "image/jpeg" };
+    scheduleSave();
+    return { ok: true };
+  }
+
   function evidenceDetail(shopKey, date) {
-    const summary = state.evidence[cellKey(shopKey, date)] || null;
+    if (!isDate(date)) return null;
+    const key = cellKey(shopKey, date);
+    const success = state.evidence[key];
+    const failure = state.failureEvidence[key];
+    const showFailure = failure && !success?.hasScreenshot && (!success || Date.parse(failure.collectedAt) >= Date.parse(success.collectedAt));
+    const summary = showFailure ? { ...success, ...failure } : success;
     if (!summary) return null;
     let detail = null;
     const file = evidenceDir ? evidenceFile(shopKey, date, "json") : "";
@@ -370,12 +399,21 @@ export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayM
         detail = null;
       }
     }
-    return { summary, endpoints: detail?.endpoints || {}, rawPage: detail?.rawPage || null, notes: detail?.notes || [] };
+    const notes = [...(detail?.notes || [])];
+    if (showFailure) notes.push(`采集失败截图 · ${failure.stage || "采集"} · ${failure.category || "待核实"} · ${failure.runId}`);
+    return { summary, endpoints: detail?.endpoints || {}, rawPage: detail?.rawPage || null, notes };
   }
 
   function screenshotFile(shopKey, date) {
+    if (!isDate(date)) return null;
     const summary = state.evidence[cellKey(shopKey, date)];
-    if (!summary?.hasScreenshot || !evidenceDir) return null;
+    const failure = state.failureEvidence[cellKey(shopKey, date)];
+    if (!evidenceDir) return null;
+    if (!summary?.hasScreenshot && failure && (!summary || Date.parse(failure.collectedAt) >= Date.parse(summary.collectedAt))) {
+      const file = evidenceFile(shopKey, date, "failure.jpg");
+      return existsSync(file) ? { file, mime: "image/jpeg" } : null;
+    }
+    if (!summary?.hasScreenshot) return null;
     const ext = summary.screenshotMime === "image/png" ? "png" : "jpg";
     const file = evidenceFile(shopKey, date, ext);
     return existsSync(file) ? { file, mime: summary.screenshotMime || "image/jpeg" } : null;
@@ -446,11 +484,13 @@ export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayM
         }
         const metric = metricMap.get(key) || null;
         const cell = evaluateCell({ metric, evidence, system: systemMap.get(key) || null, history });
+        const failure = state.failureEvidence[key];
+        const failedScreenshot = Boolean(failure && (!evidence || Date.parse(failure.collectedAt) >= Date.parse(evidence.collectedAt)));
         cells[date] = {
           ...cell,
           values: metric ? Object.fromEntries(QUALITY_FIELDS.map((field) => [field, num(metric[field])])) : null,
-          hasEvidence: Boolean(evidence),
-          hasScreenshot: Boolean(evidence?.hasScreenshot),
+          hasEvidence: Boolean(evidence || failure),
+          hasScreenshot: Boolean(evidence?.hasScreenshot || failedScreenshot),
           collectedAt: evidence?.collectedAt || metric?.updatedAt || "",
           attempts: (state.attempts[key] || []).filter((attempt) => nowMs - Date.parse(attempt.at) < 86400000).length,
         };
@@ -521,8 +561,7 @@ export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayM
       const blocked = manualForStore(owner);
       if (blocked && ["failed", "partial"].includes(owner.lastStatus)) {
         addManual(blocked.code, { storeKey: `${owner.nodeId}|${owner.storeId}`, shopKey: row.shopKey, shopName: row.shopName, nodeId: owner.nodeId, nodeName: owner.nodeName, storeId: owner.storeId, storeName: owner.storeName, title: blocked.title, action: blocked.action, message: owner.lastMessage, dates: [date] });
-        // 人工处理之前每 6 小时才试一次，避免反复打开失败的店铺。
-        if (last && nowMs - last < 6 * 3600 * 1000) return;
+        return;
       }
       if (attempts.length >= maxAttempts) {
         if (need.reason !== "anomaly") {
@@ -535,17 +574,21 @@ export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayM
       if (owner.running) return;
       // 最近一天在早上的定时采集之前不自动补采（Shopee 当地凌晨数据还没生成）。
       if (date === row.dates[0] && shanghaiHour(nowMs) < settings.latestDayStartHour) return;
+      const siteHour = new Date(nowMs + (SITE_OFFSET_HOURS[row.site] ?? 8) * 3_600_000).getUTCHours();
+      if (need.notReady && date === row.dates[0] && siteHour < 12) return;
       if (!owner.online) {
         addManual("node_offline", { nodeId: owner.nodeId, nodeName: owner.nodeName, title: "采集节点离线", action: "检查这台（云）电脑是否开机、同舟智数是否在运行、网络是否正常。", dates: [date] });
         return;
       }
       if (activeCommands(owner.nodeId).length) return;
-      const group = groups.get(owner.nodeId) || { nodeId: owner.nodeId, nodeName: owner.nodeName, storeIds: new Set(), dates: new Set(), keys: [], reasons: new Set() };
-      group.storeIds.add(owner.storeId);
+      const analyticsOnly = Boolean(cell.missingFields?.length && ["pending", "incomplete"].includes(cell.status) &&
+        cell.missingFields.every((field) => SHOPEE_ANALYTICS_FIELDS.includes(field)));
+      const groupKey = `${owner.nodeId}|${owner.storeId}|${analyticsOnly}`;
+      const group = groups.get(groupKey) || { nodeId: owner.nodeId, nodeName: owner.nodeName, storeId: owner.storeId, dates: new Set(), keys: [], reasons: new Set(), refresh: analyticsOnly };
       group.dates.add(date);
       group.keys.push({ key, reason: need.reason });
       group.reasons.add(need.reason);
-      groups.set(owner.nodeId, group);
+      groups.set(groupKey, group);
     };
     for (const row of evaluation.rows) {
       for (const date of row.dates) consider(row, date, row.cells[date]);
@@ -569,13 +612,31 @@ export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayM
       if (count >= 3) addManual("template", { shopKey: `template-${date}`, title: `${count} 个店铺的数据与 Shopee 后台页面不一致`, action: "Shopee 卖家中心可能改版了，请联系技术人员在同舟智数「高级：采集模板」重新校准。", dates: [date] });
     }
     const reasonText = { missing: "缺数据", incomplete: "缺字段", error: "数据有误", not_ready: "Shopee 出数后补采", legacy: "访客数按新口径重采", anomaly: "异常波动复核" };
-    const actions = [...groups.values()].map((group) => ({
-      nodeId: group.nodeId,
-      nodeName: group.nodeName,
-      storeIds: [...group.storeIds],
-      dates: [...group.dates].sort().slice(-31),
-      keys: group.keys,
-      note: [...group.reasons].map((reason) => reasonText[reason] || reason).join("、"),
+    const batches = new Map();
+    for (const group of groups.values()) {
+      const dates = [...group.dates].sort().slice(-31);
+      const key = `${group.nodeId}|${dates.join(",")}|${group.refresh || dates.length > 21 ? group.storeId : "regular"}`;
+      const batch = batches.get(key) || { ...group, dates, storeIds: [], keys: [], reasons: new Set() };
+      batch.storeIds.push(group.storeId);
+      batch.keys.push(...group.keys.filter(({ key: cell }) => dates.includes(cell.slice(-10))));
+      for (const reason of group.reasons) batch.reasons.add(reason);
+      batches.set(key, batch);
+    }
+    const counts = new Map();
+    const ordered = [...batches.values()].sort((a, b) => b.dates.at(-1).localeCompare(a.dates.at(-1)));
+    const actions = ordered.filter((batch) => {
+      const count = counts.get(batch.nodeId) || 0;
+      if (count >= 6) return false;
+      counts.set(batch.nodeId, count + 1);
+      return true;
+    }).map((batch) => ({
+      nodeId: batch.nodeId,
+      nodeName: batch.nodeName,
+      storeIds: batch.storeIds,
+      dates: batch.dates,
+      refresh: batch.refresh,
+      keys: batch.keys,
+      note: [...batch.reasons].map((reason) => reasonText[reason] || reason).join("、"),
     }));
     const manualList = [...manual.values()].map((item) => ({ ...item, dates: item.dates.sort() }));
     if (lastEvaluation === evaluation) lastEvaluation.manual = manualList;
@@ -596,6 +657,7 @@ export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayM
   function prune() {
     const cutoff = addDays(new Date(now()).toISOString().slice(0, 10), -state.settings.retentionDays);
     for (const [key, summary] of Object.entries(state.evidence)) if (summary.date < cutoff) delete state.evidence[key];
+    for (const [key, summary] of Object.entries(state.failureEvidence)) if (summary.date < cutoff) delete state.failureEvidence[key];
     for (const [key, list] of Object.entries(state.attempts)) {
       const fresh = list.filter((attempt) => now() - Date.parse(attempt.at) < 7 * 86400000);
       if (fresh.length) state.attempts[key] = fresh;
@@ -629,6 +691,7 @@ export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayM
     },
     recordEvidence,
     attachScreenshot,
+    attachFailureScreenshot,
     evidenceDetail,
     screenshotFile,
     evaluate,

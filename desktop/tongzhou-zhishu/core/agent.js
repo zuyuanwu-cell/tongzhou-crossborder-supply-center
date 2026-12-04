@@ -47,7 +47,6 @@ class NodeAgent {
     this.logQueue = [];
     this.pendingRuns = new Map();
     this.flushingRuns = null;
-    this.commandQueue = [];
     this.timers = [];
     this.lastHeartbeat = null;
     this.lastError = "";
@@ -104,12 +103,31 @@ class NodeAgent {
     });
   }
 
+  commandInbox() {
+    const config = this.store.get();
+    return config.node?.id && config.commandInbox?.nodeId === config.node.id ? config.commandInbox.items || [] : [];
+  }
+
+  updateCommands(change) {
+    const nodeId = this.store.get().node?.id;
+    if (!nodeId) return;
+    const items = this.commandInbox();
+    this.store.update((config) => {
+      const updated = change(items);
+      const active = updated.filter((item) => ["accepted", "running"].includes(item.status));
+      const done = updated.filter((item) => !["accepted", "running"].includes(item.status));
+      config.commandInbox = { nodeId, items: [...active, ...done.slice(Math.max(0, done.length - Math.max(0, 100 - active.length)))] };
+    });
+  }
+
   status() {
     const config = this.store.get();
     const stores = this.storesForReport();
     const running = this.collector.running;
     return {
       version: this.version,
+      commandProtocol: 1,
+      commandReceipts: this.commandInbox().map(({ id, status, runId, message }) => ({ id, status, runId, message })),
       hostname: os.hostname(),
       platforms: [...new Set(stores.map((store) => store.platform).filter(Boolean))],
       running: Boolean(running),
@@ -150,10 +168,36 @@ class NodeAgent {
       this.updater.confirm();
       this.updater.consider(response.update || null).catch(() => {});
     }
-    for (const command of response.commands || []) this.enqueue(command);
+    this.enqueueCommands(response.commands || []);
     await this.flushRuns();
+    void this.drain().catch((error) => this.log("error", `采集队列恢复失败：${error.message}`));
     await this.flushLogs();
+    void this.flushFailureEvidence(client);
     return response;
+  }
+
+  async flushFailureEvidence(client) {
+    if (this.collector.running || this.flushingFailureEvidence || !this.store.failureEvidenceQueue) return;
+    this.flushingFailureEvidence = true;
+    try {
+      const nodeId = this.store.get().node?.id;
+      for (const item of this.store.failureEvidenceQueue().slice(0, 3)) {
+        if (this.collector.running) break;
+        if (item.nodeId === nodeId && Date.now() - item.at < 7 * 86_400_000) {
+          try {
+            await client.agent("evidence/failure-screenshot", item);
+          } catch (error) {
+            if (![400, 404, 413].includes(error.status)) break;
+            this.log("warn", `采集失败截图未归档：${error.message}`);
+          }
+        }
+        this.store.removeFailureEvidence(item.id);
+      }
+    } catch (error) {
+      this.log("warn", `采集失败截图稍后补传：${error.message}`);
+    } finally {
+      this.flushingFailureEvidence = false;
+    }
   }
 
   applySchedule(schedule) {
@@ -204,21 +248,31 @@ class NodeAgent {
     if (this.onMiaoshouPlanChanged) this.onMiaoshouPlanChanged(next);
   }
 
-  enqueue(command) {
-    if (this.commandQueue.some((item) => item.id === command.id)) return;
-    this.commandQueue.push(command);
-    const kind = command.source === "quality" ? "数据质量自动补采" : command.fromRunId ? "重试失败店铺" : command.type === "collect" ? "立即采集" : "刷新店铺";
-    this.log("info", `收到中台命令：${kind}${command.storeIds ? `（${command.storeIds.length} 个店铺）` : ""}${command.dates ? `，${command.dates.join("、")}` : ""}${command.note ? `：${command.note}` : ""}`);
-    this.drain().catch(() => {});
+  enqueueCommands(commands) {
+    const known = new Set(this.commandInbox().map((item) => item.id));
+    const fresh = [];
+    for (const command of commands) {
+      if (!command?.id || known.has(command.id)) continue;
+      known.add(command.id);
+      fresh.push(command);
+    }
+    if (!fresh.length) return;
+    this.updateCommands((items) => [...items, ...fresh.map((command) => ({ ...command, status: "accepted" }))]);
+    for (const command of fresh) {
+      const kind = command.source === "quality" ? "数据质量自动补采" : command.fromRunId ? "重试失败店铺" : command.type === "collect" ? "立即采集" : "刷新店铺";
+      this.log("info", `收到中台命令 ${command.id}：${kind}${command.storeIds ? `（${command.storeIds.length} 个店铺）` : ""}`);
+    }
   }
 
   async drain() {
     if (this.draining) return;
     this.draining = true;
     try {
-      while (this.commandQueue.length) {
+      while (true) {
+        const command = this.commandInbox().find((item) => ["accepted", "running"].includes(item.status));
+        if (!command) break;
         while (this.collector.running) await sleep(5000);
-        const command = this.commandQueue.shift();
+        this.updateCommands((items) => items.map((item) => item.id === command.id ? { ...item, status: "running" } : item));
         await this.execute(command);
       }
     } finally {
@@ -228,7 +282,10 @@ class NodeAgent {
 
   async execute(command) {
     const client = this.clientFactory();
-    const ack = (status, extra = {}) => client.agent(`commands/${encodeURIComponent(command.id)}/ack`, { status, ...extra }).catch(() => null);
+    const ack = async (status, extra = {}) => {
+      if (status !== "running") this.updateCommands((items) => items.map((item) => item.id === command.id ? { ...item, status, ...extra } : item));
+      return client.agent(`commands/${encodeURIComponent(command.id)}/ack`, { status, ...extra }).catch(() => null);
+    };
     try {
       if (command.type === "refresh-stores") {
         const list = await this.collector.refreshStores();
@@ -237,7 +294,7 @@ class NodeAgent {
       }
       if (command.type === "collect") {
         await ack("running");
-        const result = await this.runCollect({ storeIds: command.storeIds || null, dates: command.dates || null, mode: command.mode || "upload", refresh: command.refresh === true, trigger: command.source === "quality" ? "auto" : "command", commandId: command.id });
+        const result = await this.runCollect({ storeIds: command.storeIds || null, dates: command.dates || null, mode: command.mode || "upload", refresh: command.refresh === true, repair: command.source === "quality", trigger: command.source === "quality" ? "auto" : "command", commandId: command.id });
         const completed = ["ok", "partial"].includes(result.status);
         await ack(completed ? "done" : "failed", {
           runId: result.id,

@@ -255,6 +255,8 @@ export function createCollectorReleases({ dir, publicKeyFile, releaseToken = "",
       return rolloutView();
     },
 
+    rollout: rolloutView,
+
     view({ nodes = [] } = {}) {
       autoPromote(nodes);
       return {

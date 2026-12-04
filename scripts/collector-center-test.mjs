@@ -142,4 +142,23 @@ assert.equal(reloaded.getNode(node.id).commands.find((item) => item.id === inter
 reloaded.recordRun(node.id, { ...final, status: "ok", upload: { ok: true, written: 1 } });
 assert.equal(reloaded.getNode(node.id).commands.find((item) => item.id === interrupted.id).status, "done");
 
+const protocol = createCollectorCenter({ now: () => clock });
+const pilot = protocol.pairNode({ hostname: "PILOT" }).node.id;
+const lost = protocol.createCommand(pilot, { type: "collect", storeIds: ["1"] });
+const beatWithReceipts = (receipts = []) => protocol.heartbeat(pilot, { running: false, commandProtocol: 1, commandReceipts: receipts });
+assert.equal(beatWithReceipts().commands[0].id, lost.id);
+assert.equal(beatWithReceipts().commands.length, 0);
+clock += 3 * 60_000;
+assert.equal(beatWithReceipts().commands[0].id, lost.id, "未收到落盘回执时，补发原命令而非创建新命令");
+protocol.recordRun(pilot, { id: "run_resumed", commandId: lost.id, status: "running" });
+for (let count = 0; count < 4; count += 1) {
+  clock += 60_000;
+  assert.equal(beatWithReceipts([{ id: lost.id, status: "running" }]).commands.length, 0);
+}
+assert.equal(protocol.activeCommands(pilot)[0].status, "running");
+beatWithReceipts([{ id: lost.id, status: "done", runId: "run_resumed" }]);
+assert.equal(protocol.activeCommands(pilot).length, 0);
+beatWithReceipts([{ id: lost.id, status: "running" }]);
+assert.equal(protocol.activeCommands(pilot).length, 0, "迟到的执行中回执不能覆盖完成状态");
+
 console.log("collector center tests passed");
