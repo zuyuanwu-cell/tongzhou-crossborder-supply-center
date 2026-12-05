@@ -29,6 +29,45 @@ const { dueSlots } = require("../core/scheduler");
 const { NodeAgent } = require("../core/agent");
 const { SHOPEE_REPORT_SCHEMA_VERSION, columnMap, orderReportWindows, parseMoney, parseShopeeOrderReport, safeHeaderDiagnostic } = require("../core/shopee-order-report");
 const { startMockBrowser, metricsFor, ORIGIN } = require("./mock-browser");
+const { collectShopeeAdCredits, parseAmount, parseReceivedDate } = require("../core/shopee-ad-credits");
+
+test("Shopee 免费广告额度翻页按收到日归集，保留同日两笔奖励", async () => {
+  const clicks = [];
+  const pages = [
+    { status: "tab" },
+    { status: "page", next: true, fingerprint: "page1", rows: [
+      { amount: "Rp454.908", date: "30/11/2026", source: "ROAS Protection Rebate" },
+    ] },
+    { status: "page", next: false, fingerprint: "page2", rows: [
+      { amount: "Rp454.908", date: "30/11/2026", source: "ROAS Protection Rebate" },
+      { amount: "560,000印尼盾", date: "2026年11月27日", source: "奖励中心计划" },
+    ] },
+  ];
+  const result = await collectShopeeAdCredits({
+    cli: {
+      visit: async ({ url }) => assert.match(url, /\/pas\/wallet\?tab=ads_credit_bill_label$/),
+      runInPage: async () => pages.shift(),
+      clickElement: async ({ selector }) => clicks.push(selector),
+    },
+    storeId: "test-shop", origin: "https://seller.shopee.co.id", currency: "IDR",
+    dates: ["2026-11-01", "2026-11-27", "2026-11-30", "2026-12-04", "2026-12-05"], today: "2026-12-05",
+  });
+  assert.equal(clicks.length, 2);
+  assert.deepEqual([...result], [
+    ["2026-11-27", { amount: 560000, grants: 1 }],
+    ["2026-11-30", { amount: 909816, grants: 2 }],
+    ["2026-12-04", { amount: 0, grants: 0 }],
+  ]);
+  assert.equal(parseAmount("RM 12.50", "MYR"), 1250);
+  assert.equal(parseAmount("RM 12.50", "IDR"), null);
+  assert.equal(parseAmount("- Rp12.500", "IDR"), null);
+  assert.equal(parseReceivedDate("31/11/2026"), "");
+  await assert.rejects(collectShopeeAdCredits({
+    cli: { visit: async () => {}, runInPage: async () => ({ status: "unavailable" }) },
+    storeId: "test-shop", origin: "https://seller.shopee.co.id", currency: "IDR",
+    dates: ["2026-12-04"], today: "2026-12-05",
+  }), /表未加载/);
+});
 
 const TOKEN = "test-ingest-token-0123456789abcdef";
 

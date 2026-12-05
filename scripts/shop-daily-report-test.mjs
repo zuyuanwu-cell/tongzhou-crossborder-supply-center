@@ -134,6 +134,32 @@ for (const entry of [qlevReport.rows[0], qlevReport.shops[0], qlevReport.totals]
   close(entry.visitRate, 985 / 58157, "同一张商品卡来源表的点击率", 0.0001);
 }
 assert.equal(qlevReport.rows[0].ruleId, "platform:shopee|ID");
+const rebateReport = buildShopDailyReport({
+  shops: [shopA, shopB], rules: qlevRules,
+  metrics: [
+    { ...qlevControlled, adOnsite: 24000, adOffsite: 12000, adRebate: 7200 },
+    { ...qlevControlled, date: "2026-12-03", adOnsite: 24000, adRebate: 30000 },
+    { ...qlevControlled, date: "2026-12-04", adOnsite: 24000, adRebate: 0 },
+    { ...qlevControlled, date: "2026-12-05", adOnsite: 24000 },
+    { ...qlevControlled, shopKey: shopB.key, date: "2026-12-05", adOnsite: 24000, adRebate: 60000 },
+  ],
+  filters: { dateFrom: "2026-12-02", dateTo: "2026-12-05" },
+});
+const rebateDay = rebateReport.rows.find((entry) => entry.date === "2026-12-02");
+assert.equal(rebateDay.adOnsiteLocal, 24000);
+assert.equal(rebateDay.adOffsiteLocal, 12000);
+assert.equal(rebateDay.adRebateLocal, 7200);
+close(rebateDay.adRebateCny, 3, "返现只按收到日汇率换算一次");
+close(rebateDay.adTotalCny, 13.65, "站内站外先计税，再减去确认返现");
+close(rebateDay.adNetLocal, 32760, "净推广费本币与换汇一致");
+close(rebateDay.roi, rebateDay.realSalesCny / rebateDay.adTotalCny, "ROI 用净推广费");
+const creditLargerThanSpend = rebateReport.rows.find((entry) => entry.date === "2026-12-03");
+close(creditLargerThanSpend.adTotalCny, -1.4, "超过推广费的返现仍归收到日");
+assert.equal(creditLargerThanSpend.roi, null);
+assert.equal(rebateReport.rows.find((entry) => entry.date === "2026-12-04").adRebateLocal, 0);
+assert.ok(rebateReport.rows.filter((entry) => entry.date === "2026-12-05").every((entry) => entry.adRebateLocal === null));
+assert.deepEqual([rebateReport.totals.adRebateEligibleDays, rebateReport.totals.adRebateKnownDays], [4, 3]);
+
 const withReview = buildShopDailyReport({
   shops: [shopA], metrics: [qlevControlled], rules: qlevRules,
   reviewOrders: [{ shopKey: shopA.key, date: "2026-12-02", orderNo: "REVIEW-CASE", amount: 50000, receivedAmount: 50000, quantity: 2 }],
@@ -286,6 +312,10 @@ try {
   store.upsertMetrics([{ shopKey: shopA.key, date: "2026-06-01", values: { confirmedOrderCount: 27 } }], { source: "ziniao", updatedBy: "collector" });
   assert.equal(store.listMetrics()[0].cancelledOrderCount, null);
   assert.equal(store.listMetrics()[0].productClicks, 35);
+  for (let retry = 0; retry < 2; retry += 1) {
+    store.upsertMetrics([{ shopKey: shopA.key, date: "2026-06-01", values: { adRebate: 454908 } }], { source: "ziniao", updatedBy: "collector" });
+  }
+  assert.equal(store.listMetrics()[0].adRebate, 454908, "重复采集仍是同一店铺日金额");
   store.upsertMetrics([{ shopKey: shopA.key, date: "2026-06-01", values: { adOnsite: 5000 } }], { source: "import", updatedBy: "运营" });
   let stored = store.listMetrics({ dateFrom: "2026-06-01", dateTo: "2026-06-01" });
   assert.equal(stored.length, 1);
@@ -313,7 +343,8 @@ try {
   assert.equal(reopened.getFeeRules().some((rule) => rule.id === "platform:shopee|ID"), false, "初始化只运行一次，尊重后续规则删除");
   assert.equal(reopened.deleteReviewOrder(saved[0].id), 1);
   assert.equal(reopened.metadata().metricCount, 1);
-  assert.equal(reopened.listImportLog().length, 3);
+  assert.equal(reopened.listImportLog().length, 5);
+  assert.equal(reopened.listMetrics()[0].adRebate, 454908);
   reopened.close();
 } finally {
   rmSync(directory, { recursive: true, force: true });

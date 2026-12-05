@@ -83,6 +83,19 @@ function fmtLocal(value: number | null | undefined, currency: string) {
   return `${numberFormatter.format(value)} ${currency}`;
 }
 
+const adMoneyFormatter = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
+
+function fmtAdLocal(value: number | null | undefined, currency: string) {
+  return currency && value != null && Number.isFinite(value) ? `${adMoneyFormatter.format(value)} ${currency}` : "";
+}
+
+function rebateCoverage(row: ShopDailyMetrics) {
+  const expected = row.adRebateEligibleDays || 0;
+  const known = row.adRebateKnownDays || 0;
+  if (!expected || known === expected) return "";
+  return known ? `已核对 ${known}/${expected} 个店铺日` : "返现待核";
+}
+
 const SOURCE_LABEL: Record<string, string> = {
   import: "导入",
   ziniao: "紫鸟",
@@ -188,7 +201,7 @@ function downloadCsv(name: string, header: string[], lines: Array<Array<unknown>
 type MetricDefinitionKey =
   | "payAmount" | "impressions" | "productClicks" | "visitors" | "orderCount"
   | "cancelledOrders" | "cancellationRate" | "realOrders" | "addToCart" | "review"
-  | "realSales" | "adOnsite" | "adOffsite" | "roi" | "visitRate" | "addToCartRate"
+  | "realSales" | "adOnsite" | "adOffsite" | "adRebate" | "roi" | "visitRate" | "addToCartRate"
   | "conversionRate" | "aov" | "productCost" | "operationFee" | "platformFee" | "profit"
   | "profitMargin" | "adTotal" | "trafficSummary" | "reviewCost"
   | "syncedOrders" | "itemQuantity" | "systemSales" | "systemProductCost";
@@ -276,11 +289,16 @@ const METRIC_DEFINITIONS: Record<MetricDefinitionKey, MetricDefinition> = {
     source: "取平台导入或紫鸟采集的站外广告费，再按费率规则计税并换算人民币。",
     formula: "站外推广费（人民币）= 本币站外广告费 × (1 + 推广税率) ÷ 汇率",
   },
+  adRebate: {
+    label: "Shopee 广告返现",
+    source: "Shopee 广告账户里已收到的免费广告额度，按店铺当地收到日期归集。",
+    note: "待核日期保留原推广费；汇总显示已核对的返现小计。",
+  },
   roi: {
     label: "ROI",
-    source: "由真实成交和含税推广费计算。",
-    formula: "ROI = 真实成交 ÷ (站内推广费 + 站外推广费)",
-    note: "没有推广费时显示“—”。汇总值用合计金额重新计算，不对每日 ROI 求和或平均。",
+    source: "由真实成交和扣除已确认返现后的含税推广费计算。",
+    formula: "ROI = 真实成交 ÷ 净推广费",
+    note: "净推广费为零或负数时显示“—”。汇总值按合计金额重新计算。",
   },
   visitRate: {
     label: "点击率",
@@ -333,9 +351,9 @@ const METRIC_DEFINITIONS: Record<MetricDefinitionKey, MetricDefinition> = {
     note: "汇总值使用合计利润和合计真实成交重新计算。",
   },
   adTotal: {
-    label: "推广费（含税）",
-    source: "站内、站外推广费取自平台导入或紫鸟采集，并按费率规则计税、换算人民币。",
-    formula: "推广费（含税）= 站内推广费（含税）+ 站外推广费（含税）",
+    label: "净推广费（含税）",
+    source: "站内、站外推广费先按费率规则计税，再扣除当日收到并已确认的 Shopee 免费广告额度。",
+    formula: "净推广费 = 站内推广费（含税）+ 站外推广费（含税）− 已确认广告返现",
   },
   trafficSummary: {
     label: "访客 / 转化率",
@@ -372,7 +390,7 @@ const METRIC_DEFINITIONS: Record<MetricDefinitionKey, MetricDefinition> = {
 const BASE_METRIC_HEADERS: MetricDefinitionKey[] = [
   "payAmount", "impressions", "productClicks", "visitors", "orderCount", "cancelledOrders", "cancellationRate",
   "addToCart", "review", "realOrders", "realSales",
-  "adOnsite", "adOffsite", "roi", "visitRate", "addToCartRate", "conversionRate", "aov",
+  "adOnsite", "adOffsite", "adRebate", "adTotal", "roi", "visitRate", "addToCartRate", "conversionRate", "aov",
 ];
 const COST_METRIC_HEADERS: MetricDefinitionKey[] = ["productCost", "operationFee", "platformFee"];
 
@@ -478,8 +496,10 @@ function metricDetail(metric: MetricDefinitionKey, row: ShopDailyMetrics, curren
     case "addToCart": return withSource(`当前结果 ${fmtNum(row.addToCart)} 人`, sourceFor("traffic"));
     case "review": return withSource(`当前 ${fmtNum(row.reviewCount)} 单；测评金额 ${fmtCny(row.reviewAmountCny)}；测评成本 ${fmtCny(row.reviewCostCny)}`, sourceFor("review"));
     case "realSales": return withSource(`${fmtCny(row.payCny)} − ${fmtCny(row.reviewAmountCny)} = ${fmtCny(row.realSalesCny)}；真实订单 ${fmtNum(row.realOrders)} 单`, sourceFor("revenue"), sourceFor("review"));
-    case "adOnsite": return withSource(`当前结果 ${fmtCny(row.adOnsiteCny)}`, sourceFor("ad"));
-    case "adOffsite": return withSource(`当前结果 ${fmtCny(row.adOffsiteCny)}`, sourceFor("ad"));
+    case "adOnsite": return withSource(`本币原始花费 ${fmtAdLocal(row.adOnsiteLocal, currency) || "—"} · 含税 ${fmtCny(row.adOnsiteCny)}`, sourceFor("ad"));
+    case "adOffsite": return withSource(`本币原始花费 ${fmtAdLocal(row.adOffsiteLocal, currency) || "—"} · 含税 ${fmtCny(row.adOffsiteCny)}`, sourceFor("ad"));
+    case "adRebate": return [fmtAdLocal(row.adRebateLocal, currency), rebateCoverage(row)].filter(Boolean).join(" · ");
+    case "adTotal": return `${fmtCny(row.adOnsiteCny)} + ${fmtCny(row.adOffsiteCny)} − ${fmtCny(row.adRebateCny ?? 0)} = ${fmtCny(row.adTotalCny)}`;
     case "roi": return `${fmtCny(row.realSalesCny)} ÷ ${fmtCny(row.adTotalCny)} = ${fmtRatio(row.roi)}`;
     case "visitRate": return row.visitRate == null ? "" : fmtNum(row.productClicks ?? row.visitors) + " ÷ " + fmtNum(row.impressions) + " = " + fmtPct(row.visitRate);
     case "addToCartRate": return `${fmtNum(row.addToCart)} ÷ ${fmtNum(row.visitors)} = ${fmtPct(row.addToCartRate)}`;
@@ -516,8 +536,12 @@ function MetricCells({ row, permissions, currency }: { row: ShopDailyMetrics; pe
       <td className="num"><MetricValue metric="review" row={row} currency={currency}>{row.reviewCount ? <>{fmtNum(row.reviewCount)} 单{permissions.cost ? <small>{fmtCny(row.reviewCostCny)}</small> : null}</> : "—"}</MetricValue></td>
       <td className="num"><MetricValue metric="realOrders" row={row} currency={currency}>{fmtNum(row.realOrders)}</MetricValue></td>
       {permissions.revenue ? <td className="num"><MetricValue metric="realSales" row={row} currency={currency}><strong>{fmtCny(row.realSalesCny)}</strong></MetricValue></td> : null}
-      {permissions.cost ? <td className="num"><MetricValue metric="adOnsite" row={row} currency={currency}>{fmtCny(row.adOnsiteCny)}</MetricValue></td> : null}
-      {permissions.cost ? <td className="num"><MetricValue metric="adOffsite" row={row} currency={currency}>{fmtCny(row.adOffsiteCny)}</MetricValue></td> : null}
+      {permissions.cost ? <>
+        <td className="num"><MetricValue metric="adOnsite" row={row} currency={currency}>{fmtCny(row.adOnsiteCny)}<small>{fmtAdLocal(row.adOnsiteLocal, currency)}</small></MetricValue></td>
+        <td className="num"><MetricValue metric="adOffsite" row={row} currency={currency}>{fmtCny(row.adOffsiteCny)}<small>{fmtAdLocal(row.adOffsiteLocal, currency)}</small></MetricValue></td>
+        <td className="num"><MetricValue metric="adRebate" row={row} currency={currency}>{fmtCny(row.adRebateCny)}<small>{fmtAdLocal(row.adRebateLocal, currency)}</small>{rebateCoverage(row) ? <small>{rebateCoverage(row)}</small> : null}</MetricValue></td>
+        <td className="num"><MetricValue metric="adTotal" row={row} currency={currency}>{fmtCny(row.adTotalCny)}<small>{fmtAdLocal(row.adNetLocal, currency)}</small></MetricValue></td>
+      </> : null}
       {permissions.revenue && permissions.cost ? <td className="num"><MetricValue metric="roi" row={row} currency={currency}><strong>{fmtRatio(row.roi)}</strong></MetricValue></td> : null}
       <td className="num"><MetricValue metric="visitRate" row={row} currency={currency}>{fmtPct(row.visitRate)}</MetricValue></td>
       <td className="num"><MetricValue metric="addToCartRate" row={row} currency={currency}>{fmtPct(row.addToCartRate)}</MetricValue></td>
@@ -788,8 +812,8 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
       columns.push(["缺失模块", (row) => (row.missingModules || []).join(" / ")]);
       field("项目组", "projectGroup");
       columns.push(["数据状态", (row) => row.dataStatus === "incomplete" ? "待补数据" : "完整数据"]);
+      if (permissions.revenue || permissions.cost) field("币种", "currency");
       if (permissions.revenue) {
-        field("币种", "currency");
         field("汇率(本币/人民币)", "localPerCny");
         field("支付金额(本币)", "payLocal");
         field("支付金额(人民币)", "payCny");
@@ -810,9 +834,15 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
       if (permissions.revenue) field("真实成交(人民币)", "realSalesCny");
       field("真实订单数", "realOrders");
       if (permissions.cost) {
-        field("站内推广费(人民币)", "adOnsiteCny");
-        field("站外推广费(人民币)", "adOffsiteCny");
-        field("总推广费(人民币)", "adTotalCny");
+        field("站内推广费(本币)", "adOnsiteLocal");
+        field("站内推广费(人民币含税)", "adOnsiteCny");
+        field("站外推广费(本币)", "adOffsiteLocal");
+        field("站外推广费(人民币含税)", "adOffsiteCny");
+        field("Shopee广告返现(本币)", "adRebateLocal");
+        field("Shopee广告返现(人民币)", "adRebateCny");
+        columns.push(["返现核对状态", (row) => rebateCoverage(row)]);
+        field("净推广费(本币含税)", "adNetLocal");
+        field("净推广费(人民币含税)", "adTotalCny");
       }
       if (permissions.revenue && permissions.cost) field("ROI", "roi");
       field("点击率", "visitRate");
@@ -984,7 +1014,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
     <>
       {BASE_METRIC_HEADERS.filter((metric) => {
         if (metric === "payAmount" || metric === "realSales" || metric === "aov") return permissions.revenue;
-        if (metric === "adOnsite" || metric === "adOffsite") return permissions.cost;
+        if (metric === "adOnsite" || metric === "adOffsite" || metric === "adRebate" || metric === "adTotal") return permissions.cost;
         if (metric === "roi") return permissions.revenue && permissions.cost;
         return true;
       }).map((metric) => <th key={metric}><MetricLabel metric={metric} /></th>)}
@@ -1105,7 +1135,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
             <article><small><MetricLabel metric="orderCount" /></small><b>{fmtNum(totals?.orderCount)}</b><span>取消 {fmtNum(totals?.cancelledOrderCount)} · 取消率 {fmtPct(totals?.cancellationRate)} · 真实订单 {fmtNum(totals?.realOrders)}</span></article>
             {permissions.revenue ? <article><small><MetricLabel metric="payAmount" detail={totals ? metricDetail("payAmount", totals, singleCurrency) : undefined} /></small><b>{fmtCny(totals?.payCny)}</b><span>{fmtNum(totals?.orderCount)} 单</span></article> : null}
             {permissions.revenue ? <article><small><MetricLabel metric="realSales" detail={totals ? metricDetail("realSales", totals, singleCurrency) : undefined} /></small><b>{fmtCny(totals?.realSalesCny)}</b><span>{fmtNum(totals?.realOrders)} 单 · 客单 {fmtCny(totals?.aovCny)}</span></article> : null}
-            {permissions.cost ? <article><small><MetricLabel metric="adTotal" detail={totals ? `${fmtCny(totals.adOnsiteCny)} + ${fmtCny(totals.adOffsiteCny)} = ${fmtCny(totals.adTotalCny)}；ROI ${fmtRatio(totals.roi)}` : undefined} /></small><b>{fmtCny(totals?.adTotalCny)}</b>{permissions.revenue ? <span>ROI {fmtRatio(totals?.roi)}</span> : null}</article> : null}
+            {permissions.cost ? <article><small><MetricLabel metric="adTotal" detail={totals ? metricDetail("adTotal", totals, singleCurrency) : undefined} /></small><b>{fmtCny(totals?.adTotalCny)}</b>{totals && fmtAdLocal(totals.adNetLocal, singleCurrency) ? <span>{fmtAdLocal(totals.adNetLocal, singleCurrency)}</span> : null}{totals && rebateCoverage(totals) ? <span>{rebateCoverage(totals)}</span> : null}{permissions.revenue ? <span>ROI {fmtRatio(totals?.roi)}</span> : null}</article> : null}
             <article><small><MetricLabel metric="trafficSummary" detail={totals ? `${fmtNum(totals.realOrders)} ÷ ${fmtNum(totals.visitors)} = ${fmtPct(totals.conversionRate)}；${fmtNum(totals.addToCart)} ÷ ${fmtNum(totals.visitors)} = ${fmtPct(totals.addToCartRate)}` : undefined} /></small><b>{fmtNum(totals?.visitors)}</b><span>转化 {fmtPct(totals?.conversionRate)} · 加购 {fmtPct(totals?.addToCartRate)}</span></article>
             {permissions.cost ? <article><small><MetricLabel metric="reviewCost" detail={totals ? `当前 ${fmtNum(totals.reviewCount)} 单；测评损失 ${fmtCny(totals.reviewLossCny)}；测评成本 ${fmtCny(totals.reviewCostCny)}` : undefined} /></small><b>{fmtCny(totals?.reviewCostCny)}</b><span>{fmtNum(totals?.reviewCount)} 单</span></article> : null}
             {permissions.profit ? <article className={Number(totals?.profitCny) < 0 ? "negative" : "positive"}><small><MetricLabel metric="profit" detail={totals ? metricDetail("profit", totals, singleCurrency) : undefined} /></small><b>{fmtCny(totals?.profitCny)}</b>{permissions.revenue ? <span>利润率 {fmtPct(totals?.profitMargin, 1)}</span> : null}</article> : null}

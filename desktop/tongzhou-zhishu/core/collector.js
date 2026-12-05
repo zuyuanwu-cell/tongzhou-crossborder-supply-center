@@ -10,6 +10,7 @@ const { comparePageCheck, evidenceEndpoint, pageDateText, parsePageNumber } = re
 const { siteInfo, siteToday, addDays, dateList } = require("./sites");
 const { newId } = require("./config");
 const { ORDER_REPORT_LOOKBACK_DAYS, emptyDay, orderReportWindows, parseShopeeOrderReport } = require("./shopee-order-report");
+const { collectShopeeAdCredits } = require("./shopee-ad-credits");
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -401,6 +402,7 @@ class Collector {
           date: row.date || "",
           runId: job.runId,
           templateVersion: Number(row.evidence?.templateVersion) || 0,
+          ...(Number.isFinite(row.adRebate) ? { adRebateChecked: true } : {}),
         }));
       this.store.markCollectionCheckpoints(checkpoints);
       const upload = {
@@ -1387,6 +1389,12 @@ class Collector {
     const issues = [];
     let skippedCheckpoints = 0;
     const pendingDates = new Map();
+    const creditSite = targets.length === 1 && platform.id === "shopee" ? siteInfo(targets[0].country) : null;
+    const collectAdRebate = creditSite && platform.originFor?.(creditSite.code) === origin
+      && typeof this.cli.clickElement === "function"
+      && (!targets[0].currency || targets[0].currency === creditSite.currency);
+    const creditToday = collectAdRebate ? siteToday(creditSite.code) : "";
+    const recentCreditDay = creditToday ? addDays(creditToday, -3) : "";
     for (const target of targets) {
       const requested = dates[target.country] || dates.default || [];
       const shopeeCancellationDay = platform.id === "shopee" && template.builtin === true && Number(template.version) >= 4
@@ -1396,7 +1404,8 @@ class Collector {
           const key = collectionCheckpointKey({ storeId: store.storeId, targetId: target.id, country: target.country, date });
           // A successful upload from the older Shopee definition did not include cancellations.
           const minimumVersion = date === shopeeCancellationDay ? 4 : 0;
-          const completed = this.store.hasCollectionCheckpoint(key, minimumVersion);
+          const requireAdRebate = Boolean(recentCreditDay && date >= recentCreditDay && date < creditToday);
+          const completed = this.store.hasCollectionCheckpoint(key, minimumVersion, { requireAdRebate });
           if (completed) skippedCheckpoints += 1;
           return !completed;
         })
@@ -1678,6 +1687,24 @@ class Collector {
       if (targets.length === 1 && platform.pageCheck && this.config().quality?.pageCheck !== false) {
         setStage("page_check");
         await this.pageCheck({ store, target: targets[0], platform, origin, rows, issues, screenshots, onProgress });
+      }
+      if (collectAdRebate && rows.length && !this.cancelRequested) {
+        onProgress({ storeId: store.storeId, phase: "ad_credits", message: `${store.storeName}：核对 Shopee 免费广告额度` });
+        try {
+          const credits = await collectShopeeAdCredits({
+            cli: this.cli, storeId: store.storeId, origin, currency: creditSite.currency,
+            dates: [...new Set(rows.map((row) => row.date))], today: creditToday, shouldStop: () => this.cancelRequested,
+          });
+          for (const row of rows) {
+            const credit = credits.get(row.date);
+            if (!credit) continue;
+            row.adRebate = credit.amount;
+            row.evidence.endpoints.adRebate = { source: "Shopee 免费广告额度", receivedDate: row.date,
+              currency: creditSite.currency, grantCount: credit.grants, amount: credit.amount };
+          }
+        } catch (error) {
+          issues.push({ level: "warn", storeName: store.storeName, message: `免费广告额度待核：${error.message}` });
+        }
       }
       return { ok: true, rows, issues, screenshots, skippedCheckpoints };
     } catch (error) {

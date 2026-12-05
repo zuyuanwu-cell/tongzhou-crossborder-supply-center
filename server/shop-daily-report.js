@@ -204,7 +204,7 @@ function marketRateToCny(lookup, currency, date) {
 const METRIC_FIELDS = Object.freeze([
   "payAmount", "orderCount", "impressions", "visitors", "addToCart",
   "reviewAmount", "reviewReceived", "reviewCount",
-  "adOnsite", "adOffsite", "productCostCny", "operationFeeCny",
+  "adOnsite", "adOffsite", "adRebate", "productCostCny", "operationFeeCny",
   "buyerCount", "sellerGmv", "affiliateGmv",
   "productCardGmv", "videoGmv", "liveGmv", "unattributedGmv",
   "adsCost", "adsGrossRevenue", "refundAmount", "cancelAmount", "stockOnHand",
@@ -219,6 +219,8 @@ function emptySums() {
     reviewAmountCny: 0, reviewReceivedCny: 0, reviewLossCny: 0, reviewCount: 0, reviewCostCny: 0,
     realSalesCny: 0, realSalesLocal: 0, realOrders: 0,
     adOnsiteCny: 0, adOffsiteCny: 0, adTotalCny: 0, adOnsiteLocal: 0, adOffsiteLocal: 0,
+    adRebateCny: 0, adRebateLocal: 0, adNetLocal: 0, adRebateEligibleDays: 0, adRebateKnownDays: 0,
+    adOnsiteKnownDays: 0, adOffsiteKnownDays: 0,
     productCostCny: 0, operationFeeCny: 0, platformFeeCny: 0, profitCny: 0,
     systemOrderCount: 0, systemSalesCny: 0,
     productClicks: 0, cancelledOrderCount: 0,
@@ -264,8 +266,12 @@ function mergeChannelMetrics(rows = []) {
 function addSums(target, row) {
   for (const key of Object.keys(target)) target[key] += number(row[key]);
   target.days += 1;
+  if (row.adOnsiteLocal !== null) target.adOnsiteKnownDays += 1;
+  if (row.adOffsiteLocal !== null) target.adOffsiteKnownDays += 1;
   if (normalizedPlatform(row.platform) === "shopee") {
     target.shopeeDays += 1;
+    target.adRebateEligibleDays += 1;
+    if (row.adRebateLocal !== null) target.adRebateKnownDays += 1;
     if (row.productClicks !== null && row.impressions > 0) {
       target.shopeeClickDays += 1;
       target.shopeeImpressions += row.impressions;
@@ -281,13 +287,21 @@ function addSums(target, row) {
 }
 
 function withRatios(sums, { singleCurrency = true } = {}) {
-  const { shopeeDays, shopeeClickDays, shopeeCancellationDays, unverifiedOrderDays, shopeeImpressions, shopeeOrders, ...result } = sums;
+  const { shopeeDays, shopeeClickDays, shopeeCancellationDays, unverifiedOrderDays, shopeeImpressions, shopeeOrders,
+    adOnsiteKnownDays, adOffsiteKnownDays, ...result } = sums;
   const hasShopee = shopeeDays > 0;
   result.productClicks = hasShopee && shopeeClickDays === shopeeDays ? sums.productClicks : null;
   result.cancelledOrderCount = hasShopee && shopeeCancellationDays === shopeeDays ? sums.cancelledOrderCount : null;
   result.realOrders = unverifiedOrderDays ? null : sums.realOrders;
   for (const key of Object.keys(result)) {
-    if (typeof result[key] === "number") result[key] = round(result[key], key.endsWith("Local") ? 0 : 2);
+    if (typeof result[key] === "number") result[key] = round(result[key], key.endsWith("Local") && !key.startsWith("ad") ? 0 : 2);
+  }
+  if (!adOnsiteKnownDays) result.adOnsiteLocal = null;
+  if (!adOffsiteKnownDays) result.adOffsiteLocal = null;
+  if (!adOnsiteKnownDays && !adOffsiteKnownDays && !result.adRebateKnownDays) result.adNetLocal = null;
+  if (!result.adRebateKnownDays) {
+    result.adRebateCny = null;
+    result.adRebateLocal = null;
   }
   result.cancellationRate = result.cancelledOrderCount === null ? null : ratio(result.cancelledOrderCount, shopeeOrders);
   result.roi = ratio(sums.realSalesCny, sums.adTotalCny);
@@ -305,6 +319,8 @@ function withRatios(sums, { singleCurrency = true } = {}) {
     result.realSalesLocal = null;
     result.adOnsiteLocal = null;
     result.adOffsiteLocal = null;
+    result.adRebateLocal = null;
+    result.adNetLocal = null;
   }
   for (const key of ["roi", "cancellationRate", "costPerVisitorCny", "visitRate", "addToCartRate", "conversionRate", "aovCny", "aovLocal", "profitMargin"]) {
     if (result[key] !== null) result[key] = round(result[key], key === "aovLocal" ? 0 : 4);
@@ -560,7 +576,11 @@ export function buildShopDailyReport({
     }
     const adOnsiteCny = toCny(number(adOnsiteLocal) * (1 + rule.adTaxRate));
     const adOffsiteCny = toCny(number(adOffsiteLocal) * (1 + rule.adTaxRate));
-    const adTotalCny = adOnsiteCny + adOffsiteCny;
+    const receivedAdCredit = isShopee ? nullableNumber(metric.adRebate) : null;
+    const adRebateLocal = receivedAdCredit !== null && receivedAdCredit >= 0 ? receivedAdCredit : null;
+    const adRebateCny = adRebateLocal === null ? null : toCny(adRebateLocal);
+    const adNetLocal = (number(adOnsiteLocal) + number(adOffsiteLocal)) * (1 + rule.adTaxRate) - number(adRebateLocal);
+    const adTotalCny = adOnsiteCny + adOffsiteCny - number(adRebateCny);
 
     const impressions = nullableNumber(metric.impressions);
     const visitors = nullableNumber(metric.visitors);
@@ -641,10 +661,13 @@ export function buildShopDailyReport({
       realSalesLocal,
       realSalesCny,
       realOrders,
-      adOnsiteLocal: number(adOnsiteLocal),
-      adOffsiteLocal: number(adOffsiteLocal),
+      adOnsiteLocal,
+      adOffsiteLocal,
       adOnsiteCny,
       adOffsiteCny,
+      adRebateLocal,
+      adRebateCny,
+      adNetLocal,
       adTotalCny,
       productCostCny,
       operationFeeCny,
@@ -726,13 +749,14 @@ export function buildShopDailyReport({
   const publicRows = rows.map((row) => {
     const daily = emptySums();
     addSums(daily, row);
-    const sums = withRatios(daily, { singleCurrency: row.payLocal !== null });
+    const sums = withRatios(daily);
     const { days: _days, ...ratios } = sums;
     return {
       ...row,
       ...ratios,
       payLocal: row.payLocal === null ? null : round(row.payLocal, 0),
       realSalesLocal: row.realSalesLocal === null ? null : round(row.realSalesLocal, 0),
+      aovLocal: row.realSalesLocal === null ? null : ratios.aovLocal,
       reviewAmountLocal: round(row.reviewAmountLocal, 0),
       reviewReceivedLocal: round(row.reviewReceivedLocal, 0),
     };
@@ -826,6 +850,7 @@ const HEADER_ALIASES = [
   ["reviewReceived", ["实际收款金额", "实际收款", "reviewreceived"]],
   ["reviewCount", ["测评数量", "测评单数", "reviewcount"]],
   ["adOnsite", ["站内推广费", "站内推广", "广告费", "adonsite"]],
+  ["adRebate", ["广告返现", "广告返现本币", "Shopee广告返现(本币)", "免费广告额度", "adrebate"]],
   ["adOffsite", ["站外推广费", "站外推广", "adoffsite"]],
   ["productCostCny", ["产品成本", "productcost", "productcostcny"]],
   ["operationFeeCny", ["操作费", "operationfee", "operationfeecny"]],
@@ -986,6 +1011,10 @@ export function parseShopDailyImport(content, { defaultYear = new Date().getFull
       if (["productClicks", "confirmedOrderCount", "cancelledOrderCount"].includes(field)
         && numeric !== null && (!Number.isInteger(numeric) || numeric < 0)) {
         errors.push({ line: index + 1, message: "「" + (shop || shopKey) + "」的商品点击、已确认订单和取消订单须为非负整数。" });
+        continue;
+      }
+      if (field === "adRebate" && numeric !== null && numeric < 0) {
+        errors.push({ line: index + 1, message: "Shopee 广告返现须为非负金额。" });
         continue;
       }
       if (numeric === null && text(record[field])) {

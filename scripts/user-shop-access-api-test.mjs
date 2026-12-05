@@ -192,7 +192,7 @@ try {
   assert.equal(basic.rows[0].visitors, 17);
   assert.equal(basic.rows[0].orderCount, 4);
   for (const projected of [basic.rows[0], basic.shops[0], basic.incompleteShops[0], basic.totals, basic.incompleteTotals].filter(Boolean)) {
-    for (const field of ["payCny", "payLocal", "realSalesCny", "systemSalesCny", "adOnsiteCny", "roi", "aovCny", "productCostCny", "profitCny", "profitMargin"]) {
+    for (const field of ["payCny", "payLocal", "realSalesCny", "systemSalesCny", "adOnsiteCny", "adRebateLocal", "adRebateCny", "adNetLocal", "roi", "aovCny", "productCostCny", "profitCny", "profitMargin"]) {
       assert.ok(!(field in projected), field + " must be absent from a basic report");
     }
   }

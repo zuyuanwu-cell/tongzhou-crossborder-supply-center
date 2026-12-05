@@ -32,6 +32,7 @@ const REVENUE_FIELDS = [
 const COST_FIELDS = [
   "productCostCny", "operationFeeCny", "platformFeeCny", "reviewCostCny", "reviewLossCny",
   "adOnsiteLocal", "adOffsiteLocal", "adOnsiteCny", "adOffsiteCny", "adTotalCny", "adsCostCny", "costPerVisitorCny",
+  "adRebateLocal", "adRebateCny", "adNetLocal", "adRebateEligibleDays", "adRebateKnownDays",
   "ruleId", "ruleMode", "rateSource",
 ];
 

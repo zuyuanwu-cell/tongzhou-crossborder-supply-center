@@ -7746,6 +7746,11 @@ export type ShopDailyMetrics = {
   adOffsiteCny?: number;
   adTotalCny?: number;
   adOnsiteLocal?: number | null;
+  adRebateLocal?: number | null;
+  adRebateCny?: number | null;
+  adNetLocal?: number | null;
+  adRebateEligibleDays?: number;
+  adRebateKnownDays?: number;
   adOffsiteLocal?: number | null;
   productCostCny?: number;
   operationFeeCny?: number;

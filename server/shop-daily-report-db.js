@@ -46,6 +46,7 @@ const COLUMN_BY_FIELD = Object.freeze({
   productClicks: "product_clicks",
   confirmedOrderCount: "confirmed_order_count",
   cancelledOrderCount: "cancelled_order_count",
+  adRebate: "ad_rebate",
 });
 const LEGACY_METRIC_FIELDS = Object.freeze(Object.keys(COLUMN_BY_FIELD));
 
@@ -218,7 +219,7 @@ export async function initShopDailyReportStore(dbPath) {
   `);
   const metricColumns = new Set(all(db, "PRAGMA table_info(shop_daily_metrics)").map((row) => text(row.name)));
   if (!metricColumns.has("field_sources")) db.run("ALTER TABLE shop_daily_metrics ADD COLUMN field_sources TEXT");
-  for (const column of ["product_clicks", "confirmed_order_count", "cancelled_order_count"]) {
+  for (const column of ["product_clicks", "confirmed_order_count", "cancelled_order_count", "ad_rebate"]) {
     if (!metricColumns.has(column)) db.run("ALTER TABLE shop_daily_metrics ADD COLUMN " + column + " REAL");
   }
   const reviewColumns = new Set(all(db, "PRAGMA table_info(shop_review_orders)").map((row) => text(row.name)));
@@ -372,9 +373,9 @@ export async function initShopDailyReportStore(dbPath) {
             shop_key, metric_date, shop_name, country, platform, currency,
             pay_amount, order_count, impressions, visitors, add_to_cart,
             review_amount, review_received, review_count, ad_onsite, ad_offsite,
-            product_cost_cny, operation_fee_cny, product_clicks, confirmed_order_count, cancelled_order_count,
+            product_cost_cny, operation_fee_cny, product_clicks, confirmed_order_count, cancelled_order_count, ad_rebate,
             source, field_sources, updated_at, updated_by
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             shopKey,
             date,

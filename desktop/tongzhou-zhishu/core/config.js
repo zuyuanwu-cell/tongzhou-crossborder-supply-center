@@ -225,9 +225,10 @@ class ConfigStore {
     }
   }
 
-  hasCollectionCheckpoint(key, minimumTemplateVersion = 0) {
+  hasCollectionCheckpoint(key, minimumTemplateVersion = 0, { requireAdRebate = false } = {}) {
     const checkpoint = key && this.collectionCheckpoints()[key];
-    return Boolean(checkpoint) && Number(checkpoint.templateVersion || 0) >= minimumTemplateVersion;
+    return Boolean(checkpoint) && Number(checkpoint.templateVersion || 0) >= minimumTemplateVersion
+      && (!requireAdRebate || checkpoint.adRebateChecked === true);
   }
 
   markCollectionCheckpoints(entries) {
