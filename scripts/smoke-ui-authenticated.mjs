@@ -59,23 +59,28 @@ function json(response, label) {
 }
 
 const baseUrl = envValue("DEPLOY_UI_BASE_URL") || "http://127.0.0.1:8787";
-const accessCode = envValue("INTERNAL_ACCESS_CODE");
-if (!accessCode) fail("INTERNAL_ACCESS_CODE is unavailable; authenticated smoke cannot run");
+const username = envValue("DEPLOY_UI_SMOKE_USERNAME");
+const password = process.env.DEPLOY_UI_SMOKE_PASSWORD || envValue("DEPLOY_UI_SMOKE_PASSWORD");
+let token = envValue("DEPLOY_UI_SMOKE_TOKEN");
+if (!token && (!username || !password)) fail("configure DEPLOY_UI_SMOKE_USERNAME and DEPLOY_UI_SMOKE_PASSWORD, or supply a short-lived administrator session in DEPLOY_UI_SMOKE_TOKEN");
 
 const root = await request(baseUrl, "/");
 if (root.status !== 200 || !root.contentType.includes("text/html") || !/<script\b[^>]+src=/i.test(root.text)) fail("frontend shell is unavailable");
 
-const login = json(await request(baseUrl, "/api/login", { method: "POST", body: { code: accessCode } }), "login");
-if (!login.ok || !login.token || login.user?.role !== "admin") fail("internal smoke login did not produce an administrator session");
+if (!token) {
+  const login = json(await request(baseUrl, "/api/login", { method: "POST", body: { username, password } }), "login");
+  if (!login.ok || !login.token || login.user?.role !== "admin") fail("smoke login did not produce an administrator session");
+  token = login.token;
+}
 
-const me = json(await request(baseUrl, "/api/me", { token: login.token }), "current user");
+const me = json(await request(baseUrl, "/api/me", { token }), "current user");
 if (!me.ok || me.user?.role !== "admin") fail("authenticated administrator session is not usable");
 
-const dashboard = json(await request(baseUrl, "/api/dashboard-summary", { token: login.token }), "operations workbench");
+const dashboard = json(await request(baseUrl, "/api/dashboard-summary", { token }), "operations workbench");
 const currencies = new Set((dashboard.marketSnapshot?.items || []).map((item) => String(item.currency || "").toUpperCase()));
 for (const currency of ["RUB", "IDR", "MYR", "VND"]) if (!currencies.has(currency)) fail(`operations workbench is missing ${currency} market/time data`);
 
-const products = json(await request(baseUrl, "/api/products?mode=list", { token: login.token }), "product library");
+const products = json(await request(baseUrl, "/api/products?mode=list", { token }), "product library");
 if (!products.ok || !Array.isArray(products.catalog) || !products.counts || !Number.isFinite(Number(products.counts.visibleCatalog))) fail("product-library payload is incomplete");
 
-console.log(`[ui-smoke] PASS admin=${me.user.username || me.user.id || "internal"} markets=${currencies.size} products=${products.counts.visibleCatalog}`);
+console.log(`[ui-smoke] PASS admin=${me.user.username || me.user.id || "admin"} markets=${currencies.size} products=${products.counts.visibleCatalog}`);

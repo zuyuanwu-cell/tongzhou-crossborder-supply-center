@@ -33,7 +33,7 @@
 - 中台移动 API：`https://gyl.tongzhoukuajing.com/api/mobile-admin/v1`
 
 1. 在微信开发者工具中导入当前 `小程序` 目录。
-2. 编译后可选择“伙伴登录”或“中台登录”；中台支持内部账号密码或网页端中台访问码。
+2. 编译后可选择“伙伴登录”或“中台登录”；中台使用内部账号密码。
 3. 伙伴类型、岗位权限、组织与仓库数据边界均由伙伴登录会话返回，不能由前端自行选择。
 4. 中台页面能力由内部账号现有权限实时决定；账号停用、角色或权限变更后，旧移动会话也会立即受限。
 
@@ -72,7 +72,7 @@ module.exports = Object.freeze({
 
 小程序会自行保存协同门户返回的会话 Cookie，并在写操作中携带 CSRF Token、`Idempotency-Key` 和 `If-Match`。
 
-中台登录支持内部账号密码和网页端中台访问码，两种方式都会签发独立的 12 小时 Bearer 会话并使用独立签名受众，不能拿网页端或伙伴端令牌访问。当前开放接口为：
+中台使用内部账号密码登录，并签发独立的 12 小时 Bearer 会话并使用独立签名受众，不能拿网页端或伙伴端令牌访问。当前开放接口为：
 
 - `POST /api/mobile-admin/v1/auth/login`、`POST /api/mobile-admin/v1/auth/logout`、`GET /api/mobile-admin/v1/session`
 - `GET /api/mobile-admin/v1/overview`、`GET /api/mobile-admin/v1/tasks`、`GET /api/mobile-admin/v1/tasks/:id`

@@ -4639,6 +4639,25 @@ export function fetchWecomNotifications() {
   return requestJson<WecomNotificationPayload>("/api/wecom-notifications");
 }
 
+export type LoginAuditFilters = { q: string; outcome: string; channel: string; from: string; to: string; page: number };
+
+export type LoginAuditEntry = {
+  id: string; at: string; channel: "web" | "mobile_admin" | "setup";
+  username: string; userId: string; displayName: string; role: string;
+  method: "account_password" | "legacy_access_code" | "setup";
+  outcome: "success" | "failure" | "denied"; reason: string; httpStatus: number;
+  clientIp: string; peerIp: string; userAgent: string; origin: string; durationMs: number | null;
+};
+
+export type LoginAuditPayload = {
+  entries: LoginAuditEntry[]; total: number; page: number; pageSize: number; retentionQuarters: number;
+};
+
+export function fetchLoginAudit(filters: LoginAuditFilters, signal?: AbortSignal) {
+  const query = new URLSearchParams(Object.entries(filters).map(([key, value]) => [key, String(value)]));
+  return requestJson<LoginAuditPayload>("/api/login-audit?" + query, { signal });
+}
+
 export function fetchActionLog() {
   return requestJson<ActionLogPayload>("/api/action-log");
 }
@@ -7010,7 +7029,7 @@ export async function updateCurrentUserPreferences(input: { locale: UiLocale }) 
   return payload;
 }
 
-export async function loginInternal(input: { username?: string; password?: string; code?: string }) {
+export async function loginInternal(input: { username: string; password: string }) {
   const payload = await requestJson<{ ok: boolean; token: string; user: AuthUser }>("/api/login", {
     method: "POST",
     body: JSON.stringify(input),

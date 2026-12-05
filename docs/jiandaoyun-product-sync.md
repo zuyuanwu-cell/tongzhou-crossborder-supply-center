@@ -20,7 +20,7 @@
 ```bash
 JIANYUN_API_KEY=你的简道云 API Key
 JIANYUN_API_HOST=https://api.jiandaoyun.com
-INTERNAL_ACCESS_CODE=请改成内部访问码
+AUTH_SESSION_SECRET=请配置独立会话签名密钥
 API_PORT=8787
 ```
 
@@ -52,7 +52,7 @@ http://localhost:8787/api/products
 - 公开产品库：不需要登录，只返回分销产品，不返回直营价、产品基础信息原始记录和内部字段。
 - 内部产品库：需要访问码，返回直营和分销产品，并显示直营价。
 - 同步按钮：仅内部登录后可见。
-- 同步接口：`POST /api/products/sync` 仅允许内部访问码调用。
+- 同步接口：`POST /api/products/sync` 需要有商品同步权限的登录账号。
 
 当前本地开发默认访问码是 `admin123`。正式部署必须通过 `.env` 改掉。
 

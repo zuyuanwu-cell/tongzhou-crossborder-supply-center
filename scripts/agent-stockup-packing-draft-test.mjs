@@ -1,3 +1,4 @@
+import { setupTestAdmin } from "./support/setup-test-admin.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -11,7 +12,6 @@ import { createStockupCollaborationService } from "../server/stockup-collaborati
 
 const cache = mkdtempSync(join(tmpdir(), "tongzhou-agent-packing-"));
 const dbPath = join(cache, "stockup.sqlite");
-const accessCode = "packing-draft-integration";
 const warehouseId = "fixture-sea-id";
 const yunWarehouseId = "fixture-yun-id";
 const project = "装箱导入测试";
@@ -128,7 +128,6 @@ const child = spawn(process.execPath, ["server/server.js"], {
   env: {
     ...process.env, API_PORT: String(port), NODE_ENV: "development", SKIP_ENV_FILE: "true",
     CACHE_DIR: cache, STOCKUP_COLLABORATION_DB_PATH: dbPath,
-    INTERNAL_ACCESS_CODE: accessCode, AUTH_SESSION_SECRET: "packing-synthetic-session-secret",
     SYNC_SCHEDULER_ENABLED: "false", BACKGROUND_JOBS_ENABLED: "false",
     AUTO_SYNC_INTERVAL_MS: "0", PERFORMANCE_FX_AUTO_SYNC: "false", WMS_REQUEST_TIMEOUT_MS: "3500",
   },
@@ -172,8 +171,7 @@ try {
     if ((await fetch(base + "/api/health").catch(() => null))?.ok) break;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  const login = await call("/api/login", { method: "POST", data: { code: accessCode } });
-  const admin = login.token;
+  const admin = (await setupTestAdmin(base)).token;
   const keyFor = async (name, scopes, token = admin) => (await call("/api/agent-keys", {
     auth: token, method: "POST", data: { name, scopes }, status: 201,
   })).apiKey;

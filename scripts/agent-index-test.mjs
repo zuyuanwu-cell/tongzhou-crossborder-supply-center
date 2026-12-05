@@ -1,3 +1,4 @@
+import { setupTestAdmin } from "./support/setup-test-admin.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -13,7 +14,6 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const testCacheDir = mkdtempSync(join(tmpdir(), "tongzhou-agent-index-"));
 const port = String(32000 + Math.floor(Math.random() * 10000));
 const baseUrl = `http://127.0.0.1:${port}`;
-const accessCode = "agent-index-test-access-code";
 // Node.js 16 on the production host has a noticeably slower cold start,
 // especially while the SQLite-backed analytics module is warming up.
 // Keep one overall timeout, but leave enough room for the full integration
@@ -25,7 +25,6 @@ const child = spawn(process.execPath, ["server/server.js"], {
     ...process.env,
     API_PORT: port,
     NODE_ENV: "development",
-    INTERNAL_ACCESS_CODE: accessCode,
     AUTH_SESSION_SECRET: "agent-index-test-session-secret",
     AUTO_SYNC_INTERVAL_MS: "0",
     ORDER_SYNC_TIMEOUT_MS: "1000",
@@ -202,13 +201,7 @@ async function main() {
   const retiredGuestAssistant = await request("/api/ai/agent/context?route=%23dashboard", { expectedStatus: 410 });
   assert.equal(retiredGuestAssistant.code, "tongzhou_navigator_retired");
 
-  const login = await request("/api/login", {
-    method: "POST",
-    body: JSON.stringify({ code: accessCode }),
-  });
-  assert.equal(login.user?.role, "admin");
-  assert.ok(login.token);
-  const token = login.token;
+  const token = (await setupTestAdmin(baseUrl)).token;
 
   const retiredAssistant = await request("/api/ai/agent/chat", {
     token,
@@ -350,7 +343,7 @@ async function main() {
   });
   await request("/api/movement-history/compare?period=month", {
     token: userKey.apiKey,
-    expectedStatus: 401,
+    expectedStatus: 403,
   });
   await request(`/api/users/${encodeURIComponent(createdUser.user.id)}/status`, {
     token,
@@ -451,7 +444,7 @@ async function main() {
   });
   await request("/api/movement-history/compare?period=month", {
     token: createdKey.apiKey,
-    expectedStatus: 401,
+    expectedStatus: 403,
   });
   console.log("[ok] API key revocation");
 }

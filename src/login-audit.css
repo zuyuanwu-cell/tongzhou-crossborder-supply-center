@@ -1,0 +1,16 @@
+.login-audit-tabs { margin-bottom: 12px; }
+.login-audit-tabs button[aria-pressed="true"] { background: #143965; color: white; border-color: #143965; }
+.login-audit-filters { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); align-items: end; }
+.login-audit-filters input, .login-audit-filters select { min-width: 0; width: 100%; }
+.login-audit-table-wrap { overflow-x: auto; }
+.login-audit-table { width: 100%; min-width: 680px; border-collapse: collapse; text-align: left; }
+.login-audit-table th, .login-audit-table td { vertical-align: top; padding: 10px; border-bottom: 1px solid #dce5f1; }
+.login-audit-table th { background: #eef3fa; }
+.login-audit-table small { display: block; margin-top: 4px; }
+.login-audit-table details { min-width: 55px; }
+.login-audit-table summary { cursor: pointer; }
+.login-audit-table dl { min-width: 205px; max-width: 320px; }
+.login-audit-table dt { font-weight: 600; margin-top: 6px; }
+.login-audit-table dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+.login-audit-pagination { justify-content: flex-end; margin-top: 12px; }
+.login-audit-error { color: #a6322c; }

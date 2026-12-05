@@ -1,3 +1,4 @@
+import { setupTestAdmin } from "./support/setup-test-admin.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -83,7 +84,6 @@ try {
 const cacheDir = mkdtempSync(join(tmpdir(), "tongzhou-sku-api-"));
 const port = 21787 + Math.floor(Math.random() * 1000);
 const baseUrl = `http://127.0.0.1:${port}`;
-const accessCode = "sku-coding-api-test";
 let child = null;
 
 writeFileSync(join(cacheDir, "stockup-workflow.json"), JSON.stringify({
@@ -105,7 +105,6 @@ function startServer() {
       ...process.env,
       API_PORT: String(port),
       CACHE_DIR: cacheDir,
-      INTERNAL_ACCESS_CODE: accessCode,
       AUTH_SESSION_SECRET: "sku-coding-api-session",
       NODE_ENV: "development",
       SKIP_ENV_FILE: "true",
@@ -150,9 +149,7 @@ async function jsonRequest(path, { token = "", method = "GET", body } = {}) {
 try {
   startServer();
   await waitForServer();
-  const login = await jsonRequest("/api/login", { method: "POST", body: { code: accessCode } });
-  assert.equal(login.response.status, 200);
-  const token = login.payload.token;
+  const token = (await setupTestAdmin(baseUrl)).token;
 
   const initial = await jsonRequest("/api/stockup/workflow/product-coding", { token });
   assert.equal(initial.response.status, 200);

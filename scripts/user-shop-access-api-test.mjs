@@ -1,3 +1,4 @@
+import { setupTestAdmin } from "./support/setup-test-admin.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -9,7 +10,6 @@ const date = "2026-10-20";
 const port = 23000 + Math.floor(Math.random() * 10000);
 const base = `http://127.0.0.1:${port}`;
 const cache = mkdtempSync(join(tmpdir(), "tongzhou-user-shop-access-"));
-const code = "local-shop-access-admin";
 const fixturePassword = "local-pass-123";
 const orders = [["Alpha Shop", "项目甲"], ["Beta Shop", "项目乙"], ["Legacy Shop", "项目甲"], ["Ambiguous Shop", "项目乙"]]
   .map(([shopName, projectGroup], index) => ({
@@ -36,7 +36,6 @@ const server = spawn(process.execPath, ["server/server.js"], {
     API_PORT: String(port),
     CACHE_DIR: cache,
     SKIP_ENV_FILE: "true",
-    INTERNAL_ACCESS_CODE: code,
     AUTH_SESSION_SECRET: "local-shop-access-session",
     AUTO_SYNC_INTERVAL_MS: "0",
     SYNC_SCHEDULER_ENABLED: "false",
@@ -67,7 +66,7 @@ try {
     if (health?.ok) break;
     await new Promise((resolve) => setTimeout(resolve, 125));
   }
-  const admin = (await request("/api/login", "", "POST", { code })).token;
+  const admin = (await setupTestAdmin(base)).token;
   const role = (await request("/api/roles", admin, "POST", {
     name: "店铺权限测试运营", type: "direct", permissions: ["performance_analysis", "performance_revenue"],
   }, 201)).role;

@@ -33,10 +33,8 @@ npm run test:miaoshou # 使用模拟妙手接口校验店铺同步、申请运�
 ```env
 JIANYUN_API_KEY=
 JIANYUN_API_HOST=https://api.jiandaoyun.com
-INTERNAL_ACCESS_CODE=change-me-to-a-strong-internal-code
 AUTH_SESSION_SECRET=
 NODE_ENV=development
-ALLOW_INSECURE_INTERNAL_ACCESS_CODE=false
 API_PORT=8787
 USER_ACCOUNT_STATUS_FIELD=
 AUTO_SYNC_INTERVAL_MS=600000

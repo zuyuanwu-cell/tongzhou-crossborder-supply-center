@@ -57,6 +57,7 @@ const viewerUser = {
 let activeAuth = null;
 let reviewed = null;
 const logs = [];
+const loginEvents = [];
 const bridge = {
   listWarehouseTasks: async () => ({ items: [task], counts: { in_progress: 1 }, total: 1, limit: 50, offset: 0 }),
   getWarehouseTask: async () => ({
@@ -96,10 +97,10 @@ const handler = createMobileAdminApi({
     containerLoading: containerLoadingProvider,
   },
   authenticateCredentials: (username, password) => username === "admin" && password === "secret" ? adminUser : username === "viewer" && password === "secret" ? viewerUser : null,
-  authenticateAccessCode: (accessCode) => accessCode === "internal-secret" ? adminUser : null,
   issueToken: (user) => `token-${user.id}`,
   resolveAuth: () => activeAuth,
   appendActionLog: (...args) => logs.push(args),
+  recordLogin: (_req, event) => loginEvents.push(event),
 });
 
 async function invoke(method, path, { body, auth } = {}) {
@@ -132,9 +133,9 @@ assert.equal(login.payload.session.capabilities.viewProducts, true);
 assert.equal(login.payload.token, "token-admin-1");
 
 const accessCodeLogin = await invoke("POST", "/api/mobile-admin/v1/auth/login", { body: { credentialType: "access_code", accessCode: "internal-secret" } });
-assert.equal(accessCodeLogin.status, 200);
-assert.equal(accessCodeLogin.payload.session.user.username, "admin");
-assert.equal(accessCodeLogin.payload.token, "token-admin-1");
+assert.equal(accessCodeLogin.status, 401);
+assert.equal(accessCodeLogin.payload.code, "access_code_disabled");
+assert.equal(accessCodeLogin.payload.token, undefined);
 
 const invalidAccessCode = await invoke("POST", "/api/mobile-admin/v1/auth/login", { body: { credentialType: "access_code", accessCode: "bad" } });
 assert.equal(invalidAccessCode.status, 401);
@@ -172,7 +173,7 @@ const calculatorResult = await invoke("POST", "/api/mobile-admin/v1/business/con
 assert.equal(calculatorResult.status, 200);
 assert.equal(calculatorResult.payload.preview, true);
 assert.equal(calculatorResult.payload.selectedStrategy, "balanced");
-assert.equal(logs.length, 2, "临时测算不得写入操作日志或业务时间轴");
+assert.equal(logs.length, 0, "临时测算不得写入操作日志或业务时间轴");
 const productDetail = await invoke("GET", "/api/mobile-admin/v1/business/products/product-1", { auth: { role: "admin", user: adminUser } });
 assert.equal(productDetail.status, 200);
 assert.equal(productDetail.payload.item.sku, "SKU-1");
@@ -192,6 +193,8 @@ const approved = await invoke("POST", "/api/mobile-admin/v1/approvals/command-1/
 assert.equal(approved.status, 200);
 assert.equal(reviewed.id, "command-1");
 assert.equal(reviewed.input.approved, true);
-assert.ok(logs.length >= 2);
+assert.equal(logs.length, 1);
+assert.equal(loginEvents.length, 4);
+assert.deepEqual(loginEvents.map(event => event.reason), ["invalid_credentials", "authenticated", "access_code_disabled", "access_code_disabled"]);
 
 console.log("MOBILE_ADMIN_API_TEST_OK");

@@ -35,6 +35,7 @@ import { buildMovementComparison, resolveMovementComparisonRanges } from "./move
 import { addBusinessDays, dateKeyInTimezone as formatDateKeyInTimezone } from "./date-time.js";
 import { corsHeaders, encodeJsonResponseAsync } from "./http-response.js";
 import { createRequestTiming } from "./request-timing.js";
+import { initLoginAuditStore } from "./login-audit-db.js";
 import { flushAllPersistSchedulers, persistSchedulerStatus, setPersistBlockReporter } from "./sqljs-persist-scheduler.js";
 import { buildStockupPayload } from "./stockup-center.js";
 import { buildStockupWarningLinkMarkdown, buildWecomImageBody, summarizeStockupWarningDeliveries } from "./stockup-warning-report.js";
@@ -539,12 +540,8 @@ for (const ticket of afterSalesService.list().tickets) {
   const options = afterSalesWarehouseOptions(ticket, warehouseConnections);
   if (options.length === 1) afterSalesService.assignWarehouse(ticket.id, options[0]);
 }
-const defaultInternalAccessCode = "admin123";
-const configuredInternalAccessCode = String(process.env.INTERNAL_ACCESS_CODE || "").trim();
 const isProductionRuntime = process.env.NODE_ENV === "production";
-const allowInsecureInternalAccessCode = process.env.ALLOW_INSECURE_INTERNAL_ACCESS_CODE === "true";
-const internalAccessCode = configuredInternalAccessCode || (isProductionRuntime ? "" : defaultInternalAccessCode);
-const sessionSecret = process.env.AUTH_SESSION_SECRET || internalAccessCode || "tongzhou-local-session";
+const sessionSecret = process.env.AUTH_SESSION_SECRET || (isProductionRuntime ? "" : "tongzhou-local-session");
 const wmsProductImages = createWmsProductImages({
   directory: resolve(cacheDir, "wms-product-attribute-images"),
   publicOrigin: process.env.WMS_PRODUCT_IMAGE_ORIGIN || "https://gyl.tongzhoukuajing.com",
@@ -594,6 +591,20 @@ const canvasCredentialSecret = configuredAiCredentialSecret
 const integrationCredentialSecret = String(process.env.INTEGRATION_CREDENTIAL_ENCRYPTION_KEY || "").trim()
   || (isProductionRuntime ? "" : createHash("sha256").update(`tongzhou-integration-local:${sessionSecret}`).digest("hex"));
 assertSecureRuntimeConfig();
+const loginAudit = await initLoginAuditStore(resolve(cacheDir, "login-audit.sqlite"), {
+  legacyEntries: cachedActionLog.entries,
+  retentionQuarters: Number(process.env.LOGIN_AUDIT_RETENTION_QUARTERS || 1),
+  trustedProxies: process.env.LOGIN_AUDIT_TRUSTED_PROXIES,
+});
+if (loginAudit.importedIds.length) {
+  const imported = new Set(loginAudit.importedIds);
+  cachedActionLog.entries = cachedActionLog.entries.filter(entry => !imported.has(entry.id));
+  saveActionLogCache();
+}
+setInterval(() => {
+  try { loginAudit.cleanQuarter(); }
+  catch { console.error("[login-audit] quarterly cleanup failed"); }
+}, 60 * 60_000).unref();
 const tongzhouCanvasAi = initTongzhouCanvasAi({
   cacheDir,
   encryptionSecret: canvasCredentialSecret,
@@ -868,20 +879,12 @@ const mobileAdminApi = createMobileAdminApi({
   bridge: collaborationBridge,
   business: mobileAdminBusiness,
   authenticateCredentials: (username, password) => authenticateLocalUser(cachedUsers.users || [], username, password, cachedUsers.roles),
-  authenticateAccessCode: (accessCode) => {
-    if (!internalAccessCode || !accessCode) return null;
-    const expected = createHash("sha256").update(internalAccessCode).digest();
-    const actual = createHash("sha256").update(String(accessCode)).digest();
-    return timingSafeEqual(expected, actual) ? publicAccessUser(directAuth.user) : null;
-  },
+  recordLogin: (req, data) => recordLoginEvent(req, "mobile_admin", data),
   generateDispatchDocuments: (shipment) => stockupDispatchDocumentService.generate(stockupShipmentWithProductImages(shipment)),
   issueToken: (user) => createSessionToken(user, mobileAdminSessionSecret, 12 * 60 * 60 * 1000, cachedUsers.roles, { audience: "mobile-admin" }),
   resolveAuth: (req) => {
     const sessionUser = verifySessionToken(bearerToken(req), mobileAdminSessionSecret, { audience: "mobile-admin" });
     if (!sessionUser?.id) return { role: "guest", user: null };
-    if (sessionUser.id === directAuth.user.id && sessionUser.username === directAuth.user.username) {
-      return { role: directAuth.role, user: publicAccessUser(directAuth.user) };
-    }
     const currentUser = (cachedUsers.users || []).find((item) => item.id === sessionUser.id && item.status !== "disabled");
     if (!currentUser) return { role: "guest", user: null };
     return { role: currentUser.role, user: publicAccessUser(currentUser) };
@@ -1345,13 +1348,21 @@ function requestUserAgent(req) {
   return String(req.headers["user-agent"] || "").replace(/\s+/g, " ").trim().slice(0, 160);
 }
 
-function appendLoginActionLog(req, user, method) {
-  const safeUser = publicAccessUser(user);
-  appendActionLog({ role: safeUser.role, user: safeUser }, "登录系统", "user", safeUser.displayName || safeUser.username || "未知用户", {
-    loginMethod: method,
-    loginIp: requestClientIp(req),
-    userAgent: requestUserAgent(req),
-  });
+function recordLoginEvent(req, channel, event) {
+  const { username, outcome } = event;
+  let { user, reason } = event;
+  if (!user && username && reason === "invalid_credentials") {
+    const account = (cachedUsers.users || []).find(item => String(item.username || "").toLowerCase() === username.toLowerCase());
+    if (account) {
+      user = publicAccessUser(account);
+      if (account.status === "disabled") reason = "account_disabled";
+    } else reason = "unknown_account";
+  }
+  try {
+    loginAudit.record(req, { ...event, channel, user, reason });
+  } catch {
+    console.error("[login-audit] failed to record event", channel, outcome);
+  }
 }
 
 function publicDistributorApplications(view = "active") {
@@ -1416,17 +1427,12 @@ function updateDistributorApplicationStatus(applicationId, status, expectedStatu
   return { application, changed: true, previousStatus: current.status };
 }
 
-function isWeakInternalAccessCode(value) {
-  const code = String(value || "").trim();
-  return !code || code === defaultInternalAccessCode || code === "change-me-to-a-strong-internal-code" || code.length < 12;
-}
-
 function assertSecureRuntimeConfig() {
-  if (isProductionRuntime && isWeakInternalAccessCode(internalAccessCode) && !allowInsecureInternalAccessCode) {
-    throw new Error("Refusing to start in production: set a strong INTERNAL_ACCESS_CODE and AUTH_SESSION_SECRET.");
+  if (isProductionRuntime && !sessionSecret.trim()) {
+    throw new Error("Refusing to start in production: set AUTH_SESSION_SECRET.");
   }
-  if (!isProductionRuntime && !configuredInternalAccessCode) {
-    console.warn("[security] INTERNAL_ACCESS_CODE is not set; using the local development fallback. Do not use this in production.");
+  if (isProductionRuntime && process.env.INTERNAL_ACCESS_CODE && sessionSecret === process.env.INTERNAL_ACCESS_CODE.trim()) {
+    throw new Error("Refusing to start in production: rotate the session secret before retiring a shared access code that reused it.");
   }
   if (isProductionRuntime && String(process.env.INTEGRATION_CREDENTIAL_ENCRYPTION_KEY || "").trim().length < 16) {
     throw new Error("Refusing to start in production: set INTEGRATION_CREDENTIAL_ENCRYPTION_KEY to at least 16 characters.");
@@ -4167,24 +4173,9 @@ function getAuth(req) {
   const token = bearerToken(req);
   const sessionUser = verifySessionToken(token, sessionSecret);
   if (sessionUser) {
-    if (sessionUser.id === directAuth.user.id && sessionUser.username === directAuth.user.username) {
-      return { role: directAuth.role, user: publicAccessUser(directAuth.user) };
-    }
     const currentUser = (cachedUsers.users || []).find((user) => user.id === sessionUser.id);
     if (!currentUser || currentUser.status === "disabled") return { role: "guest", user: null };
     return { role: currentUser.role, user: publicAccessUser(currentUser) };
-  }
-  if (internalAccessCode && token === internalAccessCode) {
-    return {
-      role: "admin",
-      user: {
-        id: "legacy-internal",
-        username: "internal",
-        displayName: "内部访问",
-        role: "admin",
-        roleLabel: "管理员",
-      },
-    };
   }
   return { role: "guest", user: null };
 }
@@ -10205,7 +10196,7 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 200, buildReviewCenterPayload({
         from: url.searchParams.get("from"),
         to: url.searchParams.get("to"),
-        actionLogs: cachedActionLog.entries,
+        actionLogs: [...cachedActionLog.entries, ...loginAudit.reviewEntries()],
         afterSalesTickets: afterSales,
         warehouseTickets,
         outboundOrders: cachedOrdersSync.orders,
@@ -12190,6 +12181,17 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       sendJson(res, 200, buildQuickNavPayload(cachedQuickNav.categories || []));
+      return;
+    }
+
+    if (url.pathname === "/api/login-audit" && req.method === "GET") {
+      const auth = getAuth(req);
+      if (auth.role !== "admin" || !hasPermission(auth, "action_log")) {
+        sendJson(res, 403, { ok: false, message: "当前账号没有登录日志权限。" });
+        return;
+      }
+      res.setHeader("Cache-Control", "no-store");
+      sendJson(res, 200, { ok: true, ...loginAudit.list(Object.fromEntries(url.searchParams)) });
       return;
     }
 
@@ -16324,66 +16326,72 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (url.pathname === "/api/setup/admin" && req.method === "POST") {
+      const startedAt = performance.now();
+      const audit = event => recordLoginEvent(req, "setup", { ...event, startedAt });
       if (!setupStatusPayload().setupRequired) {
+        audit({ outcome: "denied", reason: "setup_closed", httpStatus: 409 });
         sendJson(res, 409, { ok: false, message: "系统已存在管理员，初始化入口已关闭。" });
         return;
       }
-      const payload = await parseRequestBody(req);
-      if ((cachedUsers.users || []).some((user) => String(user.username).toLowerCase() === String(payload.username || "").trim().toLowerCase())) {
-        sendJson(res, 409, { ok: false, message: "账号已存在。" });
-        return;
+      let username = "";
+      try {
+        const payload = await parseRequestBody(req, 8192);
+        username = String(payload?.username || "").trim();
+        if ((cachedUsers.users || []).some((user) => String(user.username).toLowerCase() === username.toLowerCase())) {
+          audit({ username, outcome: "denied", reason: "setup_rejected", httpStatus: 409 });
+          sendJson(res, 409, { ok: false, message: "账号已存在。" });
+          return;
+        }
+        const user = createInitialAdmin(payload);
+        const token = createSessionToken(user, sessionSecret, undefined, cachedUsers.roles);
+        audit({ user, outcome: "success", reason: "authenticated", httpStatus: 201 });
+        sendJson(res, 201, { ok: true, token, user: publicAccessUser(user), setup: setupStatusPayload() });
+      } catch (error) {
+        audit({ username, outcome: "failure", reason: "setup_rejected", httpStatus: Number(error.statusCode || 500) });
+        throw error;
       }
-      const user = createInitialAdmin(payload);
-      appendLoginActionLog(req, user, "setup_admin");
-      sendJson(res, 201, {
-        ok: true,
-        token: createSessionToken(user, sessionSecret, undefined, cachedUsers.roles),
-        user: publicAccessUser(user),
-        setup: setupStatusPayload(),
-      });
       return;
     }
 
     if (url.pathname === "/api/login" && req.method === "POST") {
-      const payload = await parseRequestBody(req);
-      if (payload.code && internalAccessCode && payload.code === internalAccessCode) {
-        const user = directAuth.user;
-        appendLoginActionLog(req, user, "internal_code");
-        sendJson(res, 200, {
-          ok: true,
-          token: createSessionToken(user, sessionSecret, undefined, cachedUsers.roles),
-          user: publicAccessUser(user),
-        });
-        return;
-      }
-      if (Object.prototype.hasOwnProperty.call(payload, "code") && String(payload.code || "").trim()) {
-        sendJson(res, 401, { ok: false, message: "内部访问码不正确。" });
-        return;
-      }
+      const startedAt = performance.now();
+      const audit = event => recordLoginEvent(req, "web", { ...event, startedAt });
+      let username = "";
+      try {
+        const payload = await parseRequestBody(req, 8192);
+        username = String(payload?.username || "").trim();
+        if (payload && Object.prototype.hasOwnProperty.call(payload, "code")) {
+          audit({ username, outcome: "denied", reason: "access_code_disabled", httpStatus: 401 });
+          sendJson(res, 401, { ok: false, message: "访问码登录已停用，请使用账号和密码。" });
+          return;
+        }
 
-      const username = String(payload.username || "").trim();
-      const password = String(payload.password || "");
-      if (!username || !password) {
-        sendJson(res, 400, { ok: false, message: "请输入账号和密码。" });
-        return;
-      }
+        const password = String(payload?.password || "");
+        if (!username || !password) {
+          audit({ username, outcome: "failure", reason: "credentials_required", httpStatus: 400 });
+          sendJson(res, 400, { ok: false, message: "请输入账号和密码。" });
+          return;
+        }
 
-      const user = authenticateLocalUser(cachedUsers.users || [], username, password, cachedUsers.roles);
-      if (!user || user.role === "guest") {
-        sendJson(res, 401, { ok: false, message: "账号、密码或角色无效。" });
-        return;
-      }
+        const user = authenticateLocalUser(cachedUsers.users || [], username, password, cachedUsers.roles);
+        if (!user || user.role === "guest") {
+          audit({ username, user, outcome: user ? "denied" : "failure", reason: user ? "role_forbidden" : "invalid_credentials", httpStatus: 401 });
+          sendJson(res, 401, { ok: false, message: "账号、密码或角色无效。" });
+          return;
+        }
 
-      appendLoginActionLog(req, user, "account_password");
-      sendJson(res, 200, {
-        ok: true,
-        token: createSessionToken(user, sessionSecret, undefined, cachedUsers.roles),
-        user: publicAccessUser(user),
-      });
+        const token = createSessionToken(user, sessionSecret, undefined, cachedUsers.roles);
+        audit({ user, outcome: "success", reason: "authenticated", httpStatus: 200 });
+        sendJson(res, 200, { ok: true, token, user: publicAccessUser(user) });
+      } catch (error) {
+        const httpStatus = error instanceof SyntaxError ? 400 : Number(error.statusCode || 500);
+        audit({ username, outcome: "failure", reason: httpStatus < 500 ? "invalid_request" : "internal_error", httpStatus });
+        if (error instanceof SyntaxError) sendJson(res, 400, { ok: false, message: "登录请求格式无效。" });
+        else throw error;
+      }
       return;
     }
 
-    if (serveDistFallback(req, res, url)) return;
     sendJson(res, 404, { ok: false, message: "Not found" });
   } catch (error) {
     if (!res.headersSent) sendJson(res, Number(error.statusCode) || 500, { ok: false, code: error.code || "request_failed", message: error.message });

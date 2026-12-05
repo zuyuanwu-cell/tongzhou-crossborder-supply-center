@@ -90,13 +90,15 @@ try {
     method: "POST",
     body: { credentialType: "access_code", accessCode: "mobile-admin-session-test" },
   });
-  assert.equal(accessCodeLogin.response.status, 200);
-  assert.equal(accessCodeLogin.payload.session.user.username, "system");
-  assert.equal(accessCodeLogin.payload.session.capabilities.reviewCommands, true);
-
-  const accessCodeSession = await jsonRequest("/api/mobile-admin/v1/session", { token: accessCodeLogin.payload.token });
-  assert.equal(accessCodeSession.response.status, 200);
-  assert.equal(accessCodeSession.payload.session.user.username, "system");
+  assert.equal(accessCodeLogin.response.status, 401);
+  assert.equal(accessCodeLogin.payload.code, "access_code_disabled");
+  assert.equal(accessCodeLogin.payload.token, undefined);
+  const audit = await jsonRequest("/api/login-audit?channel=mobile_admin", { token: setup.payload.token });
+  assert.equal(audit.response.status, 200);
+  assert.deepEqual(new Set(audit.payload.entries.map(entry => entry.reason)), new Set([
+    "authenticated", "invalid_credentials", "access_code_disabled",
+  ]));
+  assert.ok(audit.payload.entries.every(entry => entry.clientIp && entry.id));
 
   const webTokenRejected = await jsonRequest("/api/mobile-admin/v1/session", { token: setup.payload.token });
   assert.equal(webTokenRejected.response.status, 401, "网页令牌不能调用中台移动接口");

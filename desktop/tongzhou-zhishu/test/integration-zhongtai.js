@@ -38,7 +38,7 @@ async function main() {
   const server = spawn(process.execPath, ["server/server.js"], {
     cwd: repoRoot,
     env: {
-      ...process.env, API_PORT: port, NODE_ENV: "development", INTERNAL_ACCESS_CODE: "x", AUTH_SESSION_SECRET: "x",
+      ...process.env, API_PORT: port, NODE_ENV: "development", AUTH_SESSION_SECRET: "x",
       AUTO_SYNC_INTERVAL_MS: "0", PERFORMANCE_FX_AUTO_SYNC: "false", CACHE_DIR: cacheDir, SKIP_ENV_FILE: "true",
       MOVEMENT_HISTORY_DB_PATH: path.join(dir, "mh.sqlite"), STOCKUP_COLLABORATION_DB_PATH: path.join(dir, "sc.sqlite"),
       DOMESTIC_INVENTORY_DB_PATH: path.join(dir, "di.sqlite"), SYSTEM_BACKUP_DIR: path.join(dir, "bk"),
@@ -100,7 +100,7 @@ async function main() {
     console.log(`[ok] 同舟智数 → 中台：试匹配 ${preview.upload.rowCount} 行，写入 ${run.upload.written} 行，店铺名单 ${shops.length} 个`);
 
     // ---------------- 采集中心：节点配对、心跳、计划、命令、运行记录、日志、停用 ----------------
-    const session = await (await fetch(`${baseUrl}/api/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code: "x" }) })).json();
+    const session = await (await fetch(`${baseUrl}/api/setup/admin`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "collector-test-admin", password: "collector-test-password" }) })).json();
     const admin = (pathname, init = {}) => fetch(`${baseUrl}${pathname}`, { ...init, headers: { "content-type": "application/json", authorization: `Bearer ${session.token}` } }).then(async (response) => ({ status: response.status, body: await response.json() }));
     const paired = await admin("/api/collector/nodes/pair", { method: "POST", body: JSON.stringify({ name: "云电脑-01", hostname: "CLOUD-01", platforms: ["Shopee"], version: "0.4.0" }) });
     assert.equal(paired.status, 200, JSON.stringify(paired.body));

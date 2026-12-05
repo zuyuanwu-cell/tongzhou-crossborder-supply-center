@@ -28,7 +28,6 @@ function writeRemembered(mode, username, password, rememberPassword) {
 Page({
   data: {
     loginMode: "partner",
-    adminCredentialType: "account_password",
     form: api.config.demoMode
       ? { username: "warehouse.admin", password: "demo123456" }
       : { username: "", password: "" },
@@ -155,13 +154,6 @@ Page({
     this.applyRemembered(loginMode);
   },
 
-  switchAdminCredential(event) {
-    const adminCredentialType = event.currentTarget.dataset.type;
-    if (!['account_password', 'access_code'].includes(adminCredentialType) || this.data.loading) return;
-    this.setData({ adminCredentialType, form: { username: "", password: "" }, showPassword: false });
-    if (adminCredentialType === "account_password") this.applyRemembered("admin");
-  },
-
   updateField(event) {
     const key = event.currentTarget.dataset.key;
     this.setData({ [`form.${key}`]: event.detail.value });
@@ -176,9 +168,8 @@ Page({
   async submit() {
     if (this.data.loading) return;
     const form = this.data.form;
-    const usesAccessCode = this.data.loginMode === "admin" && this.data.adminCredentialType === "access_code";
-    if ((!usesAccessCode && !form.username.trim()) || !form.password) {
-      wx.showToast({ title: usesAccessCode ? "请输入中台访问码" : "请输入账号和密码", icon: "none" });
+    if (!form.username.trim() || !form.password) {
+      wx.showToast({ title: "请输入账号和密码", icon: "none" });
       return;
     }
     this.setData({ loading: true });
@@ -186,15 +177,13 @@ Page({
       let result;
       if (this.data.loginMode === "admin") {
         api.clearAuth();
-        result = await adminApi.login(usesAccessCode
-          ? { credentialType: "access_code", accessCode: form.password }
-          : { credentialType: "account_password", username: form.username.trim(), password: form.password });
+        result = await adminApi.login({ credentialType: "account_password", username: form.username.trim(), password: form.password });
       } else {
         adminApi.clearAuth();
         result = await api.login({ username: form.username.trim(), password: form.password });
       }
       getApp().setSession(result.session);
-      if (!usesAccessCode) writeRemembered(this.data.loginMode, form.username.trim(), form.password, this.data.rememberPassword);
+      writeRemembered(this.data.loginMode, form.username.trim(), form.password, this.data.rememberPassword);
       wx.showToast({ title: "登录成功", icon: "success" });
       if (this.data.loginMode === "partner") {
         try { wx.removeStorageSync("tz_wechat_autologin_off"); } catch (_) {}

@@ -8,7 +8,6 @@ import { fetch } from "undici";
 const cacheDir = mkdtempSync(join(tmpdir(), "tongzhou-user-locale-"));
 const port = 18787 + Math.floor(Math.random() * 1000);
 const baseUrl = `http://127.0.0.1:${port}`;
-const accessCode = "locale-preference-test";
 let child = null;
 
 function startServer() {
@@ -18,7 +17,6 @@ function startServer() {
       ...process.env,
       API_PORT: String(port),
       CACHE_DIR: cacheDir,
-      INTERNAL_ACCESS_CODE: accessCode,
       AUTH_SESSION_SECRET: "locale-preference-test-session",
       NODE_ENV: "development",
       SKIP_ENV_FILE: "true",
@@ -61,7 +59,7 @@ async function login() {
   const response = await fetch(`${baseUrl}/api/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ code: accessCode }),
+    body: JSON.stringify({ username: "locale.admin", password: "synthetic-locale-password" }),
   });
   assert.equal(response.status, 200);
   return response.json();
@@ -77,6 +75,12 @@ try {
   });
   assert.equal(anonymousUpdate.status, 401);
 
+  const setup = await fetch(baseUrl + "/api/setup/admin", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "locale.admin", password: "synthetic-locale-password" }),
+  });
+  assert.equal(setup.status, 201);
   const session = await login();
   assert.equal(session.user.locale, "zh-CN");
 
@@ -103,7 +107,7 @@ try {
   assert.equal(updated.user.locale, "id");
 
   const persisted = JSON.parse(readFileSync(join(cacheDir, "users.json"), "utf8"));
-  assert.equal(persisted.systemPreferences.locale, "id");
+  assert.equal(persisted.users.find(user => user.username === "locale.admin").locale, "id");
 
   await stopServer();
   startServer();

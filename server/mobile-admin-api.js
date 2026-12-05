@@ -216,7 +216,7 @@ export function createMobileAdminApi({
   bridge,
   business = {},
   authenticateCredentials,
-  authenticateAccessCode = () => null,
+  recordLogin = () => {},
   issueToken,
   resolveAuth,
   appendActionLog = () => {},
@@ -263,26 +263,38 @@ export function createMobileAdminApi({
       }
 
       if (suffix === "/auth/login" && req.method === "POST") {
-        const input = await readBody(req);
-        const credentialType = input.credentialType === "access_code" ? "access_code" : "account_password";
-        const username = text(input.username, 120);
-        const password = String(input.password || "");
-        const accessCode = String(input.accessCode || "");
-        if (credentialType === "access_code" && !accessCode) throw Object.assign(new Error("请输入中台访问码。"), { statusCode: 400, code: "credentials_required" });
-        if (credentialType === "account_password" && (!username || !password)) throw Object.assign(new Error("请输入中台账号和密码。"), { statusCode: 400, code: "credentials_required" });
-        if (password.length > 512 || accessCode.length > 512) throw Object.assign(new Error("登录凭据无效。"), { statusCode: 401, code: "invalid_credentials" });
-        const clearAttempt = assertLoginRate(req, credentialType === "access_code" ? "access-code" : username);
-        const user = credentialType === "access_code"
-          ? authenticateAccessCode(accessCode)
-          : authenticateCredentials(username, password);
-        if (!user) throw Object.assign(new Error(credentialType === "access_code" ? "中台访问码无效。" : "账号或密码无效。"), { statusCode: 401, code: "invalid_credentials" });
-        const capabilities = capabilitiesFor(user);
-        if (!canAccess(capabilities)) throw Object.assign(new Error("当前账号没有移动协同工作台权限。"), { statusCode: 403, code: "mobile_admin_forbidden" });
-        clearAttempt();
-        const auth = { role: user.role, user };
-        appendActionLog(auth, "登录中台移动端", "mobile_admin_session", user.displayName || user.username, { credentialType, ipAddress: clientIp(req) });
-        sendJson(res, 200, { ok: true, token: issueToken(user), session: publicSession(auth) });
-        return true;
+        const startedAt = performance.now();
+        let username = "";
+        let user;
+        try {
+          const input = await readBody(req);
+          username = text(input?.username, 120);
+          if (input?.credentialType === "access_code" || Object.prototype.hasOwnProperty.call(input || {}, "accessCode")) {
+            throw Object.assign(new Error("访问码登录已停用，请使用账号和密码。"), { statusCode: 401, code: "access_code_disabled" });
+          }
+          const password = String(input?.password || "");
+          if (!username || !password) throw Object.assign(new Error("请输入中台账号和密码。"), { statusCode: 400, code: "credentials_required" });
+          if (password.length > 512) throw Object.assign(new Error("登录凭据无效。"), { statusCode: 401, code: "invalid_credentials" });
+          const clearAttempt = assertLoginRate(req, username);
+          user = authenticateCredentials(username, password);
+          if (!user) throw Object.assign(new Error("账号或密码无效。"), { statusCode: 401, code: "invalid_credentials" });
+          const capabilities = capabilitiesFor(user);
+          if (!canAccess(capabilities)) throw Object.assign(new Error("当前账号没有移动协同工作台权限。"), { statusCode: 403, code: "mobile_admin_forbidden" });
+          clearAttempt();
+          const auth = { role: user.role, user };
+          const token = issueToken(user);
+          recordLogin(req, { user, outcome: "success", reason: "authenticated", httpStatus: 200, startedAt });
+          sendJson(res, 200, { ok: true, token, session: publicSession(auth) });
+          return true;
+        } catch (error) {
+          const httpStatus = Number(error.statusCode || 500);
+          const reason = error.code === "mobile_admin_forbidden" ? "role_forbidden"
+            : ["access_code_disabled", "credentials_required", "invalid_credentials", "login_rate_limited"].includes(error.code)
+              ? error.code : httpStatus < 500 ? "invalid_request" : "internal_error";
+          const denied = ["access_code_disabled", "role_forbidden", "login_rate_limited"].includes(reason);
+          recordLogin(req, { username, user, outcome: denied ? "denied" : "failure", reason, httpStatus, startedAt });
+          throw error;
+        }
       }
 
       if (suffix === "/auth/logout" && req.method === "POST") {

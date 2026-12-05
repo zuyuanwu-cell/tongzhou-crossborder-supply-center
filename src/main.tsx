@@ -1,4 +1,5 @@
 import React from "react";
+import { LoginAuditPanel } from "./LoginAuditPanel";
 import { UserShopAccessEditor } from "./UserShopAccessEditor";
 import { createRoot } from "react-dom/client";
 import { DataContextBar, OverflowMenu, ResourceBoundary } from "../collaboration/shared/OperationalUi";
@@ -1927,7 +1928,7 @@ function App() {
     }
   }
 
-  async function handleLogin(input: { username?: string; password?: string; code?: string }) {
+  async function handleLogin(input: { username: string; password: string }) {
     const targetView = blockedView;
     const result = await loginInternal(input);
     await activateLoggedInUser(result.user, targetView);
@@ -2111,7 +2112,7 @@ function App() {
               <strong>需要登录后访问「{blockedView}」</strong>
               <span>
                 {currentUser.role === "guest"
-                  ? "该页面包含库存、价格、动销、备货或系统配置数据。请使用内部访问码登录，或联系运营开通分销账号。"
+                  ? "该页面包含库存、价格、动销、备货或系统配置数据。请使用账号密码登录，或联系运营开通分销账号。"
                   : "当前账号暂时没有该页面权限。如需查看，请联系管理员调整角色或授权范围。"}
               </span>
             </div>
@@ -2388,7 +2389,7 @@ function App() {
         ) : activeView === "验证码中心" ? (
           <VerificationCodeCenter currentUser={currentUser} />
         ) : activeView === "操作日志" ? (
-          <ActionLogPage payload={actionLogPayload} onRefresh={loadActionLog} />
+          <AdminLogs payload={actionLogPayload} onRefresh={loadActionLog} canViewLoginAudit={currentUser.role === "admin"} />
         ) : activeView === "系统备份" ? (
           <SystemBackupPage />
         ) : activeView === "用户管理" ? (
@@ -2460,17 +2461,16 @@ function LoginButton({
   onLogin,
   onSetupAdmin,
 }: {
-  onLogin: (input: { username?: string; password?: string; code?: string }) => Promise<void>;
+  onLogin: (input: { username: string; password: string }) => Promise<void>;
   onSetupAdmin: (input: { username: string; password: string; displayName?: string }) => Promise<void>;
 }) {
   const [open, setOpen] = React.useState(false);
-  const [mode, setMode] = React.useState<"account" | "code" | "setup">("account");
+  const [mode, setMode] = React.useState<"account" | "setup">("account");
   const [setupRequired, setSetupRequired] = React.useState(false);
   const [setupChecked, setSetupChecked] = React.useState(false);
   const [username, setUsername] = React.useState("");
   const [displayName, setDisplayName] = React.useState("");
   const [password, setPassword] = React.useState("");
-  const [code, setCode] = React.useState("");
   const [error, setError] = React.useState("");
   const [submitting, setSubmitting] = React.useState(false);
   const firstFieldRef = React.useRef<HTMLInputElement>(null);
@@ -2522,24 +2522,19 @@ function LoginButton({
     setSubmitting(true);
     try {
       if (mode === "setup") await onSetupAdmin({ username, password, displayName });
-      else await onLogin(mode === "code" ? { code } : { username, password });
+      else await onLogin({ username, password });
       setOpen(false);
       setUsername("");
       setDisplayName("");
       setPassword("");
-      setCode("");
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : mode === "setup" ? "初始化管理员失败" : mode === "code" ? "访问码不正确" : "账号或密码不正确");
+      setError(requestError instanceof Error ? requestError.message : mode === "setup" ? "初始化管理员失败" : "账号或密码不正确");
     } finally {
       setSubmitting(false);
     }
   }
 
-  const canSubmit = setupChecked && !submitting && (mode === "code"
-    ? Boolean(code.trim())
-    : mode === "setup"
-      ? Boolean(username.trim() && password)
-      : Boolean(username.trim() && password));
+  const canSubmit = setupChecked && !submitting && Boolean(username.trim() && password);
 
   function handleLoginPageKeyDown(event: React.KeyboardEvent<HTMLElement>) {
     if (event.key !== "Tab") return;
@@ -2645,16 +2640,7 @@ function LoginButton({
                 {mode === "setup" ? "创建首位管理员，开启同舟供应链协作空间。" : "进入同舟供应链数智化系统，继续今天的协作。"}
               </p>
 
-              <div className="login-page-tabs" role="tablist" aria-label="登录方式">
-                {setupRequired ? (
-                  <button className="active" type="button" role="tab" aria-selected="true">初始化管理员</button>
-                ) : (
-                  <>
-                    <button className={mode === "account" ? "active" : ""} type="button" role="tab" aria-selected={mode === "account"} onClick={() => { setMode("account"); setError(""); }}>账号密码</button>
-                    <button className={mode === "code" ? "active" : ""} type="button" role="tab" aria-selected={mode === "code"} onClick={() => { setMode("code"); setError(""); }}>内部访问码</button>
-                  </>
-                )}
-              </div>
+              {setupRequired ? <p className="login-setup-note">初始化管理员</p> : null}
 
               {!setupChecked ? <div className="login-page-status" role="status"><RefreshCw size={15} /> 正在检查系统状态...</div> : null}
 
@@ -2665,13 +2651,11 @@ function LoginButton({
                     <label><span>显示名称</span><input value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="团队成员如何称呼你" autoComplete="name" /></label>
                     <label><span>管理员密码</span><input value={password} onChange={(event) => setPassword(event.target.value)} placeholder="至少 8 位" type="password" autoComplete="new-password" /></label>
                   </>
-                ) : mode === "account" ? (
+                ) : (
                   <>
                     <label><span>账号</span><input ref={firstFieldRef} value={username} onChange={(event) => setUsername(event.target.value)} placeholder="请输入账号" autoComplete="username" /></label>
                     <label><span>密码</span><input value={password} onChange={(event) => setPassword(event.target.value)} placeholder="请输入密码" type="password" autoComplete="current-password" /></label>
                   </>
-                ) : (
-                  <label><span>内部访问码</span><input ref={firstFieldRef} value={code} onChange={(event) => setCode(event.target.value)} placeholder="请输入内部访问码" type="password" autoComplete="one-time-code" /></label>
                 )}
               </div>
 
@@ -7953,6 +7937,23 @@ function actionLogText(entries: ActionLogEntryItem[]) {
   ].filter(Boolean).join("\n")).join("\n\n");
 }
 
+function AdminLogs({ payload, onRefresh, canViewLoginAudit }: {
+  payload: ActionLogPayload | null;
+  onRefresh: () => Promise<void>;
+  canViewLoginAudit: boolean;
+}) {
+  const [tab, setTab] = React.useState<"operations" | "login">("operations");
+  return (
+    <>
+      {canViewLoginAudit ? <nav className="action-log-toolbar login-audit-tabs" aria-label="日志类别">
+        <button type="button" className="ghost-button" aria-pressed={tab === "operations"} onClick={() => setTab("operations")}>操作日志</button>
+        <button type="button" className="ghost-button" aria-pressed={tab === "login"} onClick={() => setTab("login")}>登录日志</button>
+      </nav> : null}
+      {canViewLoginAudit && tab === "login" ? <LoginAuditPanel /> : <ActionLogPage payload={payload} onRefresh={onRefresh} />}
+    </>
+  );
+}
+
 function ActionLogPage({ payload, onRefresh }: { payload: ActionLogPayload | null; onRefresh: () => Promise<void> }) {
   const entries = payload?.entries || [];
   const [keyword, setKeyword] = React.useState("");
@@ -8010,7 +8011,7 @@ function ActionLogPage({ payload, onRefresh }: { payload: ActionLogPayload | nul
       </section>
 
       <section className="metric-strip movement-metrics">
-        <Metric title="最近记录" value={formatNumber(entries.length)} note="最多保留 300 条" icon={List} tone="blue" />
+        <Metric title="最近记录" value={formatNumber(entries.length)} note="最多保留 5,000 条" icon={List} tone="blue" />
         <Metric title="操作者" value={formatNumber(actorCount)} note="按显示名去重" icon={Lock} tone="green" />
         <Metric title="筛选结果" value={formatNumber(filteredEntries.length)} note={activeFilterCount ? `已启用 ${activeFilterCount} 个条件` : "未启用筛选"} icon={Search} tone="orange" />
         <Metric title="最近动作" value={latest?.action || "-"} note={latest?.createdAt ? formatDateTime(latest.createdAt) : "暂无"} icon={FileText} tone="red" />

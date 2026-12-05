@@ -230,7 +230,7 @@ async function main() {
   const anonymousBackupStatus = await fetch(`${baseUrl}/api/system-backup/status`);
   if (anonymousBackupStatus.status !== 401) throw new Error(`Anonymous system backup status was not blocked: ${anonymousBackupStatus.status}`);
   const legacyBackupStatus = await fetch(`${baseUrl}/api/system-backup/status`, { headers: { Authorization: `Bearer ${accessCode}` } });
-  if (legacyBackupStatus.status !== 403) throw new Error(`Legacy access code unexpectedly reached system backup: ${legacyBackupStatus.status}`);
+  if (legacyBackupStatus.status !== 401) throw new Error(`Legacy access code unexpectedly reached system backup: ${legacyBackupStatus.status}`);
   const backupStatus = await expectJson("/api/system-backup/status", { headers: authHeaders });
   if (!backupStatus.gitSha || backupStatus.scope?.excluded?.length < 2 || backupStatus.importEnabled !== false) {
     throw new Error(`System backup status is incomplete: ${JSON.stringify(backupStatus).slice(0, 500)}`);
@@ -673,12 +673,10 @@ async function main() {
   }
   console.log("[ok] staggered sync scheduler status");
 
-  const actionLog = await expectJson("/api/action-log", { headers: authHeaders });
-  const loginEntry = (actionLog.entries || []).find((entry) => entry.action === "登录系统");
-  if (!loginEntry?.details?.loginIp) {
-    throw new Error(`/api/action-log did not record login IP after login: ${JSON.stringify(actionLog).slice(0, 500)}`);
-  }
-  console.log("[ok] /api/action-log login IP");
+  const audit = await expectJson("/api/login-audit?channel=web&outcome=success", { headers: authHeaders });
+  const loginEntry = audit.entries.find(entry => entry.username === adminUsername);
+  if (!loginEntry?.clientIp || loginEntry.reason !== "authenticated") throw new Error("Missing administrator login audit event");
+  console.log("[ok] /api/login-audit administrator event");
 
   const orderAnalysis = await expectJson("/api/order-analysis", { headers: authHeaders });
   if (!orderAnalysis.counts || !orderAnalysis.options || !Array.isArray(orderAnalysis.daily) || !Array.isArray(orderAnalysis.recentOrders)) {

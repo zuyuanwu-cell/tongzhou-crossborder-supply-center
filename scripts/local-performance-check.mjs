@@ -1,36 +1,22 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { fetch } from "undici";
+import { loadEnvFile } from "../server/env-file.js";
 
-function loadLocalAccessCode() {
-  const rows = readFileSync(resolve(process.cwd(), ".env"), "utf8").split(/\r?\n/);
-  for (const row of rows) {
-    const line = row.trim();
-    if (!line || line.startsWith("#")) continue;
-    const separator = line.indexOf("=");
-    if (separator < 1 || line.slice(0, separator).trim() !== "INTERNAL_ACCESS_CODE") continue;
-    let value = line.slice(separator + 1).trim();
-    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-      value = value.slice(1, -1);
-    }
-    return value;
-  }
-  return "";
-}
-
+loadEnvFile();
 const baseUrl = process.env.LOCAL_API_BASE_URL || "http://127.0.0.1:8787";
-const accessCode = process.env.INTERNAL_ACCESS_CODE || loadLocalAccessCode();
-if (!accessCode) throw new Error("未配置本地内部访问码，无法执行登录态性能检查。");
-
-const login = await fetch(`${baseUrl}/api/login`, {
-  method: "POST",
-  headers: { "content-type": "application/json" },
-  body: JSON.stringify({ code: accessCode }),
-});
-if (!login.ok) throw new Error(`本地登录失败（HTTP ${login.status}）。`);
-const loginPayload = await login.json();
-const token = String(loginPayload.token || "");
-if (!token) throw new Error("本地登录未返回会话令牌。");
+const username = process.env.DEPLOY_UI_SMOKE_USERNAME;
+const password = process.env.DEPLOY_UI_SMOKE_PASSWORD;
+let token = process.env.DEPLOY_UI_SMOKE_TOKEN || "";
+if (!token) {
+  if (!username || !password) throw new Error("请配置本地验收账号或提供有效的登录会话。");
+  const login = await fetch(baseUrl + "/api/login", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ username, password }),
+  });
+  if (!login.ok) throw new Error("本地登录失败（HTTP " + login.status + "）。");
+  token = String((await login.json()).token || "");
+  if (!token) throw new Error("本地登录未返回会话令牌。");
+}
 
 async function timed(path) {
   const startedAt = performance.now();

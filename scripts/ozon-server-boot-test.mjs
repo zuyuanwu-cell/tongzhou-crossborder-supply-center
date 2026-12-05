@@ -1,3 +1,4 @@
+import { setupTestAdmin } from "./support/setup-test-admin.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -55,7 +56,8 @@ try {
     const health = await waitForHealth(port, development.child, development.output);
     assert.equal(health.ok, true);
     assert.match(development.output.stdout, /background jobs are disabled/i);
-    const authHeaders = { Authorization: "Bearer admin123", "Content-Type": "application/json" };
+    const setup = await setupTestAdmin("http://127.0.0.1:" + port);
+    const authHeaders = { Authorization: "Bearer " + setup.token, "Content-Type": "application/json" };
     const initialOzon = await fetch(`http://127.0.0.1:${port}/api/ozon`, { headers: authHeaders });
     assert.equal(initialOzon.status, 200);
     assert.deepEqual((await initialOzon.json()).stores, []);
@@ -66,7 +68,7 @@ try {
     });
     assert.equal(createdResponse.status, 201);
     const created = await createdResponse.json();
-    assert.equal(created.store.ownerId, "legacy-internal");
+    assert.equal(created.store.ownerId, setup.user.id);
     assert.equal("apiKey" in created.store, false);
     assert.equal(JSON.stringify(created).includes("server-api-secret"), false);
     const deletedResponse = await fetch(`http://127.0.0.1:${port}/api/ozon/stores/${encodeURIComponent(created.store.id)}`, { method: "DELETE", headers: authHeaders });
@@ -83,7 +85,6 @@ try {
     SKIP_ENV_FILE: "true",
     BACKGROUND_JOBS_ENABLED: "false",
     NODE_ENV: "production",
-    INTERNAL_ACCESS_CODE: "strong-production-access-code",
     AUTH_SESSION_SECRET: "strong-production-session-secret",
     INTEGRATION_CREDENTIAL_ENCRYPTION_KEY: "",
   });

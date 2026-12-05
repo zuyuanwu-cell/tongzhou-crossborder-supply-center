@@ -25,22 +25,17 @@
           <view class="lg-mode-switch__item {{loginMode === 'admin' ? 'is-active' : ''}}" data-mode="admin" bindtap="switchMode"><text class="lg-mode-switch__name">中台登录</text><text class="lg-mode-switch__note lg-mode-switch__note--teal">监管与审批</text></view>
         </view>
 
-        <view wx:if="{{loginMode === 'admin'}}" class="lg-credential-switch">
-          <view class="lg-credential-chip {{adminCredentialType === 'account_password' ? 'is-active' : ''}}" data-type="account_password" bindtap="switchAdminCredential">账号密码</view>
-          <view class="lg-credential-chip {{adminCredentialType === 'access_code' ? 'is-active' : ''}}" data-type="access_code" bindtap="switchAdminCredential">中台访问码</view>
-          <text class="lg-internal-tag">内部账号</text>
-        </view>
         <view wx:if="{{demoMode && loginMode === 'partner'}}" class="lg-demo-accounts"><view wx:for="{{demoAccounts}}" wx:key="username" class="lg-demo-chip {{form.username === item.username ? 'is-active' : ''}}" data-username="{{item.username}}" bindtap="chooseDemo">{{item.label}}</view></view>
 
-        <view wx:if="{{loginMode !== 'admin' || adminCredentialType === 'account_password'}}" class="lg-field">
+        <view class="lg-field">
           <text class="lg-field__label">登录账号</text>
           <view class="lg-field__box"><input data-key="username" value="{{form.username}}" bindinput="updateField" placeholder="{{loginMode === 'admin' ? '请输入中台账号' : '请输入伙伴登录账号'}}" placeholder-class="lg-placeholder" confirm-type="next" autocomplete="username"/></view>
         </view>
         <view class="lg-field">
-          <text class="lg-field__label">{{loginMode === 'admin' && adminCredentialType === 'access_code' ? '中台访问码' : '登录密码'}}</text>
-          <view class="lg-field__box lg-field__box--secret"><input data-key="password" value="{{form.password}}" bindinput="updateField" password="{{!showPassword}}" confirm-type="done" bindconfirm="submit" placeholder="{{loginMode === 'admin' && adminCredentialType === 'access_code' ? '请输入中台访问码' : '请输入登录密码'}}" placeholder-class="lg-placeholder" autocomplete="current-password"/><view class="lg-password-toggle" bindtap="togglePassword">{{showPassword ? '隐藏' : '显示'}}</view></view>
+          <text class="lg-field__label">登录密码</text>
+          <view class="lg-field__box lg-field__box--secret"><input data-key="password" value="{{form.password}}" bindinput="updateField" password="{{!showPassword}}" confirm-type="done" bindconfirm="submit" placeholder="请输入登录密码" placeholder-class="lg-placeholder" autocomplete="current-password"/><view class="lg-password-toggle" bindtap="togglePassword">{{showPassword ? '隐藏' : '显示'}}</view></view>
         </view>
-        <view wx:if="{{loginMode !== 'admin' || adminCredentialType === 'account_password'}}" class="lg-remember" bindtap="toggleRememberPassword">
+        <view class="lg-remember" bindtap="toggleRememberPassword">
           <view class="lg-check {{rememberPassword ? 'is-on' : ''}}"><view class="lg-check__tick"></view></view>
           <text class="lg-remember__label">记住密码</text>
           <text class="lg-remember__note">{{rememberPassword ? '仅保存在这台手机' : '账号会自动记住'}}</text>

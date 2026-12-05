@@ -1,3 +1,4 @@
+import { setupTestAdmin } from "./support/setup-test-admin.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,7 +9,6 @@ import { fetch } from "undici";
 const cacheDir = mkdtempSync(join(tmpdir(), "tongzhou-user-roles-"));
 const port = 19787 + Math.floor(Math.random() * 1000);
 const baseUrl = `http://127.0.0.1:${port}`;
-const accessCode = "custom-role-api-test";
 let child = null;
 
 const applicationCache = join(cacheDir, "distributor-applications.json");
@@ -24,7 +24,6 @@ function startServer() {
       ...process.env,
       API_PORT: String(port),
       CACHE_DIR: cacheDir,
-      INTERNAL_ACCESS_CODE: accessCode,
       AUTH_SESSION_SECRET: "custom-role-api-session",
       NODE_ENV: "development",
       SKIP_ENV_FILE: "true",
@@ -78,9 +77,7 @@ async function jsonRequest(path, { token = "", method = "GET", body } = {}) {
 try {
   startServer();
   await waitForServer();
-  const login = await jsonRequest("/api/login", { method: "POST", body: { code: accessCode } });
-  assert.equal(login.response.status, 200);
-  const token = login.payload.token;
+  const token = (await setupTestAdmin(baseUrl)).token;
 
   const initial = await jsonRequest("/api/users", { token });
   assert.equal(initial.response.status, 200);
