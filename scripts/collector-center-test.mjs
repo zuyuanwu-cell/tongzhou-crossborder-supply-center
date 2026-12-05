@@ -187,6 +187,18 @@ protocol.heartbeat(pilot, { scopedShopCommands: true });
 const scoped = protocol.createCommand(pilot, scope);
 assert.equal(protocol.heartbeat(pilot).commands.some((command) => command.id === scoped.id), false);
 assert.equal(protocol.heartbeat(pilot, { scopedShopCommands: true }).commands.find((command) => command.id === scoped.id)?.targetShopKey, "shop-a");
+const adsStores = [
+  { storeId: "a", storeName: "Shop A", platform: "Shopee", site: "ID", enabled: true, matched: true, shopKey: "a" },
+  { storeId: "b", storeName: "Shop B", platform: "Shopee", site: "ID", enabled: true, matched: false, shopKey: "" },
+];
+const adsCommand = { type: "collect-rebates", storeIds: ["a"] };
+assert.throws(() => protocol.createCommand(shared, adsCommand), /历史返现/);
+protocol.heartbeat(shared, { shopeeRebateHistory: true, stores: adsStores });
+assert.throws(() => protocol.createCommand(shared, { ...adsCommand, dates: ["2026-11-08"] }), /历史返现/);
+assert.throws(() => protocol.createCommand(shared, { ...adsCommand, storeIds: ["b"] }), /历史返现/);
+const adsHistory = protocol.createCommand(shared, adsCommand);
+assert.equal(protocol.heartbeat(shared, { shopeeRebateHistory: false, stores: adsStores }).commands.length, 0);
+assert.equal(protocol.heartbeat(shared, { shopeeRebateHistory: true, stores: adsStores }).commands[0].id, adsHistory.id);
 const capacity = createCollectorCenter({ now: () => clock });
 const busyNode = capacity.pairNode({ hostname: "BUSY" }).node.id;
 const oldest = capacity.createCommand(busyNode);

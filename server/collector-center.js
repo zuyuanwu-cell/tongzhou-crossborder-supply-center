@@ -15,7 +15,7 @@ const MAX_COMMANDS_PER_NODE = 100;
 const COMMAND_EXPIRE_MS = 24 * 60 * 60 * 1000;
 const COMMAND_RECEIPT_LEASE_MS = 3 * 60 * 1000;
 const COMMAND_FINAL_STATUSES = new Set(["done", "failed", "rejected", "expired"]);
-const COMMAND_TYPES = new Set(["collect", "refresh-stores"]);
+const COMMAND_TYPES = new Set(["collect", "refresh-stores", "collect-rebates"]);
 const NODE_FAILURE_COOLDOWN_MS = 15 * 60 * 1000;
 
 function text(value, max = 200) {
@@ -292,6 +292,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
         upload: lastRun.upload,
       } : null,
       commandProtocol: node.status?.commandProtocol || 0,
+      shopeeRebateHistory: node.status?.shopeeRebateHistory === true,
       pendingCommands: node.commands.filter((command) => command.status === "pending" || command.status === "delivered").length,
       ...(detail ? {
         stores,
@@ -364,6 +365,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
       node.status = {
         commandProtocol: payload.commandProtocol === 1 ? 1 : 0,
         scopedShopCommands: payload.scopedShopCommands === true,
+        shopeeRebateHistory: payload.shopeeRebateHistory === true,
         running: Boolean(payload.running),
         currentRun: payload.currentRun && typeof payload.currentRun === "object" ? {
           id: text(payload.currentRun.id, 80),
@@ -416,7 +418,8 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
         }
       }
       if (payload.running === false || (payload.running === true && node.status.currentRun?.id)) reconcileRunning(node, received);
-      const commands = node.commands.filter((command) => (!command.targetShopKey || node.status.scopedShopCommands) && (
+      const commands = node.commands.filter((command) => (!command.targetShopKey || node.status.scopedShopCommands) &&
+        (command.type !== "collect-rebates" || node.status.shopeeRebateHistory) && (
         command.status === "pending" || (receiptProtocol && command.status === "delivered" && !received.has(command.id) &&
           now() - (Date.parse(command.deliveredAt || command.createdAt) || 0) >= COMMAND_RECEIPT_LEASE_MS)
       ));
@@ -558,6 +561,18 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
         error.statusCode = 400;
         throw error;
       }
+      if (type === "collect-rebates") {
+        const supported = new Set((node.status?.stores || [])
+          .filter(store => store.enabled && store.matched && store.shopKey && /shopee/i.test(store.platform))
+          .map(store => store.storeId));
+        if (!node.status?.shopeeRebateHistory || mode !== "upload" || dates !== null || refresh || targetShopKey ||
+          !Array.isArray(storeIds) || storeIds.length < 1 || storeIds.length > 12 ||
+          new Set(storeIds).size !== storeIds.length || !storeIds.every(id => supported.has(id))) {
+          const error = new Error("历史返现需要支持该操作的节点及最多 12 家已绑定的 Shopee 店铺。");
+          error.statusCode = 409;
+          throw error;
+        }
+      }
       expireCommands(node);
       if (node.commands.length >= MAX_COMMANDS_PER_NODE && node.commands.every((command) => !COMMAND_FINAL_STATUSES.has(command.status))) {
         const error = new Error("该节点的采集队列已满，请等待现有任务执行后再补采。");
@@ -609,7 +624,9 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
       }
       const original = node.commands.find(command => command.id === run.commandId);
       return this.createCommand(nodeId, {
-        type: "collect", storeIds: targets, dates: run.dates, mode: run.mode === "preview" ? "preview" : "upload",
+        type: run.trigger === "rebate_history" ? "collect-rebates" : "collect",
+        storeIds: targets, dates: run.trigger === "rebate_history" ? null : run.dates,
+        mode: run.mode === "preview" ? "preview" : "upload",
         refresh: original?.refresh === true, fromRunId: runId, createdBy,
         targetShopKey: original?.targetShopKey, source: original?.targetShopKey ? original.source : "",
       });

@@ -81,7 +81,7 @@ const normalize = (v) => String(v || "").normalize("NFKC").trim().toLowerCase();
 const selector = ${JSON.stringify(TAB_SELECTOR)};
 const expected = ${JSON.stringify({ page, allowTab, prior })};
 if (location.pathname.replace(/\\/$/, "") !== "/portal/marketing/pas/wallet") return { status: "wrong-page" };
-for (let wait = 0; wait < 24; wait += 1) {
+{
   const containers = [...document.querySelectorAll(".free-credit-container")].filter(visible);
   if (containers.length === 1) {
     const container = containers[0];
@@ -109,23 +109,31 @@ for (let wait = 0; wait < 24; wait += 1) {
     const tabs = [...document.querySelectorAll(selector)].filter(visible);
     if (tabs.length === 1 && headings.tab.includes(normalize(tabs[0].innerText))) return { status: "tab" };
   }
-  await new Promise(resolve => setTimeout(resolve, 250));
 }
 return { status: "unavailable" };
 `;
 }
 
 async function collectShopeeAdCredits({ cli, storeId, origin, currency, dates, today, shouldStop = () => false }) {
-  if (!CURRENCY_AFFIX[currency] || !dates.length || shouldStop()) return new Map();
+  if (!CURRENCY_AFFIX[currency] || dates?.length === 0 || shouldStop()) return new Map();
   await cli.visit({ storeId, url: origin + WALLET_PATH, waitUntil: "domcontentloaded", timeoutMs: 15000 });
-  const readPage = (input) => cli.runInPage(storeId, creditPageBody(input), { timeoutMs: 12000 });
+  const readPage = async (input) => {
+    const body = creditPageBody(input);
+    for (let attempt = 0; attempt < 18 && !shouldStop(); attempt += 1) {
+      const state = await cli.runInPage(storeId, body, { timeoutMs: 12000, synchronous: true });
+      if (state?.status === "page" || state?.status === "tab") return state;
+      await new Promise(resolve => setTimeout(resolve, 400));
+    }
+    return null;
+  };
   let snapshot = await readPage({ page: 1, allowTab: true });
   if (snapshot?.status === "tab" && !shouldStop()) {
     await cli.clickElement({ storeId, selector: TAB_SELECTOR, hint: "Free Ads Credit" }, { timeoutMs: 7000 });
     snapshot = await readPage({ page: 1 });
   }
   const records = [];
-  for (let page = 1; page <= 10; page += 1) {
+  const maxPages = dates ? 10 : 100;
+  for (let page = 1; page <= maxPages; page += 1) {
     if (shouldStop()) return new Map();
     if (snapshot?.status !== "page") throw new Error("免费广告额度表未加载或表头已变更");
     for (const row of snapshot.rows) {
@@ -134,8 +142,10 @@ async function collectShopeeAdCredits({ cli, storeId, origin, currency, dates, t
       if (!date || !cents || !row.source) throw new Error("免费广告额度的收到日期、金额或来源无法核对");
       records.push({ date, cents });
     }
-    if (!snapshot.next) return summarizeCredits(records, dates, today);
-    if (page === 10) break;
+    if (!snapshot.next) {
+      return summarizeCredits(records, dates || [...new Set(records.map(record => record.date))], today);
+    }
+    if (page === maxPages) break;
     await cli.clickElement({ storeId, selector: NEXT_SELECTOR, hint: "免费广告额度下一页" }, { timeoutMs: 7000 });
     snapshot = await readPage({ page: page + 1, prior: snapshot.fingerprint });
   }

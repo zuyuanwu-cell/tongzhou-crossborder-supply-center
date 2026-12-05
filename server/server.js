@@ -6691,7 +6691,7 @@ async function canAccessShopDailyShops(auth, shopKeys) {
   return visibleShopKeys !== null && shopKeys.every((key) => visibleShopKeys.has(key));
 }
 
-async function importShopDailyMetrics({ rows = [], source = "import", dryRun = false, auth = directAuth, errors: parseErrors = [], skipped = 0, columns = [] } = {}) {
+async function importShopDailyMetrics({ rows = [], source = "import", dryRun = false, auth = directAuth, errors: parseErrors = [], skipped = 0, columns = [], preserveAdRebate = false } = {}) {
   const context = await shopDailyContext(auth, { scopeOnly: true });
   const prepared = prepareShopDailyMetrics(rows, context.shops);
   const visibleRows = context.visibleShopKeys === null
@@ -6717,7 +6717,7 @@ async function importShopDailyMetrics({ rows = [], source = "import", dryRun = f
   if (dryRun || !visibleRows.length || (source === "import" && context.visibleShopKeys !== null && (scopeRejected || prepared.errors.length))) {
     return preview;
   }
-  const result = shopDailyReportStore.upsertMetrics(visibleRows, { source, updatedBy: shopDailyActor(auth) || source });
+  const result = shopDailyReportStore.upsertMetrics(visibleRows, { source, updatedBy: shopDailyActor(auth) || source, preserveAdRebate });
   // resolved：每行最终写入的店铺（采集证据按它归档）；调用方用完后不返回给客户端。
   return { ...preview, written: result.written, resolved: visibleRows.map((row) => ({ shopKey: row.shopKey, shopName: row.shopName, date: row.date, lines: row.lines || [] })) };
 }
@@ -14628,7 +14628,7 @@ const server = http.createServer(async (req, res) => {
             if (!requireEdit()) return;
             const body = await parseRequestBody(req, 64 * 1024);
             const command = collectorCenter.createCommand(nodeId, { type: body?.type, storeIds: body?.storeIds, dates: body?.dates, mode: body?.mode, refresh: body?.refresh === true, createdBy: auth.user.displayName || auth.user.username });
-            appendActionLog(auth, command.type === "collect" ? "下发立即采集" : "下发采集命令", "collector_node", nodeId, { commandId: command.id, dates: command.dates, storeIds: command.storeIds, ...(command.refresh ? { refresh: true } : {}) });
+            appendActionLog(auth, command.type === "collect-rebates" ? "下发历史广告返现补采" : command.type === "collect" ? "下发立即采集" : "下发采集命令", "collector_node", nodeId, { commandId: command.id, dates: command.dates, storeIds: command.storeIds, ...(command.refresh ? { refresh: true } : {}) });
             sendJson(res, 200, { ok: true, command });
             return;
           }
@@ -14742,10 +14742,22 @@ const server = http.createServer(async (req, res) => {
       }).filter((row) => /^\d{4}-\d{2}-\d{2}$/.test(row.date));
       const source = String(body.source || "ziniao").replace(/[^a-z0-9_-]/gi, "").slice(0, 32) || "ziniao";
       try {
-        const { resolved, ...result } = await importShopDailyMetrics({ rows, source, dryRun: Boolean(body.dryRun), auth: directAuth });
+        if (source === "shopee_ad_history") {
+          const stores = new Map(collectorCenter.storeIndex()
+            .filter(store => store.nodeId === ingestNode?.id && store.enabled && store.matched && /shopee/i.test(store.platform))
+            .map(store => [store.shopKey, store.site]));
+          if (!ingestNode || !rows.every(row => stores.get(row.shopKey) === row.country &&
+            row.platform === "shopee" && row.adRebate > 0 &&
+            SHOP_DAILY_METRIC_FIELDS.every(field => field === "adRebate" || row[field] === undefined))) {
+            shopDailyIngestIdempotency.abort(idempotencyKey, requestDigest);
+            sendJson(res, 400, { ok: false, message: "历史返现必须由绑定节点提交，且只能写入已确认的 Shopee 返现金额。" });
+            return;
+          }
+        }
+        const { resolved, ...result } = await importShopDailyMetrics({ rows, source: source === "shopee_ad_history" ? "ziniao" : source, dryRun: Boolean(body.dryRun), auth: directAuth, preserveAdRebate: source === "shopee_ad_history" });
         if (!result.dryRun && result.written) {
           appendActionLog(directAuth, "采集写入店铺日报", "shop_daily_report", `${result.dateFrom}~${result.dateTo}`, { rows: result.written, source });
-          if (ingestNode && Array.isArray(resolved)) {
+          if (ingestNode && source !== "shopee_ad_history" && Array.isArray(resolved)) {
             result.evidenceSaved = recordCollectorEvidence(ingestNode, inputRows, resolved);
             scheduleCollectorQualityCycle();
           }

@@ -128,6 +128,7 @@ class NodeAgent {
       version: this.version,
       commandProtocol: 1,
       scopedShopCommands: true,
+      shopeeRebateHistory: true,
       commandReceipts: this.commandInbox().map(({ id, status, runId, message }) => ({ id, status, runId, message })),
       hostname: os.hostname(),
       platforms: [...new Set(stores.map((store) => store.platform).filter(Boolean))],
@@ -303,12 +304,13 @@ class NodeAgent {
         await ack("done", { message: `读取到 ${list.length} 个紫鸟店铺` });
         return;
       }
-      if (command.type === "collect") {
+      if (command.type === "collect" || command.type === "collect-rebates") {
         await ack("running");
         const result = await this.runCollect({
           storeIds: command.storeIds || null, dates: command.dates || null, mode: command.mode || "upload",
           refresh: command.refresh === true, repair: command.source === "quality",
-          trigger: command.source === "quality" && !command.targetShopKey ? "auto" : "command",
+          rebateHistory: command.type === "collect-rebates",
+          trigger: command.type === "collect-rebates" ? "rebate_history" : command.source === "quality" && !command.targetShopKey ? "auto" : "command",
           commandId: command.id, targetShopKey: command.targetShopKey || "",
         });
         const completed = ["ok", "partial"].includes(result.status);

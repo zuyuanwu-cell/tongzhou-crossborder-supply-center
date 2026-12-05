@@ -298,7 +298,7 @@ export async function initShopDailyReportStore(dbPath) {
    * 合并写入：只覆盖本次提供的字段，未提供的字段保留原值。
    * 这样流量（紫鸟）和推广费（人工）可以分别写入同一店铺同一天。
    */
-  function upsertMetrics(rows = [], { source = "import", updatedBy = "" } = {}) {
+  function upsertMetrics(rows = [], { source = "import", updatedBy = "", preserveAdRebate = false } = {}) {
     const now = new Date().toISOString();
     let written = 0;
     let dateFrom = "";
@@ -353,6 +353,14 @@ export async function initShopDailyReportStore(dbPath) {
         }
         const existing = first(db, "SELECT * FROM shop_daily_metrics WHERE shop_key = ? AND metric_date = ?", [shopKey, date]);
         const next = existing ? metricFromDb(existing) : { shopKey, date, fieldSources: {} };
+        if (preserveAdRebate && existing && (
+          (next.currency && row.currency && next.currency !== row.currency) ||
+          (next.adRebate !== null && next.adRebate >= nullable(row.values?.adRebate))
+        )) continue;
+        if (preserveAdRebate && existing && (
+          (next.currency && row.currency && next.currency !== row.currency) ||
+          (next.adRebate !== null && next.adRebate >= nullable(row.values?.adRebate))
+        )) continue;
         // 记录每个字段最后由谁写入：同一行的流量可能来自紫鸟，推广费来自人工导入。
         const fieldSources = { ...(next.fieldSources || {}) };
         const suppliedConfirmed = nullable(row.values?.confirmedOrderCount);

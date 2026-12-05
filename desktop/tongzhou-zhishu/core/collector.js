@@ -375,7 +375,8 @@ class Collector {
     });
 
     try {
-      const result = await this.zhongtaiFactory().ingest(rows, { dryRun: false, runId: job.runId });
+      const source = persistedRows.every(row => row._rebateHistory === true) ? "shopee_ad_history" : "ziniao";
+      const result = await this.zhongtaiFactory().ingest(rows, { dryRun: false, source, runId: job.runId });
       const errors = Array.isArray(result.errors) ? result.errors : [];
       const acceptedRows = Number(result.rowCount);
       if (errors.length) {
@@ -1382,7 +1383,7 @@ class Collector {
     return { plan, skipped };
   }
 
-  async collectStore({ store, targets, template, platform, origin }, { dates, mode = "upload", refresh = false, repair = false, runId = "", onProgress = () => {} }) {
+  async collectStore({ store, targets, template, platform, origin }, { dates, mode = "upload", refresh = false, repair = false, rebateHistory = false, runId = "", onProgress = () => {} }) {
     const { closeAfter, storeTimeoutSec } = this.config().ziniao;
     const page = `${origin}${template.collectPath || "/"}`;
     const rows = [];
@@ -1395,11 +1396,14 @@ class Collector {
       && (!targets[0].currency || targets[0].currency === creditSite.currency);
     const creditToday = collectAdRebate ? siteToday(creditSite.code) : "";
     const recentCreditDay = creditToday ? addDays(creditToday, -3) : "";
+    if (rebateHistory && (!collectAdRebate || !targets[0].shopKey || store.enabled === false)) {
+      throw collectionError("STORE_MAPPING_REQUIRED", "历史返现需要已启用并唯一绑定的 Shopee 本土店铺", "preflight");
+    }
     for (const target of targets) {
       const requested = dates[target.country] || dates.default || [];
       const shopeeCancellationDay = platform.id === "shopee" && template.builtin === true && Number(template.version) >= 4
         ? addDays(siteToday(target.country), -1) : "";
-      const pending = mode === "upload" && !refresh && !repair
+      const pending = mode === "upload" && !refresh && !repair && !rebateHistory
         ? requested.filter((date) => {
           const key = collectionCheckpointKey({ storeId: store.storeId, targetId: target.id, country: target.country, date });
           // A successful upload from the older Shopee definition did not include cancellations.
@@ -1430,7 +1434,7 @@ class Collector {
     try {
       onProgress({ storeId: store.storeId, phase: "preflight", message: `${store.storeName}：预检模板、店铺映射与历史断点` });
       onProgress({ storeId: store.storeId, phase: "open", message: `打开 ${store.storeName}` });
-      if (closeAfter || refresh) {
+      if (closeAfter || refresh || rebateHistory) {
         const wasOpen = await this.cli.windowIsOpen(store.storeId);
         if (wasOpen) throw collectionError("STORE_ALREADY_OPEN", "店铺窗口已打开，已保留该窗口并跳过", stage);
         lease = { storeId: store.storeId, storeName: store.storeName, owned: false, wasOpen };
@@ -1442,6 +1446,22 @@ class Collector {
       }
       setStage("page_ready");
       await this.ensurePage(store.storeId, platform, page);
+      if (rebateHistory) {
+        setStage("ad_credits");
+        onProgress({ storeId: store.storeId, phase: "ad_credits", message: store.storeName + "：核对历史免费广告额度" });
+        const credits = await collectShopeeAdCredits({
+          cli: this.cli, storeId: store.storeId, origin, currency: creditSite.currency,
+          today: creditToday, shouldStop: () => this.cancelRequested,
+        });
+        const target = targets[0];
+        for (const [date, credit] of credits) {
+          rows.push({
+            _storeId: store.storeId, _rebateHistory: true, shopKey: target.shopKey, shopName: target.shopName,
+            country: creditSite.code, platform: "shopee", currency: creditSite.currency, date, adRebate: credit.amount,
+          });
+        }
+        return { ok: true, rows, issues, screenshots: [] };
+      }
       setStage("collection");
       onProgress({ storeId: store.storeId, phase: "preflight", message: `${store.storeName}：紫鸟网络、CDP、卖家中心页面与登录态正常` });
       let pageIdentity = null;
@@ -1812,7 +1832,7 @@ class Collector {
    * 执行采集。dates：日期数组（所有站点相同）或 null（按各店铺站点时区自动取最近 N 天）。
    * mode：upload（写入中台）| preview（中台试匹配，不写入）| local（只采集不连中台）。
    */
-  async collect({ storeIds = null, dates = null, mode = "upload", refresh = false, repair = false, trigger = "manual", commandId = "", targetShopKey = "", isUnderPressure = () => false, onProgress = () => {} } = {}) {
+  async collect({ storeIds = null, dates = null, mode = "upload", refresh = false, repair = false, rebateHistory = false, trigger = "manual", commandId = "", targetShopKey = "", isUnderPressure = () => false, onProgress = () => {} } = {}) {
     if (this.running) throw new Error("已有采集任务在运行");
     const config = this.config();
     const selectedDates = requestedDates(dates);
@@ -1831,7 +1851,7 @@ class Collector {
     this.windowBlock = null;
     const { plan, skipped } = this.plan({
       storeIds,
-      requireShopeeMapping: trigger === "schedule" && mode === "upload" && (config.zhongtaiShops || []).length > 0,
+      requireShopeeMapping: rebateHistory || (trigger === "schedule" && mode === "upload" && (config.zhongtaiShops || []).length > 0),
     });
     if (targetShopKey) {
       const item = plan[0];
@@ -1841,6 +1861,10 @@ class Collector {
         throw new Error("日报补采的店铺映射、启用状态或采集模板已变化，请核对后重试。");
       }
       item.targets = targets;
+    }
+    if (rebateHistory && (mode !== "upload" || !storeIds?.length || dates?.length || refresh || repair ||
+      plan.some(item => item.platform.id !== "shopee" || item.targets.length !== 1 || !item.targets[0].shopKey))) {
+      throw new Error("历史返现只支持明确指定、已绑定的 Shopee 本土店铺");
     }
     validateBackfillScope(selectedDates, plan);
     if (refresh && (mode !== "upload" || !selectedDates || storeIds?.length !== 1 ||
@@ -1924,7 +1948,7 @@ class Collector {
         let lastError = null;
         for (let attempt = 1; attempt <= attempts && !result; attempt += 1) {
           try {
-            result = await this.collectStore(item, { dates: dateMap, mode, refresh, repair, runId, onProgress });
+            result = await this.collectStore(item, { dates: dateMap, mode, refresh, repair, rebateHistory, runId, onProgress });
           } catch (error) {
             lastError = error;
             const category = classifyFailure(error);

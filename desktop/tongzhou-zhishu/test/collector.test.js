@@ -71,6 +71,24 @@ test("Shopee 免费广告额度翻页按收到日归集，保留同日两笔奖�
 
 const TOKEN = "test-ingest-token-0123456789abcdef";
 
+test("历史返现读取全部可见日期，不生成不存在的零值", async () => {
+  const result = await collectShopeeAdCredits({
+    cli: {
+      visit: async () => {},
+      runInPage: async (_store, body, options) => {
+        assert.equal(options.synchronous, true);
+        assert.doesNotMatch(body, /await /);
+        return { status: "page", rows: [
+          { amount: "Rp 100.000", date: "2026-08-22", source: "Ads Rewards" },
+          { amount: "Rp 20.000", date: "2026-12-05", source: "Ads Rewards" },
+        ] };
+      },
+    },
+    storeId: "test-shop", origin: "https://seller.shopee.co.id", currency: "IDR", today: "2026-12-05",
+  });
+  assert.deepEqual([...result], [["2026-08-22", { amount: 100000, grants: 1 }]]);
+});
+
 test("运行开始态上报过程中收到最终态时仍会补报最终结果", async () => {
   let releaseFirst;
   const firstBlocked = new Promise((resolve) => { releaseFirst = resolve; });
