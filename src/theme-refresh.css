@@ -616,7 +616,7 @@
   position: absolute;
   inset: 0;
   overflow: hidden;
-  background: #0b1c2e url("/login-poster.jpg") center / cover no-repeat;
+  background: #0b1c2e url("./assets/login-poster.jpg") center / cover no-repeat;
 }
 
 .login-stage-video {

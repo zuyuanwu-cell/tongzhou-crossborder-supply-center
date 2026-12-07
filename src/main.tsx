@@ -271,6 +271,8 @@ import "./styles.css";
 import "./theme-refresh.css";
 import "../collaboration/shared/ui-tokens.css";
 import "../collaboration/shared/operational-ui.css";
+import loginBackgroundVideoUrl from "./assets/login-bg.mp4";
+import loginBackgroundPosterUrl from "./assets/login-poster.jpg";
 
 const ContainerLoadingPage = React.lazy(() => import("./container-loading/ContainerLoadingPage"));
 const HermesAgentWorkspace = React.lazy(() => import("./hermes/HermesAgentWorkspace").then((module) => ({ default: module.HermesAgentWorkspace })));
@@ -2719,7 +2721,7 @@ function LoginButton({
       {open ? (
         <section className="login-screen" role="dialog" aria-modal="true" aria-labelledby="login-page-title" onKeyDown={handleLoginPageKeyDown}>
           <div className="login-stage" ref={stageRef} aria-hidden="true">
-            <video className="login-stage-video" ref={videoRef} src="/login-bg.mp4" poster="/login-poster.jpg" muted loop playsInline preload="auto" />
+            <video className="login-stage-video" ref={videoRef} src={loginBackgroundVideoUrl} poster={loginBackgroundPosterUrl} muted loop playsInline preload="auto" />
             <div className="login-stage-glow" ref={glowRef} />
             <canvas ref={canvasRef} />
             <div className="login-stage-scrim" />
