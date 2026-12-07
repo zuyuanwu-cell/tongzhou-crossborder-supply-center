@@ -12,6 +12,12 @@ const PHASE_LABELS = {
 const ARRIVAL_PHASES = new Set(["in_transit", "signing", "signed", "receiving", "received"]);
 const PACKING_REQUEST_STATES = new Set(["accepted", "in_progress", "purchasing", "warehouse_inspection", "inspection_review", "inventory_ready", "waiting_shipment", "wms_created"]);
 
+export function canUseSubmittedPacking(request, providerId) {
+  return request.status === "submitted" && (providerId === "yunwms_ru" || (
+    providerId === "sea_wms" && request.sourceType === "offline_final_packing" && Boolean(request.sourceRef)
+  ));
+}
+
 function packingData(row) {
   const value = JSON.parse(row.packing_json || "{}");
   return value && typeof value === "object" ? value : {};
@@ -81,7 +87,7 @@ export function applyPackingFlow(store, request, context) {
   const row = packingRow(store, request.id);
   if (!row) return null;
   const packing = packingData(row);
-  if (request.status === "submitted" && packing.providerId !== "yunwms_ru") return null;
+  if (request.status === "submitted" && !canUseSubmittedPacking(request, packing.providerId)) return null;
   const yun = packing.providerId === "yunwms_ru";
   const pushed = row.status === "pushed" && Boolean(row.wms_order_no);
   const pending = ["pushing", "needs_manual_check"].includes(row.status);

@@ -341,6 +341,39 @@ try {
   assert.equal(cancelledWms.packingFlow.phase, "cancelled");
   assert.equal(cancelledWms.lifecycleActions.cancel.enabled, true);
   assert.equal(pushes.length, attempts);
+  const newRequestInput = {
+    project, destinationCountry: "印度尼西亚", destinationWarehouseId: warehouseId, destinationWarehouseName: "印尼测试仓",
+    expectedArrivalAt: "2026-12-30", reason: "线下已装箱", submit: true,
+    lines: [{ sku: "PACK-A", productName: "商品 A", requestedQty: 89 }, { sku: "PACK-B", productName: "商品 B", requestedQty: 20 }],
+  };
+  const makeSubmitted = data => call("/api/stockup/collaboration/requests", { auth: admin, method: "POST", data, status: 201 });
+  const ordinary = await makeSubmitted(newRequestInput);
+  const ordinaryState = await call(agentPath(ordinary), { auth: writer });
+  const ordinarySave = await call(agentPath(ordinary), { auth: writer, method: "POST", data: { ...input(ordinaryState), dryRun: true }, status: 409 });
+  assert.equal(ordinarySave.code, "packing_request_state");
+
+  const offline = await makeSubmitted({
+    ...newRequestInput, sourceType: "offline_final_packing", sourceRef: "CARGO-22", sourceSnapshot: { boxMark: "EXAMPLE-MARK" },
+  });
+  const offlineState = await call(agentPath(offline), { auth: writer });
+  const offlineInput = input(offlineState, { carrier: "测试货代", trackingNo: "CARGO-22" });
+  const mismatchedSource = await call(agentPath(offline), { auth: writer, method: "POST", data: { ...offlineInput, trackingNo: "OTHER", dryRun: true }, status: 409 });
+  assert.equal(mismatchedSource.code, "packing_source_mismatch");
+  const mismatchedLines = await call(agentPath(offline), { auth: writer, method: "POST", data: { ...offlineInput, lines: offlineInput.lines.slice(0, 1), dryRun: true }, status: 409 });
+  assert.equal(mismatchedLines.code, "packing_offline_lines_mismatch");
+  const offlineSaved = await call(agentPath(offline), { auth: writer, method: "POST", data: offlineInput, key: "offline-final-review", status: 201 });
+  assert.equal((await call(baseRequest(offline), { auth: admin })).request.packingFlow.phase, "review");
+  wmsMode = "success";
+  const offlinePush = await call(uiPath(offline) + "/wms-order", { auth: admin, method: "POST", data: { confirmed: true, expectedDraftVersion: offlineSaved.draft.version } });
+  assert.equal(offlinePush.draft.providerId, "sea_wms");
+  assert.equal(offlinePush.draft.wmsOrderNo, "SEA-FIXTURE-001");
+  assert.equal(pushes.at(-1).trackingNo, "CARGO-22");
+  assert.match(pushes.at(-1).customerNote, /EXAMPLE-MARK/);
+  const offlineReadback = (await call(baseRequest(offline), { auth: admin })).request;
+  assert.equal(offlineReadback.status, "wms_created");
+  assert.equal(offlineReadback.version, offlineState.requestVersion + 1);
+  assert.equal(offlineReadback.routePlanVersion, 0);
+  assert.deepEqual(offlineReadback.shipments, []);
   console.log("Agent packing draft preview, scope, WMS preflight, reconciliation and duplicate prevention passed.");
 } finally {
   releasePush?.();

@@ -3,7 +3,7 @@ import { hasPermission } from "./access-control.js";
 import { buildSeaStockupItems, warehouseStockupCreateCapability } from "./wms-adapters.js";
 
 import { STOCKUP_PACKING_DRAFT_SCOPE } from "./agent-api-keys.js";
-import { updatePackingWmsProgress } from "./stockup-packing-progress.js";
+import { canUseSubmittedPacking, updatePackingWmsProgress } from "./stockup-packing-progress.js";
 export const STOCKUP_PACKING_EDIT_PERMISSIONS = ["stockup_execution_update", "stockup_execution_manage", "stockup_workflow_manage", "stockup_shipment_update"];
 const PUSH_PERMISSIONS = ["stockup_execution_manage", "stockup_workflow_manage", "stockup_shipment_update"];
 const OPEN_STATUSES = new Set(["accepted", "in_progress", "purchasing", "warehouse_inspection", "inspection_review", "inventory_ready", "waiting_shipment"]);
@@ -141,7 +141,7 @@ export function createStockupPackingDraftApi({ store, getRequest, listProducts, 
     if (!["sea_wms", "yunwms_ru"].includes(connection.providerId)) {
       fail("该仓库暂不支持按最终发货表建单。", "packing_warehouse_unsupported", 409);
     }
-    if (request.status === "submitted" && connection.providerId !== "yunwms_ru") {
+    if (request.status === "submitted" && !canUseSubmittedPacking(request, connection.providerId)) {
       fail("请先受理该备货需求。", "packing_request_state", 409);
     }
     if (!warehouseStockupCreateCapability(connection).configured) {
@@ -194,10 +194,18 @@ export function createStockupPackingDraftApi({ store, getRequest, listProducts, 
         change: !requestQty ? "added" : line.quantity === requestQty ? "same" : "changed" };
     });
     const omitted = [...requestBySku.values()];
+    if (connection.providerId === "sea_wms" && request.status === "submitted") {
+      if (parsed.trackingNo !== request.sourceRef || parsed.transportMode !== "海运") {
+        fail("海运最终发货表的运单号必须与备货单来源一致。", "packing_source_mismatch", 409);
+      }
+      if (omitted.length || lines.some((line) => line.change !== "same")) {
+        fail("新建线下发货备货单的 SKU 和数量必须与最终发货表一致。", "packing_offline_lines_mismatch", 409);
+      }
+    }
     const boxes = buildSeaStockupItems({ lines });
     const packing = {
       source: parsed.source, transportMode: parsed.transportMode, carrier: parsed.carrier, trackingNo: parsed.trackingNo,
-      requestNo: request.requestNo, ...(connection.providerId === "yunwms_ru" ? { providerId: connection.providerId } : {}),
+      requestNo: request.requestNo, providerId: connection.providerId,
       destinationWarehouseName: request.destinationWarehouseName, destinationWarehouseId: request.destinationWarehouseId,
       lines, omitted, stats: { skuCount: lines.length, cartonCount: boxes.length, quantity: lines.reduce((sum, line) => sum + line.quantity, 0) },
     };
@@ -224,7 +232,7 @@ export function createStockupPackingDraftApi({ store, getRequest, listProducts, 
     store.transaction(() => {
       store.run("UPDATE stockup_packing_drafts SET status=?,wms_order_no=?,packing_json=?,updated_by=?,updated_at=? WHERE request_id=?",
         [status, orderNo, JSON.stringify(packing), context.auth.user.id, now, request.id]);
-      if (status === "pushed" && (OPEN_STATUSES.has(request.status) || (request.status === "submitted" && packing.providerId === "yunwms_ru"))) {
+      if (status === "pushed" && (OPEN_STATUSES.has(request.status) || canUseSubmittedPacking(request, packing.providerId))) {
         store.run("UPDATE stockup_requests SET status='wms_created',journey_stage='shipment_planning',version=version+1,updated_at=? WHERE id=? AND version=?",
           [now, request.id, request.version]);
       }
@@ -292,7 +300,7 @@ export function createStockupPackingDraftApi({ store, getRequest, listProducts, 
     try {
       created = await createWmsOrder(verified.connection, {
         referenceNo: draft.referenceNo,
-        customerNote: "同舟中台最终发货表 " + request.requestNo,
+        customerNote: ["同舟中台最终发货表 " + request.requestNo, request.sourceType === "offline_final_packing" ? request.sourceSnapshot?.boxMark : ""].filter(Boolean).join(" · "),
         transportMode: draft.transportMode, carrier: draft.carrier, trackingNo: draft.trackingNo, eta: request.expectedArrivalAt, lines: draft.lines,
       });
       if (!created?.orderNo) throw new Error("Missing WMS order number");
