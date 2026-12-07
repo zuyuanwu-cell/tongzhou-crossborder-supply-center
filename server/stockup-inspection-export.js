@@ -1,3 +1,4 @@
+import { Resvg } from "@resvg/resvg-js";
 import { strToU8, zipSync } from "fflate";
 import { openTrustedProductImage } from "./stockup-dispatch-documents.js";
 
@@ -55,6 +56,17 @@ function imageSize(bytes) {
   return null;
 }
 
+function workbookThumbnail(bytes, size) {
+  const scale = Math.min(1, 164 / size.width, 130 / size.height);
+  if (scale === 1 && bytes.length <= 32 * 1024) return { ...size, bytes };
+  const width = Math.max(1, Math.round(size.width * scale));
+  const height = Math.max(1, Math.round(size.height * scale));
+  const format = size.extension === "jpg" ? "jpeg" : "png";
+  const content = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><image width="${width}" height="${height}" href="data:image/${format};base64,${bytes.toString("base64")}"/></svg>`;
+  const rendered = new Resvg(content).render();
+  return { extension: "png", width, height, bytes: rendered.asPng() };
+}
+
 async function readImage(url, signal) {
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -96,9 +108,11 @@ async function collectImages(lines, loadImage) {
           cache.set(url, Promise.resolve().then(() => loadImage(url, timeout)).then((image) => {
             const bytes = image ? Buffer.from(image) : null;
             const size = bytes && bytes.length <= maxImageBytes ? imageSize(bytes) : null;
-            if (!size?.width || !size.height || size.width * size.height > 24_000_000 || totalBytes + bytes.length > maxWorkbookImageBytes) return null;
-            totalBytes += bytes.length;
-            return { ...size, bytes };
+            if (!size?.width || !size.height || size.width * size.height > 24_000_000) return null;
+            const thumbnail = workbookThumbnail(bytes, size);
+            if (totalBytes + thumbnail.bytes.length > maxWorkbookImageBytes) return null;
+            totalBytes += thumbnail.bytes.length;
+            return thumbnail;
           }).catch(() => null));
         }
         const image = await cache.get(url);
