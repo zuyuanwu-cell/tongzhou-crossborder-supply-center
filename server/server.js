@@ -613,7 +613,8 @@ const safeClientIp = req => loginAudit.requestMetadata(req).clientIp || "unknown
 const catalogShareApi = createCatalogShareApi({
   store: catalogShareStore, getAuth, listProducts: () => cachedProducts.catalog || [],
   parseBody: parseRequestBody, sendJson, logAction: appendActionLog, clientIp: safeClientIp,
-  secure: isProductionRuntime, serveImage: privateCatalogImages.servePrivate,
+  secure: isProductionRuntime,
+  serveImage: (req, res, url, authorize) => privateCatalogImages.servePrivate(req, res, url, authorize, { thumbnail: true }),
 });
 if (loginAudit.importedIds.length) {
   const imported = new Set(loginAudit.importedIds);
@@ -4218,8 +4219,16 @@ function catalogImagePath(product, field) {
   return product[field] && privateCatalogImages.previewUrl(product[field]) ? catalogImagePrefix + catalogMediaKey(product, field) : "";
 }
 
-function protectCatalogImages(product) {
-  return { ...product, imageUrl: catalogImagePath(product, "imageUrl"), qualificationImageUrl: catalogImagePath(product, "qualificationImageUrl") };
+function catalogProductImages(product, auth) {
+  const source = auth.user && privateCatalogImages.previewUrl(product.imageUrl);
+  const imageUrl = source && hasFreshProviderImageUrl(source) ? source : catalogImagePath(product, "imageUrl");
+  return { ...product, imageUrl, qualificationImageUrl: catalogImagePath(product, "qualificationImageUrl") };
+}
+
+function hasFreshProviderImageUrl(source) {
+  const url = new URL(source);
+  const expiry = Number(url.searchParams.get("e")) * 1000;
+  return expiry > Date.now() + 120_000 && Boolean(url.searchParams.get("token"));
 }
 
 const catalogImageScopes = new WeakMap();
@@ -5916,7 +5925,8 @@ function compactProductBase(product) {
 
 function productResponsePayload(payload, auth, mode = "list") {
   const result = filterProductPayload(payload, auth);
-  const filtered = { ...result, catalog: result.catalog.map(protectCatalogImages), productBase: result.productBase.map(protectCatalogImages) };
+  const filtered = { ...result, catalog: result.catalog.map(product => catalogProductImages(product, auth)),
+    productBase: result.productBase.map(product => catalogProductImages(product, auth)) };
   if (mode === "detail") return filtered;
   const { warehouseOnlyInventory: _warehouseOnlyInventory, ...compactFiltered } = filtered;
   return {

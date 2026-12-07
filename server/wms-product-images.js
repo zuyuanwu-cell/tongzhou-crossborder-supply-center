@@ -1,9 +1,12 @@
 import { createHmac } from "node:crypto";
 import { createReadStream, existsSync, mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { readFile, rename, writeFile } from "node:fs/promises";
 import { fetch } from "undici";
+import { imageDimensions, renderRasterThumbnail } from "./raster-thumbnail.js";
 
 const maxImageBytes = 10 * 1024 * 1024;
+const thumbnailSide = 384;
 const imagePath = "/api/wms/product-attribute-images/";
 const mimeByExtension = { jpg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif" };
 
@@ -75,16 +78,46 @@ export function createWmsProductImages({ directory, publicOrigin, secret, fetchI
     return existing(key);
   }
 
-  async function servePrivate(req, res, value, authorize) {
+  const resizing = new Map();
+  const resizeLanes = [Promise.resolve(), Promise.resolve(), Promise.resolve()];
+  let nextLane = 0;
+
+  async function thumbnailFile(path, type) {
+    if (type !== "jpg" && type !== "png") return null;
+    const target = path + ".preview-" + thumbnailSide + ".png";
+    if (existsSync(target)) return target;
+    if (resizing.has(path)) return resizing.get(path);
+    const lane = nextLane;
+    nextLane = (nextLane + 1) % resizeLanes.length;
+    const work = resizeLanes[lane].then(async () => {
+      const original = await readFile(path);
+      const size = imageDimensions(original);
+      if (!size || (size.width <= thumbnailSide && size.height <= thumbnailSide)) return null;
+      const preview = await renderRasterThumbnail(original, size, thumbnailSide);
+      if (!preview || preview.length >= original.length) return null;
+      const temporary = target + "." + process.pid + ".tmp";
+      await writeFile(temporary, preview, { mode: 0o600 });
+      await rename(temporary, target);
+      return target;
+    }).catch(() => null).finally(() => resizing.delete(path));
+    resizeLanes[lane] = work;
+    resizing.set(path, work);
+    return work;
+  }
+
+  async function servePrivate(req, res, value, authorize, { thumbnail = false } = {}) {
     let location;
     try { location = await publish(value); }
     catch { return false; }
     if (!authorize()) return false;
     const filename = new URL(location).pathname.slice(imagePath.length);
     const type = filename.split(".")[1];
-    const path = resolve(directory, filename);
+    const originalPath = resolve(directory, filename);
+    const preview = thumbnail ? await thumbnailFile(originalPath, type) : null;
+    if (!authorize()) return false;
+    const path = preview || originalPath;
     res.writeHead(200, {
-      "Content-Type": mimeByExtension[type],
+      "Content-Type": preview ? "image/png" : mimeByExtension[type],
       "Content-Length": statSync(path).size,
       "Cache-Control": "private, no-store",
       "X-Content-Type-Options": "nosniff",

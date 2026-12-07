@@ -1,4 +1,5 @@
 import { Resvg } from "@resvg/resvg-js";
+import { imageDimensions } from "./raster-thumbnail.js";
 import { strToU8, zipSync } from "fflate";
 import { openTrustedProductImage } from "./stockup-dispatch-documents.js";
 
@@ -34,26 +35,6 @@ function cell(value, index, row, style) {
   const open = '<c r="' + columnName(index) + row + '" s="' + style + '"';
   if (typeof value === "number" && Number.isFinite(value)) return open + "><v>" + value + "</v></c>";
   return open + ' t="inlineStr"><is><t xml:space="preserve">' + xml(value) + "</t></is></c>";
-}
-
-function imageSize(bytes) {
-  if (bytes.length >= 24 && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) {
-    return { extension: "png", width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
-  }
-  if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
-  for (let offset = 2; offset + 9 < bytes.length;) {
-    if (bytes[offset] !== 0xff) return null;
-    const marker = bytes[offset + 1];
-    if (marker === 0xff) { offset += 1; continue; }
-    if (marker === 0xda || marker === 0xd9) return null;
-    const length = bytes.readUInt16BE(offset + 2);
-    if (length < 2 || offset + 2 + length > bytes.length) return null;
-    if ([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf].includes(marker) && length >= 8) {
-      return { extension: "jpg", width: bytes.readUInt16BE(offset + 7), height: bytes.readUInt16BE(offset + 5) };
-    }
-    offset += 2 + length;
-  }
-  return null;
 }
 
 function workbookThumbnail(bytes, size) {
@@ -107,7 +88,7 @@ async function collectImages(lines, loadImage) {
         if (!cache.has(url)) {
           cache.set(url, Promise.resolve().then(() => loadImage(url, timeout)).then((image) => {
             const bytes = image ? Buffer.from(image) : null;
-            const size = bytes && bytes.length <= maxImageBytes ? imageSize(bytes) : null;
+            const size = bytes && bytes.length <= maxImageBytes ? imageDimensions(bytes) : null;
             if (!size?.width || !size.height || size.width * size.height > 24_000_000) return null;
             const thumbnail = workbookThumbnail(bytes, size);
             if (totalBytes + thumbnail.bytes.length > maxWorkbookImageBytes) return null;

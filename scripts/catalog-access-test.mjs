@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCatalogShareStore } from "../server/catalog-share.js";
 import { createWmsProductImages } from "../server/wms-product-images.js";
+import { imageDimensions } from "../server/raster-thumbnail.js";
+import { Resvg } from "@resvg/resvg-js";
 
 const directory = mkdtempSync(join(tmpdir(), "tongzhou-catalog-access-"));
 const baseCatalog = [
@@ -14,8 +16,8 @@ const baseCatalog = [
     imageUrl: "https://files.jiandaoyun.com/example-one.png", distributionPrice: 15000, distributionCurrency: "IDR", directPrice: 12, distributionCost: 10,
     stockQty: 50, warehouseBreakdown: [{ warehouseName: "internal" }], raw: { restricted: true }, qualificationImageUrl: "https://files.jiandaoyun.com/private-test.png" },
   { id: "2", sku: "DEMO-2", channel: "分销", name: "Test product 2", country: "MY",
-    imageUrl: "https://files.jiandaoyun.com/example-two.png", distributionPrice: 8, distributionCurrency: "MYR" },
-  { id: "3", sku: "INTERNAL-3", channel: "直营", name: "Internal-only", country: "MY", imageUrl: "https://files.jiandaoyun.com/example-three.png" },
+    imageUrl: "https://files.jiandaoyun.com/example-two.png?token=test&" + new URLSearchParams({ e: String(Math.floor(Date.now() / 1000) + 3600) }), distributionPrice: 8, distributionCurrency: "MYR" },
+  { id: "3", sku: "INTERNAL-3", channel: "直营", name: "Internal-only", country: "MY", imageUrl: "https://files.jiandaoyun.com/example-three.png?token=expired&e=100" },
 ];
 
 let child;
@@ -46,6 +48,17 @@ try {
   assert.equal(response.status, 200);
   assert.equal(response.headers["Cache-Control"], "private, no-store");
   assert.equal(await media.servePrivate({ method: "HEAD" }, response, "https://example.test/file", () => true), false);
+
+  const sampleImage = new Resvg('<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1200"><rect width="1600" height="1200" fill="teal"/></svg>').render().asPng();
+  const thumbDirectory = join(directory, "media-thumbnails");
+  const thumbMedia = createWmsProductImages({ directory: thumbDirectory, publicOrigin: storeOptions.origin, secret: storeOptions.secret,
+    fetchImage: async () => new Response(sampleImage) });
+  let checks = 0;
+  assert.equal(await thumbMedia.servePrivate({ method: "HEAD" }, response, target, () => ++checks === 1, { thumbnail: true }), false);
+  assert.equal(await thumbMedia.servePrivate({ method: "HEAD" }, response, target, () => true, { thumbnail: true }), true);
+  assert(Number(response.headers["Content-Length"]) < sampleImage.length / 5);
+  const preview = readFileSync(join(thumbDirectory, thumbMedia.sourceKey(target) + ".png.preview-384.png"));
+  assert.deepEqual(imageDimensions(preview), { extension: "png", width: 384, height: 288 });
 
   const available = createServer();
   available.listen(0, "127.0.0.1");
@@ -95,6 +108,9 @@ try {
   const first = adminProducts.catalog.find(item => item.sku === "DEMO-1");
   assert(first.imageUrl.startsWith("/api/catalog-images/"));
   await read(first.imageUrl, {}, 401);
+  const signed = adminProducts.catalog.find(item => item.sku === "DEMO-2");
+  assert.equal(signed.imageUrl, baseCatalog[1].imageUrl);
+  assert(adminProducts.catalog.find(item => item.sku === "INTERNAL-3").imageUrl.startsWith("/api/catalog-images/"));
   await read("/api/products", { token: "expired-or-invalid" }, 401);
   const [viewer] = await read("/api/users", { method: "POST", token, body: { username: "formal-distributor", password: "distributor-test-password", displayName: "Distributor", role: "distributor" } }, 202);
   assert(viewer.user || viewer.users);
@@ -133,6 +149,8 @@ try {
   assert.deepEqual(priced.products.map(item => item.sku), ["DEMO-1", "DEMO-2"]);
   assert.equal(priced.products[0].distributionPrice, 15000);
   assert.equal(priced.products[0].distributionCurrency, "IDR");
+  assert(priced.products[1].imageUrl.startsWith(all.path + "images/"));
+  assert(!JSON.stringify(priced).includes("files.jiandaoyun.com"));
   assert(!("distributionCost" in priced.products[0]));
   await read("/api/admin/catalog-shares/" + selected.id, { method: "DELETE", token });
   await read(selected.path + "products", { cookie }, 404);
