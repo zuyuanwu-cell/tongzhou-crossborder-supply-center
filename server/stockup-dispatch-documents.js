@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { deflateSync, inflateSync } from "node:zlib";
+import { fetch } from "undici";
 
 const MM_TO_PT = 72 / 25.4;
 const PRODUCT_IMAGE_HOSTS = new Set(["files.jiandaoyun.com"]);
@@ -13,7 +14,7 @@ function ascii(value) {
 
 function utf16Hex(value) {
   const text = String(value ?? "");
-  let output = "FEFF";
+  let output = "";
   for (let index = 0; index < text.length; index += 1) output += text.charCodeAt(index).toString(16).padStart(4, "0").toUpperCase();
   return output;
 }
@@ -53,7 +54,7 @@ function pdfBuffer(pages, width, height) {
   const add = (body) => { objects.push(body); return objects.length; };
   const catalogId = add("");
   const pagesId = add("");
-  const cidFontId = add("<< /Type /Font /Subtype /CIDFontType0 /BaseFont /SimHei /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> >>");
+  const cidFontId = add("<< /Type /Font /Subtype /CIDFontType0 /BaseFont /SimHei /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> /DW 1000 /W [1 95 550] >>");
   const fontId = add(`<< /Type /Font /Subtype /Type0 /BaseFont /SimHei /Encoding /UniGB-UCS2-H /DescendantFonts [${cidFontId} 0 R] >>`);
   const pageIds = [];
   for (const sourcePage of pages) {
@@ -194,14 +195,26 @@ function imageToPdfImage(buffer) {
   return pngToPdfImage(buffer) || jpegToPdfImage(buffer);
 }
 
+export async function openTrustedProductImage(url, signal) {
+  let parsed = new URL(String(url));
+  for (let hop = 0; hop < 3; hop += 1) {
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port || !PRODUCT_IMAGE_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+    const response = await fetch(parsed, { signal, redirect: "manual" });
+    if (response.status < 300 || response.status >= 400) return response;
+    const location = response.headers.get("location");
+    await response.body?.cancel();
+    if (!location) return null;
+    parsed = new URL(location, parsed);
+  }
+  return null;
+}
+
 async function defaultImageLoader(url) {
-  const parsed = new URL(String(url));
-  if (parsed.protocol !== "https:" || !PRODUCT_IMAGE_HOSTS.has(parsed.hostname.toLowerCase())) return null;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8_000);
   try {
-    const response = await fetch(parsed, { signal: controller.signal, redirect: "follow" });
-    if (!response.ok) return null;
+    const response = await openTrustedProductImage(url, controller.signal);
+    if (!response?.ok) return null;
     const declared = Number(response.headers.get("content-length") || 0);
     if (declared > MAX_IMAGE_BYTES) return null;
     const buffer = Buffer.from(await response.arrayBuffer());
@@ -351,6 +364,97 @@ function markPages(shipment) {
     return { content: commands.join("\n"), images: [] };
   });
   return { pages, width, height };
+}
+
+function requestPdfText(value, maxWidth) {
+  const lines = [];
+  let line = "";
+  let width = 0;
+  for (const char of String(value ?? "").replace(/\s+/g, " ").trim() || "-") {
+    const next = /^[\x20-\x7e]$/.test(char) ? 0.58 : 1;
+    if (width + next > maxWidth) {
+      lines.push(line);
+      line = "";
+      width = 0;
+    }
+    line += char;
+    width += next;
+  }
+  lines.push(line);
+  return lines;
+}
+
+function requestPdfDate(value, time = false) {
+  const date = new Date(value || "");
+  if (!Number.isFinite(date.getTime())) return "-";
+  return date.toLocaleString("zh-CN", {
+    timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit",
+    ...(time ? { hour: "2-digit", minute: "2-digit", hourCycle: "h23" } : {}),
+  });
+}
+
+export function buildStockupRequestPdf(request, exportedAt = new Date()) {
+  const width = 210 * MM_TO_PT;
+  const height = 297 * MM_TO_PT;
+  const margin = 32;
+  const tableTop = height - 178;
+  const columns = [margin, 62, 182, 348, 463, 526, width - margin];
+  const pages = [];
+  const meta = [
+    ["备货单号", request.requestNo],
+    ["项目组", request.project],
+    ["目的仓", request.destinationWarehouseName || request.destinationCountry],
+    ["国内集货仓", request.consolidationWarehouseName],
+    ["提交时间", requestPdfDate(request.submittedAt || request.createdAt, true)],
+    ["预计到仓", requestPdfDate(request.expectedArrivalAt)],
+  ];
+  function newPage() {
+    const commands = [
+      fillRectCommand(0, height - 74, width, 74, [0.03, 0.19, 0.39]),
+      fillRectCommand(margin, height - 55, 5, 34, [1, 0.34, 0.06]),
+      textCommand("同舟供应链", margin + 15, height - 28, 9, [0.75, 0.88, 1]),
+      textCommand("备货单", margin + 15, height - 54, 20, [1, 1, 1]),
+    ];
+    meta.forEach(([label, value], index) => {
+      const x = margin + (index % 2) * 270;
+      const y = height - 96 - Math.floor(index / 2) * 23;
+      commands.push(textCommand(label, x, y, 8.5, [0.29, 0.39, 0.52]));
+      const lines = requestPdfText(value, 21);
+      commands.push(textCommand(lines.length > 1 ? lines[0] + "…" : lines[0], x + 62, y, 9.5));
+    });
+    commands.push(fillRectCommand(margin, tableTop - 22, width - 2 * margin, 22, [0.89, 0.94, 0.99]));
+    ["序号", "SKU", "产品名称", "规格", "需求数量", "单位"].forEach((label, index) => {
+      commands.push(textCommand(label, columns[index] + 5, tableTop - 15, 8.5));
+    });
+    return commands;
+  }
+
+  let commands = newPage();
+  let rowTop = tableTop - 22;
+  request.lines.forEach((line, index) => {
+    const fields = [index + 1, line.sku, line.productName, line.specification, line.requestedQty, line.unit];
+    const cells = fields.map((field, i) => requestPdfText(field, (columns[i + 1] - columns[i] - 10) / 8.5));
+    const rowHeight = Math.max(25, 10 + Math.max(...cells.map((cell) => cell.length)) * 12);
+    if (rowTop - rowHeight < 65 && rowTop < tableTop - 22) {
+      pages.push(commands);
+      commands = newPage();
+      rowTop = tableTop - 22;
+    }
+    if (index % 2 === 1) commands.push(fillRectCommand(margin, rowTop - rowHeight, width - 2 * margin, rowHeight, [0.97, 0.98, 1]));
+    cells.forEach((cell, i) => {
+      cell.forEach((text, position) => commands.push(textCommand(text, columns[i] + 5, rowTop - 15 - position * 12, 8.5)));
+    });
+    rowTop -= rowHeight;
+    commands.push(lineCommand(margin, rowTop, width - margin, rowTop));
+  });
+  pages.push(commands);
+
+  return pdfBuffer(pages.map((page, index) => [
+    ...page,
+    lineCommand(margin, 53, width - margin, 53),
+    textCommand("导出时间 " + requestPdfDate(exportedAt, true) + " 北京时间", margin, 36, 8.5),
+    textCommand("第 " + (index + 1) + " / " + pages.length + " 页", width - 93, 36, 8.5),
+  ].join("\n")), width, height);
 }
 
 function savePdf(directory, fileName, pdf, snapshot) {

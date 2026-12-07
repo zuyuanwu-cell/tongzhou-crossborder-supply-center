@@ -6203,6 +6203,25 @@ export function fetchStockupDispatchDocuments(shipmentId: string) {
   return requestJson<{ ok: boolean; shipmentId: string; currentVersion: number; documents: StockupDispatchDocument[] }>(`/api/stockup/collaboration/shipments/${encodeURIComponent(shipmentId)}/documents`);
 }
 
+export async function downloadStockupDocument(
+  source: "requests" | "warehouse-work-orders",
+  id: string,
+  format: "request.pdf" | "inspection-template.xlsx",
+  documentNo: string,
+) {
+  const response = await fetch(`${API_BASE}/api/stockup/collaboration/${source}/${encodeURIComponent(id)}/${format}`, { headers: authHeaders() });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new Error(error.message || "备货文件下载失败。");
+  }
+  const url = URL.createObjectURL(await response.blob());
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `${documentNo}-${format === "request.pdf" ? "备货单.pdf" : "国内仓验收录入表.xlsx"}`;
+  anchor.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export async function downloadStockupDispatchDocument(document: StockupDispatchDocument) {
   const response = await fetch(`${API_BASE}/api/stockup/collaboration/dispatch-documents/${encodeURIComponent(document.id)}/download`, { headers: authHeaders() });
   if (!response.ok) throw new Error("发运文件下载失败。");

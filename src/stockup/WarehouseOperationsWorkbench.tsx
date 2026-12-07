@@ -28,6 +28,7 @@ import {
 } from "../api";
 import { fetchCollaborationTaskOptions, type CollaborationTaskOptions } from "../warehouse-collaboration-task-api";
 import type { StockupRequest, StockupWarehouseDashboard, StockupWarehouseWorkOrder } from "./types";
+import { StockupExportActions } from "./StockupExportActions";
 
 type Props = {
   requests: StockupRequest[];
@@ -375,6 +376,7 @@ export function WarehouseOperationsWorkbench({ requests, canManage, canCost, ini
 
     {selected ? <div className="sc-drawer-backdrop"><aside className="sc-drawer sc-warehouse-detail-drawer">
       <header className="sc-drawer-head"><div><span className="sc-eyebrow"><i /> {selected.workOrderNo}</span><h2>{selected.domesticWarehouseName}</h2><p>{selected.requestNo} · {selected.project || "备货作业"}</p></div><button className="sc-icon-button" onClick={() => setSelected(null)}><X size={19} /></button></header>
+      <StockupExportActions source="warehouse-work-orders" id={selected.id} documentNo={selected.workOrderNo} hasLines={selected.lines.length > 0} />
       <div className="sc-drawer-scroll">
         {selected.packingHistory ? <p className="sc-alert" role="status">该需求已走最终发货表流程。以下为原国内仓工单记录。</p> : null}
         <div className="sc-detail-summary"><article><small>工单状态</small><b><i className={`sc-wo-status is-${selected.status}`}>{statusLabels[selected.status] || selected.status}</i></b></article><article><small>预计 / 良品</small><b>{fmtQty(selected.expectedQty)} / {fmtQty(selected.goodQty)}</b></article><article><small>去向已分配</small><b>{fmtQty(selected.allocatedQty)}</b></article><article><small>仓内费用</small><b>{fmtMoney(selected.expenseTotalCny)}</b></article></div>

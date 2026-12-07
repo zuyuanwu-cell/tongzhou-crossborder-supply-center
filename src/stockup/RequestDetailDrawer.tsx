@@ -8,6 +8,7 @@ import { RouteConfirmationPanel } from "./RouteConfirmationPanel";
 import { OutsourcingLinkPanel } from "./OutsourcingLinkPanel";
 import { AddRequestProductsPanel } from "./AddRequestProductsPanel";
 import { StockupPackingDraftPanel } from "./StockupPackingDraftPanel";
+import { StockupExportActions } from "./StockupExportActions";
 
 type Props = {
   request: StockupRequest;
@@ -175,6 +176,7 @@ export function RequestDetailDrawer({ request, canAccept, canExecute, canWarehou
           <div><span className="sc-eyebrow">REQUEST JOURNEY</span><h2>{request.requestNo}</h2><p>{request.project} · {request.destinationWarehouseName}</p></div>
           <button className="sc-icon-button" type="button" aria-label="关闭需求详情" onClick={onClose}><X size={20} /></button>
         </header>
+        <StockupExportActions source="requests" id={request.id} documentNo={request.requestNo} hasLines={request.lines.length > 0} />
         {error ? <div className="sc-alert sc-alert-danger">{error}</div> : null}
         <div className="sc-drawer-scroll">
           <section className="sc-journey-hero">

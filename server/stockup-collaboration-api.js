@@ -1,5 +1,7 @@
 import { hasPermission } from "./access-control.js";
 import { readFileSync } from "node:fs";
+import { buildStockupRequestPdf } from "./stockup-dispatch-documents.js";
+import { buildStockupInspectionWorkbook } from "./stockup-inspection-export.js";
 
 function sendJson(res, status, payload) {
   res.writeHead(status, {
@@ -9,6 +11,18 @@ function sendJson(res, status, payload) {
     "Access-Control-Allow-Headers": "Content-Type,Authorization,Idempotency-Key",
   });
   res.end(JSON.stringify(payload));
+}
+
+function sendStockupFile(res, file, name, contentType) {
+  res.writeHead(200, {
+    "Content-Type": contentType,
+    "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
+    "Content-Length": file.length,
+    "Access-Control-Allow-Origin": "*",
+    "Cache-Control": "private, no-store",
+    "X-Content-Type-Options": "nosniff",
+  });
+  res.end(file);
 }
 
 function readBody(req) {
@@ -67,7 +81,20 @@ export function collaborationIsoDateTime(value) {
   return new Date(timestamp).toISOString();
 }
 
-export function createStockupCollaborationApi({ service, getAuth, appendActionLog = () => {}, notifyRequestSubmitted = async () => ({ status: "skipped", message: "未配置企业微信通知服务" }), notifyRequestProgress = async () => ({ status: "skipped", message: "未配置企业微信进度通知服务" }), listWarehouses = () => [], listProjectTeams = () => [], listProducts = () => ({ ok: true, total: 0, products: [] }), listDomesticWarehouses = () => ({ ok: true, warehouses: [] }), getDomesticAvailability = () => ({ ok: true, items: [] }), getDomesticAvailabilitySummary = () => ({ ok: true, items: [] }), createDomesticOutbound = () => null, publishWarehouseTask = async () => { throw Object.assign(new Error("伙伴协同桥接尚未配置。"), { statusCode: 503 }); }, publishStockupTransferTask = async () => { throw Object.assign(new Error("跨仓调拨协同桥接尚未配置。"), { statusCode: 503 }); }, generateDispatchDocuments = async () => { throw Object.assign(new Error("发运 PDF 服务尚未配置。"), { statusCode: 503 }); }, previewWarehouseDocument = async () => { throw Object.assign(new Error("仓库建单预览服务尚未配置。"), { statusCode: 503 }); }, createWarehouseDocument = async () => { throw Object.assign(new Error("仓库建单服务尚未配置。"), { statusCode: 503 }); }, cancelWarehouseDocument = async () => { throw Object.assign(new Error("仓库单据作废服务尚未配置。"), { statusCode: 503 }); } }) {
+export function createStockupCollaborationApi({ service, getAuth, appendActionLog = () => {}, notifyRequestSubmitted = async () => ({ status: "skipped", message: "未配置企业微信通知服务" }), notifyRequestProgress = async () => ({ status: "skipped", message: "未配置企业微信进度通知服务" }), listWarehouses = () => [], listProjectTeams = () => [], listProducts = () => ({ ok: true, total: 0, products: [] }), listDomesticWarehouses = () => ({ ok: true, warehouses: [] }), enrichInspectionExportLines = (lines) => lines.map((line) => ({ ...line, imageCandidates: line.imageUrl ? [line.imageUrl] : [] })), getDomesticAvailability = () => ({ ok: true, items: [] }), getDomesticAvailabilitySummary = () => ({ ok: true, items: [] }), createDomesticOutbound = () => null, publishWarehouseTask = async () => { throw Object.assign(new Error("伙伴协同桥接尚未配置。"), { statusCode: 503 }); }, publishStockupTransferTask = async () => { throw Object.assign(new Error("跨仓调拨协同桥接尚未配置。"), { statusCode: 503 }); }, generateDispatchDocuments = async () => { throw Object.assign(new Error("发运 PDF 服务尚未配置。"), { statusCode: 503 }); }, previewWarehouseDocument = async () => { throw Object.assign(new Error("仓库建单预览服务尚未配置。"), { statusCode: 503 }); }, createWarehouseDocument = async () => { throw Object.assign(new Error("仓库建单服务尚未配置。"), { statusCode: 503 }); }, cancelWarehouseDocument = async () => { throw Object.assign(new Error("仓库单据作废服务尚未配置。"), { statusCode: 503 }); } }) {
+  async function sendInspectionWorkbook(res, document) {
+    const isWorkOrder = Boolean(document.workOrderNo);
+    const lines = enrichInspectionExportLines(document.lines).map((line) => ({
+      ...line, quantity: isWorkOrder ? line.expectedQty : line.requestedQty,
+    }));
+    const workbook = await buildStockupInspectionWorkbook({
+      lines, requestNo: document.requestNo, workOrderNo: document.workOrderNo,
+      warehouseName: isWorkOrder ? document.domesticWarehouseName : document.consolidationWarehouseName,
+    });
+    sendStockupFile(res, workbook, `${document.workOrderNo || document.requestNo}-国内仓验收录入表.xlsx`,
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+  }
+
   async function publishStockupWorkOrder(workOrder, context, auth, idempotencyKey, { revision = false } = {}) {
     const dueAt = collaborationIsoDateTime(workOrder.expectedArrivalAt);
     const request = service.getRequest(workOrder.requestId, context);
@@ -344,6 +371,12 @@ export function createStockupCollaborationApi({ service, getAuth, appendActionLo
         sendJson(res, 200, result);
         return true;
       }
+      if ((match = suffix.match(/^\/warehouse-work-orders\/([^/]+)\/inspection-template\.xlsx$/)) && req.method === "GET") {
+        requireAny(auth, ["stockup_execution_view", "stockup_execution_update", "stockup_execution_manage", "stockup_workflow_manage"], "当前账号没有查看国内仓工单的权限。");
+        const workOrder = service.getWarehouseWorkOrder(decodeURIComponent(match[1]), context);
+        await sendInspectionWorkbook(res, workOrder);
+        return true;
+      }
       if ((match = suffix.match(/^\/warehouse-work-orders\/([^/]+)$/)) && req.method === "GET") {
         requireAny(auth, ["stockup_execution_view", "stockup_execution_update", "stockup_execution_manage", "stockup_workflow_manage"], "当前账号没有查看国内仓工单的权限。");
         sendJson(res, 200, { ok: true, workOrder: service.getWarehouseWorkOrder(decodeURIComponent(match[1]), context) });
@@ -370,6 +403,15 @@ export function createStockupCollaborationApi({ service, getAuth, appendActionLo
         }
         appendActionLog(auth, payload.submit ? "提交备货协同需求" : "保存备货协同草稿", "stockup_collaboration_request", result.requestNo, { requestId: result.requestId, notificationStatus: result.notification?.status || "not_requested" });
         sendJson(res, 201, result);
+        return true;
+      }
+      if ((match = suffix.match(/^\/requests\/([^/]+)\/(request\.pdf|inspection-template\.xlsx)$/)) && req.method === "GET") {
+        const request = service.getJourneyRequest(decodeURIComponent(match[1]), context);
+        if (match[2] === "request.pdf") {
+          sendStockupFile(res, buildStockupRequestPdf(request), `${request.requestNo}-备货单.pdf`, "application/pdf");
+        } else {
+          await sendInspectionWorkbook(res, request);
+        }
         return true;
       }
       if ((match = suffix.match(/^\/requests\/([^/]+)$/)) && req.method === "GET") {

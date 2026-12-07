@@ -704,6 +704,20 @@ const stockupCollaborationApi = createStockupCollaborationApi({
   publishWarehouseTask: (...args) => collaborationBridge.publishWarehouseTask(...args),
   publishStockupTransferTask: (...args) => collaborationBridge.publishStockupTransferTask(...args),
   generateDispatchDocuments: (shipment) => stockupDispatchDocumentService.generate(stockupShipmentWithProductImages(shipment)),
+  enrichInspectionExportLines: (lines) => {
+    const products = new Map();
+    for (const product of [...(cachedProducts.productBase || []), ...(cachedProducts.catalog || [])]) {
+      const sku = String(product.sku || "").trim().toUpperCase();
+      const existing = products.get(sku);
+      const imageUrls = [...(existing?.imageUrls || []), product.imageUrl, product.qualificationImageUrl].filter(Boolean);
+      products.set(sku, { imageUrls, specification: existing?.specification || product.specification });
+    }
+    return lines.map((line) => {
+      const product = products.get(String(line.sku || "").trim().toUpperCase());
+      const imageCandidates = [...new Set([line.imageUrl, ...(product?.imageUrls || [])].filter(Boolean))];
+      return { ...line, imageCandidates, specification: line.specification || product?.specification || "" };
+    });
+  },
   listWarehouses: () => {
     const optionByConnectionId = new Map(currentWmsWarehouseOptions().map((option) => [String(option.connectionId || ""), option]));
     return warehouseConnections

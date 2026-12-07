@@ -1,0 +1,20 @@
+.sc-drawer-exports {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 18px;
+  border-bottom: 1px solid #dce5ef;
+  background: #fff;
+}
+
+.sc-drawer-exports .sc-button {
+  min-height: 36px;
+}
+
+.sc-drawer-export-error {
+  flex-basis: 100%;
+  color: #a92b1b;
+  font-size: 12px;
+}
