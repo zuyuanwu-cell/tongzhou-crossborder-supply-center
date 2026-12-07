@@ -3409,7 +3409,7 @@ function GlobalMarketClock({ snapshot }: { snapshot?: DashboardSummaryPayload["m
                 <span className={`flag-icon flag-${flagCodeForCountry(market.country)}`} role="img" aria-label={`${market.country}国旗`} />
                 <span><strong>{market.country}</strong><small>{market.city} · {market.currency}</small></span>
               </div>
-              <time dateTime={new Date(timestamp).toISOString()}>{local.time}</time>
+              <time dateTime={new Date(timestamp).toISOString()} title={market.timeZone === "Europe/Moscow" ? "俄罗斯莫斯科时间" : `${market.city}当地时间`}>{local.time}</time>
               <span className="dashboard-market-date">{local.date}</span>
               <div className={`dashboard-market-rate ${market.rateToCny ? "ready" : "waiting"}`}>
                 <small>兑人民币</small>
