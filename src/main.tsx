@@ -47,6 +47,8 @@ import {
   PackageCheck,
   PanelLeftClose,
   PanelLeftOpen,
+  Pause,
+  Play,
   Plus,
   RefreshCw,
   Search,
@@ -2493,6 +2495,7 @@ function LoginButton({
   const [error, setError] = React.useState("");
   const [submitting, setSubmitting] = React.useState(false);
   const [showSecret, setShowSecret] = React.useState(false);
+  const [backgroundPlaying, setBackgroundPlaying] = React.useState(false);
   const firstFieldRef = React.useRef<HTMLInputElement>(null);
   const loginTriggerRef = React.useRef<HTMLButtonElement>(null);
   const stageRef = React.useRef<HTMLDivElement>(null);
@@ -2544,9 +2547,9 @@ function LoginButton({
     setShowSecret(false);
   }, [mode, open]);
 
-  // 全屏背景视频与鼠标互动：视差、柔光、浪花粒子与水波
+  // 鼠标互动：视差、柔光、浪花粒子与水波
   React.useEffect(() => {
-    if (!open) return;
+    if (!open || !backgroundPlaying) return;
     const stage = stageRef.current;
     const video = videoRef.current;
     const glow = glowRef.current;
@@ -2555,7 +2558,6 @@ function LoginButton({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    void video.play().catch(() => {});
 
     let width = 0;
     let height = 0;
@@ -2671,9 +2673,11 @@ function LoginButton({
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerleave", onLeave);
       stage.removeEventListener("click", onClick);
-      video.pause();
+      video.style.removeProperty("transform");
+      glow.style.removeProperty("opacity");
+      ctx.clearRect(0, 0, width, height);
     };
-  }, [open]);
+  }, [open, backgroundPlaying]);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -2691,6 +2695,13 @@ function LoginButton({
     } finally {
       setSubmitting(false);
     }
+  }
+
+  function toggleBackgroundVideo() {
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.paused) void video.play().catch(() => setBackgroundPlaying(false));
+    else video.pause();
   }
 
   const canSubmit = setupChecked && !submitting && Boolean(username.trim() && password);
@@ -2714,14 +2725,26 @@ function LoginButton({
 
   return (
     <div className="login-wrap">
-      <button ref={loginTriggerRef} className="ghost-button" onClick={() => setOpen((value) => !value)}>
+      <button ref={loginTriggerRef} className="ghost-button" onClick={() => { setBackgroundPlaying(false); setOpen(true); }}>
         <Lock size={16} />
         登录
       </button>
       {open ? (
         <section className="login-screen" role="dialog" aria-modal="true" aria-labelledby="login-page-title" onKeyDown={handleLoginPageKeyDown}>
           <div className="login-stage" ref={stageRef} aria-hidden="true">
-            <video className="login-stage-video" ref={videoRef} src={loginBackgroundVideoUrl} poster={loginBackgroundPosterUrl} muted loop playsInline preload="auto" />
+            <video
+              className="login-stage-video"
+              ref={videoRef}
+              src={loginBackgroundVideoUrl}
+              poster={loginBackgroundPosterUrl}
+              autoPlay
+              muted
+              loop
+              playsInline
+              onPlay={() => setBackgroundPlaying(true)}
+              onPause={() => setBackgroundPlaying(false)}
+              onError={() => setBackgroundPlaying(false)}
+            />
             <div className="login-stage-glow" ref={glowRef} />
             <canvas ref={canvasRef} />
             <div className="login-stage-scrim" />
@@ -2784,6 +2807,16 @@ function LoginButton({
               <span>与世界一起，向前航行</span>
             </div>
           </aside>
+
+          <button
+            className="login-video-toggle"
+            type="button"
+            onClick={toggleBackgroundVideo}
+            aria-label={backgroundPlaying ? "暂停背景视频" : "播放背景视频"}
+            title={backgroundPlaying ? "暂停背景视频" : "播放背景视频"}
+          >
+            {backgroundPlaying ? <Pause size={17} /> : <Play size={17} />}
+          </button>
         </section>
       ) : null}
     </div>

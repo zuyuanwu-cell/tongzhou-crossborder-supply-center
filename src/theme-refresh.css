@@ -945,6 +945,24 @@
 .login-screen button:focus-visible,
 .login-screen input:focus-visible { outline: 2px solid rgba(27, 51, 80, .5); outline-offset: 2px; }
 
+.login-screen .login-video-toggle {
+  position: absolute;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  left: max(16px, env(safe-area-inset-left));
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: rgba(6, 16, 30, .7);
+  border: 1px solid rgba(255, 255, 255, .55);
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.login-screen .login-video-toggle:hover { background: #0b1c2e; }
+.login-screen .login-video-toggle:focus-visible { outline-color: #fff; }
+
 @media (max-width: 900px) {
   .login-panel {
     top: auto;
@@ -963,6 +981,10 @@
 
   .login-page-form { margin: 20px 0 16px; }
   .login-stage-glow { display: none; }
+  .login-screen .login-video-toggle {
+    top: max(12px, env(safe-area-inset-top));
+    bottom: auto;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
