@@ -2453,8 +2453,13 @@ function LoginButton({
   const [code, setCode] = React.useState("");
   const [error, setError] = React.useState("");
   const [submitting, setSubmitting] = React.useState(false);
+  const [showSecret, setShowSecret] = React.useState(false);
   const firstFieldRef = React.useRef<HTMLInputElement>(null);
   const loginTriggerRef = React.useRef<HTMLButtonElement>(null);
+  const stageRef = React.useRef<HTMLDivElement>(null);
+  const videoRef = React.useRef<HTMLVideoElement>(null);
+  const glowRef = React.useRef<HTMLDivElement>(null);
+  const canvasRef = React.useRef<HTMLCanvasElement>(null);
 
   React.useEffect(() => {
     if (!open) return;
@@ -2495,6 +2500,141 @@ function LoginButton({
   React.useEffect(() => {
     if (open && setupChecked) firstFieldRef.current?.focus();
   }, [open, setupChecked, mode]);
+
+  React.useEffect(() => {
+    setShowSecret(false);
+  }, [mode, open]);
+
+  // 全屏背景视频与鼠标互动：视差、柔光、浪花粒子与水波
+  React.useEffect(() => {
+    if (!open) return;
+    const stage = stageRef.current;
+    const video = videoRef.current;
+    const glow = glowRef.current;
+    const canvas = canvasRef.current;
+    if (!stage || !video || !glow || !canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!calm) void video.play().catch(() => {});
+
+    let width = 0;
+    let height = 0;
+    let dpr = 1;
+    let raf = 0;
+    let lastRing = 0;
+    const pointer = { x: 0, y: 0, tx: 0, ty: 0, active: false };
+    const spray: Array<{ x: number; y: number; vx: number; vy: number; r: number; a: number; life: number; max: number }> = [];
+    const rings: Array<{ x: number; y: number; r: number; max: number; a: number }> = [];
+
+    const makeSpray = () => ({
+      x: Math.random() * width * 0.7,
+      y: height * (0.74 + Math.random() * 0.28),
+      vx: 0.5 + Math.random() * 1.1,
+      vy: -(0.25 + Math.random() * 0.7),
+      r: 0.6 + Math.random() * 1.6,
+      a: 0.15 + Math.random() * 0.4,
+      life: 0,
+      max: 220 + Math.random() * 260,
+    });
+
+    const resize = () => {
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      width = window.innerWidth;
+      height = window.innerHeight;
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+
+    const addRing = (x: number, y: number, size: number) => {
+      rings.push({ x, y, r: 6, max: size, a: 0.5 });
+      if (rings.length > 40) rings.shift();
+    };
+
+    const onMove = (event: PointerEvent) => {
+      pointer.tx = event.clientX;
+      pointer.ty = event.clientY;
+      pointer.active = true;
+      glow.style.opacity = "1";
+      const now = performance.now();
+      if (event.clientY > height * 0.66 && now - lastRing > 130) {
+        lastRing = now;
+        addRing(event.clientX, event.clientY, 70 + Math.random() * 50);
+      }
+    };
+
+    const onLeave = () => {
+      pointer.active = false;
+      glow.style.opacity = "0";
+    };
+
+    const onClick = (event: MouseEvent) => {
+      if (event.clientY > height * 0.6) addRing(event.clientX, event.clientY, 170);
+    };
+
+    const frame = () => {
+      pointer.x += (pointer.tx - pointer.x) * 0.07;
+      pointer.y += (pointer.ty - pointer.y) * 0.07;
+      if (pointer.active) {
+        const nx = (pointer.x / width - 0.5) * 2;
+        const ny = (pointer.y / height - 0.5) * 2;
+        video.style.transform = `scale(1.04) translate3d(${(-nx * 16).toFixed(2)}px, ${(-ny * 10).toFixed(2)}px, 0)`;
+        glow.style.transform = `translate3d(${pointer.x.toFixed(1)}px, ${pointer.y.toFixed(1)}px, 0)`;
+      }
+      ctx.clearRect(0, 0, width, height);
+      for (let i = 0; i < spray.length; i += 1) {
+        const particle = spray[i];
+        particle.life += 1;
+        particle.x += particle.vx;
+        particle.y += particle.vy;
+        if (pointer.active) {
+          const dx = particle.x - pointer.x;
+          const dy = particle.y - pointer.y;
+          const distance = Math.sqrt(dx * dx + dy * dy);
+          if (distance < 130 && distance > 0.1) {
+            particle.x += (dx / distance) * (130 - distance) * 0.045;
+            particle.y += (dy / distance) * (130 - distance) * 0.045;
+          }
+        }
+        const fade = Math.sin((particle.life / particle.max) * Math.PI);
+        ctx.beginPath();
+        ctx.arc(particle.x, particle.y, particle.r, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(255,255,255,${(particle.a * fade).toFixed(3)})`;
+        ctx.fill();
+        if (particle.life >= particle.max || particle.y < -10 || particle.x > width + 10) spray[i] = makeSpray();
+      }
+      for (let i = rings.length - 1; i >= 0; i -= 1) {
+        const ring = rings[i];
+        ring.r += (ring.max - ring.r) * 0.06;
+        ring.a *= 0.965;
+        ctx.beginPath();
+        ctx.ellipse(ring.x, ring.y, ring.r, ring.r * 0.34, 0, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(255,255,255,${(ring.a * 0.55).toFixed(3)})`;
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+        if (ring.a < 0.02) rings.splice(i, 1);
+      }
+      raf = window.requestAnimationFrame(frame);
+    };
+
+    resize();
+    for (let i = 0; i < 46; i += 1) spray.push(makeSpray());
+    window.addEventListener("resize", resize);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerleave", onLeave);
+    stage.addEventListener("click", onClick);
+    if (!calm) raf = window.requestAnimationFrame(frame);
+
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener("resize", resize);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerleave", onLeave);
+      stage.removeEventListener("click", onClick);
+      video.pause();
+    };
+  }, [open]);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -2546,83 +2686,35 @@ function LoginButton({
       </button>
       {open ? (
         <section className="login-screen" role="dialog" aria-modal="true" aria-labelledby="login-page-title" onKeyDown={handleLoginPageKeyDown}>
-          <div className="login-voyage" aria-label="同舟航行主题画面">
-            <div className="login-voyage-grid" aria-hidden="true" />
-            <div className="login-brand-mark">
-              <img src="/tongzhou-logo.png" alt="同舟供应链" />
+          <div className="login-stage" ref={stageRef} aria-hidden="true">
+            <video className="login-stage-video" ref={videoRef} src="/login-bg.mp4" poster="/login-poster.jpg" autoPlay muted loop playsInline preload="auto" />
+            <div className="login-stage-glow" ref={glowRef} />
+            <canvas ref={canvasRef} />
+            <div className="login-stage-scrim" />
+          </div>
+
+          <aside className="login-panel">
+            <button className="login-close-button" type="button" onClick={() => { setOpen(false); window.setTimeout(() => loginTriggerRef.current?.focus(), 0); }} aria-label="关闭登录页面" disabled={submitting}>
+              <X size={18} />
+            </button>
+
+            <header className="login-brand">
+              <img src="/tongzhou-logo.png" alt="同舟跨境" />
               <div>
                 <strong>同舟供应链</strong>
                 <span>TONGZHOU SUPPLY CENTER</span>
               </div>
-            </div>
-
-            <div className="login-voyage-copy">
-              <p><span /> VOYAGE · 2026</p>
-              <h2>我们是<br /><em>同一艘船上的人</em></h2>
-              <blockquote>方向一致，各司其职，一起把船开的更远！</blockquote>
-            </div>
-
-            <div className="login-sailing-scene" aria-hidden="true">
-              <div className="login-orbit orbit-one" />
-              <div className="login-orbit orbit-two" />
-              <svg viewBox="0 0 920 560" role="presentation">
-                <defs>
-                  <linearGradient id="loginSea" x1="0" x2="1">
-                    <stop offset="0" stopColor="#0a3970" />
-                    <stop offset="0.55" stopColor="#116bb3" />
-                    <stop offset="1" stopColor="#12a7cb" />
-                  </linearGradient>
-                  <linearGradient id="loginSail" x1="0" y1="0" x2="1" y2="1">
-                    <stop offset="0" stopColor="#ffffff" />
-                    <stop offset="1" stopColor="#bfe9ff" />
-                  </linearGradient>
-                  <filter id="loginGlow">
-                    <feGaussianBlur stdDeviation="5" result="blur" />
-                    <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
-                  </filter>
-                </defs>
-                <path className="login-route-line" d="M90 330 C250 206 393 292 512 202 C630 113 751 158 847 82" />
-                <g className="login-route-beacon" transform="translate(847 82)" filter="url(#loginGlow)">
-                  <circle r="18" /><circle r="6" />
-                </g>
-                <g className="login-code-fragments">
-                  <text x="92" y="255">01 / COLLABORATE</text>
-                  <text x="650" y="250">SYNC 100%</text>
-                  <text x="718" y="286">LAT 23.1°</text>
-                </g>
-                <g className="login-sailboat">
-                  <path className="login-sail-shadow" d="M315 384 L464 166 L465 390 Z" />
-                  <path className="login-sail-main" d="M460 154 L460 378 L308 378 Q368 274 460 154 Z" />
-                  <path className="login-sail-accent" d="M478 194 L478 378 L592 378 Q544 281 478 194 Z" />
-                  <path className="login-mast" d="M465 142 L465 405" />
-                  <path className="login-hull" d="M274 388 L622 388 Q593 454 505 466 L376 466 Q306 443 274 388 Z" />
-                  <path className="login-hull-line" d="M322 414 L574 414" />
-                  <circle className="login-hull-light" cx="375" cy="429" r="5" />
-                  <circle className="login-hull-light" cx="410" cy="429" r="5" />
-                  <circle className="login-hull-light" cx="445" cy="429" r="5" />
-                </g>
-                <path className="login-wave wave-back" d="M-40 458 C76 420 151 500 266 461 C381 422 453 504 571 463 C681 425 779 496 963 446 L963 590 L-40 590 Z" />
-                <path className="login-wave wave-front" d="M-40 488 C100 440 177 526 298 484 C419 443 525 527 652 480 C752 443 843 500 963 470 L963 590 L-40 590 Z" />
-              </svg>
-            </div>
-
-            <div className="login-voyage-footer">
-              <span>航向 · 全球供应链协同</span>
-              <span>23°07′N / 113°15′E</span>
-            </div>
-          </div>
-
-          <div className="login-access">
-            <button className="login-close-button" type="button" onClick={() => { setOpen(false); window.setTimeout(() => loginTriggerRef.current?.focus(), 0); }} aria-label="关闭登录页面" disabled={submitting}>
-              <X size={20} />
-            </button>
+            </header>
 
             <form className="login-page-form" onSubmit={submit}>
-              <div className="login-security-seal"><ShieldCheck size={24} /></div>
-              <p className="login-page-eyebrow">SECURE ACCESS</p>
+              <p className="login-kicker">SECURE ACCESS</p>
               <h1 id="login-page-title">欢迎登船</h1>
               <p className="login-page-intro">
-                {mode === "setup" ? "创建首位管理员，开启同舟供应链协作空间。" : "进入同舟供应链数智化系统，继续今天的协作。"}
+                {mode === "setup"
+                  ? "创建首位管理员，开启同舟供应链协作空间。"
+                  : mode === "code"
+                    ? "使用内部访问码进入系统，无需输入账号。"
+                    : "进入同舟供应链数智化系统，继续今天的协作。"}
               </p>
 
               <div className="login-page-tabs" role="tablist" aria-label="登录方式">
@@ -2641,17 +2733,17 @@ function LoginButton({
               <div className="login-fields">
                 {mode === "setup" ? (
                   <>
-                    <label><span>管理员账号</span><input ref={firstFieldRef} value={username} onChange={(event) => setUsername(event.target.value)} placeholder="请输入管理员账号" autoComplete="username" /></label>
-                    <label><span>显示名称</span><input value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="团队成员如何称呼你" autoComplete="name" /></label>
-                    <label><span>管理员密码</span><input value={password} onChange={(event) => setPassword(event.target.value)} placeholder="至少 8 位" type="password" autoComplete="new-password" /></label>
+                    <label><span>管理员账号</span><span className="login-input-box"><input ref={firstFieldRef} value={username} onChange={(event) => setUsername(event.target.value)} placeholder="请输入管理员账号" autoComplete="username" /></span></label>
+                    <label><span>显示名称</span><span className="login-input-box"><input value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="团队成员如何称呼你" autoComplete="name" /></span></label>
+                    <label><span>管理员密码</span><span className="login-input-box has-toggle"><input value={password} onChange={(event) => setPassword(event.target.value)} placeholder="至少 8 位" type={showSecret ? "text" : "password"} autoComplete="new-password" /><button className="login-toggle" type="button" onClick={() => setShowSecret((value) => !value)}>{showSecret ? "隐藏" : "显示"}</button></span></label>
                   </>
                 ) : mode === "account" ? (
                   <>
-                    <label><span>账号</span><input ref={firstFieldRef} value={username} onChange={(event) => setUsername(event.target.value)} placeholder="请输入账号" autoComplete="username" /></label>
-                    <label><span>密码</span><input value={password} onChange={(event) => setPassword(event.target.value)} placeholder="请输入密码" type="password" autoComplete="current-password" /></label>
+                    <label><span>账号</span><span className="login-input-box"><input ref={firstFieldRef} value={username} onChange={(event) => setUsername(event.target.value)} placeholder="请输入账号" autoComplete="username" /></span></label>
+                    <label><span>密码</span><span className="login-input-box has-toggle"><input value={password} onChange={(event) => setPassword(event.target.value)} placeholder="请输入密码" type={showSecret ? "text" : "password"} autoComplete="current-password" /><button className="login-toggle" type="button" onClick={() => setShowSecret((value) => !value)}>{showSecret ? "隐藏" : "显示"}</button></span></label>
                   </>
                 ) : (
-                  <label><span>内部访问码</span><input ref={firstFieldRef} value={code} onChange={(event) => setCode(event.target.value)} placeholder="请输入内部访问码" type="password" autoComplete="one-time-code" /></label>
+                  <label><span>内部访问码</span><span className="login-input-box has-toggle"><input ref={firstFieldRef} value={code} onChange={(event) => setCode(event.target.value)} placeholder="请输入内部访问码" type={showSecret ? "text" : "password"} autoComplete="one-time-code" /><button className="login-toggle" type="button" onClick={() => setShowSecret((value) => !value)}>{showSecret ? "隐藏" : "显示"}</button></span></label>
                 )}
               </div>
 
@@ -2663,14 +2755,14 @@ function LoginButton({
                 {submitting ? <RefreshCw className="spin" size={18} /> : <ArrowUpRight size={18} />}
               </button>
 
-              <div className="login-trust-note"><KeyRound size={15} /><span>登录信息仅用于本系统身份验证，传输过程受安全保护。</span></div>
+              <p className="login-trust-note"><ShieldCheck size={15} /><span>登录信息仅用于本系统身份验证，传输过程受安全保护。</span></p>
             </form>
 
-            <div className="login-access-footer">
+            <div className="login-panel-foot">
               <span>© 2026 同舟供应链</span>
               <span>与世界一起，向前航行</span>
             </div>
-          </div>
+          </aside>
         </section>
       ) : null}
     </div>
