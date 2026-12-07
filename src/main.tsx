@@ -2547,6 +2547,14 @@ function LoginButton({
     setShowSecret(false);
   }, [mode, open]);
 
+  React.useEffect(() => {
+    if (!open) return;
+    const video = videoRef.current;
+    if (!video) return;
+    void video.play().catch(() => {});
+    return () => video.pause();
+  }, [open]);
+
   // 鼠标互动：视差、柔光、浪花粒子与水波
   React.useEffect(() => {
     if (!open || !backgroundPlaying) return;
