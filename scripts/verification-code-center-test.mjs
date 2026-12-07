@@ -20,11 +20,11 @@ const operator = { role: "direct", user: { id: "operator-1", username: "ops", di
 const other = { role: "direct", user: { id: "operator-2", username: "other", displayName: "运营乙", role: "direct" } };
 
 try {
-  assert.equal(effectivePermissions(admin.user).includes("verification_code_manage"), true);
+  assert.equal(effectivePermissions(admin.user).includes("verification_code_manage"), false);
   assert.equal(effectivePermissions(operator.user).includes("verification_code_view"), false);
   assert.deepEqual(
     sanitizePermissionUpdate("direct", { allow: ["verification_code_view", "verification_code_manage"] }).allow,
-    ["verification_code_view"],
+    [],
   );
   assert.equal(
     sanitizePermissionUpdate("warehouse", { allow: ["verification_code_view"] }).allow.includes("verification_code_view"),
