@@ -4362,7 +4362,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     throw new Error(`数据服务返回了无法识别的内容（HTTP ${response.status || "未知"}），请稍后重试。`);
   }
   if (!response.ok) {
-    throw new Error(payload.message || "请求失败");
+    throw Object.assign(new Error(payload.message || "请求失败"), { code: payload.code, status: response.status });
   }
   return payload as T;
 }
@@ -5939,14 +5939,15 @@ export function fetchStockupDomesticAvailability(warehouseId: string, skus: stri
   return requestJson<{ ok: boolean; warehouse: DomesticWarehouse; queriedAt: string; items: Array<{ warehouseId: string; warehouseName: string; sku: string; productId: string; productName: string; imageUrl: string; unit: string; onHandQty: number; reservedQty: number; availableQty: number; knownLotQty: number; untrackedQty: number; lotCount: number; cartonProfiles: Array<{ unitsPerCarton: number; cartonLengthCm: number; cartonWidthCm: number; cartonHeightCm: number; cartonWeightKg: number; availableQty: number; fullCartons: number; looseUnits: number }>; lots: DomesticInventoryLot[] }> }>(`/api/stockup/collaboration/domestic-availability?${params}`);
 }
 
-export function fetchStockupCollaborationRequest(requestId: string) {
-  return requestJson<{ ok: boolean; request: StockupRequest }>(`/api/stockup/collaboration/requests/${encodeURIComponent(requestId)}`);
+export function fetchStockupCollaborationRequest(requestId: string, signal?: AbortSignal) {
+  return requestJson<{ ok: boolean; request: StockupRequest }>(`/api/stockup/collaboration/requests/${encodeURIComponent(requestId)}`, { signal });
 }
 
-export function previewStockupFulfillmentRoute(requestId: string, payload: Record<string, unknown> = {}) {
+export function previewStockupFulfillmentRoute(requestId: string, payload: Record<string, unknown> = {}, signal?: AbortSignal) {
   return requestJson<StockupRoutePreview>(`/api/stockup/collaboration/requests/${encodeURIComponent(requestId)}/route-preview`, {
     method: "POST",
     body: JSON.stringify(payload),
+    signal,
   });
 }
 
@@ -6055,7 +6056,7 @@ export function updateStockupProductSupplyMode(productRefId: string, defaultSupp
   });
 }
 
-function createStockupIdempotencyKey() {
+export function createStockupIdempotencyKey() {
   const browserCrypto = typeof globalThis !== "undefined" ? globalThis.crypto : undefined;
   if (browserCrypto && typeof browserCrypto.randomUUID === "function") return browserCrypto.randomUUID();
   return `stockup-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
