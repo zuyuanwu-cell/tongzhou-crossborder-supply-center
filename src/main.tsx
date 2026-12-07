@@ -1,5 +1,6 @@
 import React from "react";
 import { LoginAuditPanel } from "./LoginAuditPanel";
+import { ReportWatermark } from "./ReportWatermark";
 import { UserShopAccessEditor } from "./UserShopAccessEditor";
 import { createRoot } from "react-dom/client";
 import { DataContextBar, OverflowMenu, ResourceBoundary } from "../collaboration/shared/OperationalUi";
@@ -214,6 +215,8 @@ import {
   updateShopProjectGroup,
   updateStockupPlanStatus,
   updateUserPermissions,
+  updateReportWatermark,
+  updateUserDisplayName,
   updateUserRole,
   updateRole,
   updateUserNotificationProfile,
@@ -1117,6 +1120,7 @@ function App() {
   const [moduleErrors, setModuleErrors] = React.useState<Record<string, string>>({});
   const stockupLoadErrorsRef = React.useRef({ summary: "", workflow: "" });
   const [currentUser, setCurrentUser] = React.useState<AuthUser>(getStoredUser);
+  const [reportWatermarkEnabled, setReportWatermarkEnabled] = React.useState(false);
   const [authReady, setAuthReady] = React.useState(false);
   const [languageSaving, setLanguageSaving] = React.useState(false);
   const [blockedView, setBlockedView] = React.useState("");
@@ -1240,6 +1244,7 @@ function App() {
     try {
       const data = await fetchCurrentUser();
       setCurrentUser(data.user);
+      setReportWatermarkEnabled(data.reportWatermarkEnabled === true);
     } catch {
       if (!options.preserveOnError) {
         setCurrentUser({ role: "guest", roleLabel: "游客", permissions: ["product_view"], locale: "zh-CN" });
@@ -1931,6 +1936,7 @@ function App() {
   async function handleLogin(input: { username: string; password: string }) {
     const targetView = blockedView;
     const result = await loginInternal(input);
+    setReportWatermarkEnabled(result.reportWatermarkEnabled === true);
     await activateLoggedInUser(result.user, targetView);
   }
 
@@ -1941,6 +1947,7 @@ function App() {
 
   function handleLogout() {
     logoutInternal();
+    setReportWatermarkEnabled(false);
     setCurrentUser({ role: "guest", roleLabel: "游客", permissions: ["product_view"], locale: "zh-CN" });
     setQualificationPayload(null);
     setAssetPayload(null);
@@ -2393,7 +2400,18 @@ function App() {
         ) : activeView === "系统备份" ? (
           <SystemBackupPage />
         ) : activeView === "用户管理" ? (
-          <UserManagement userPayload={userPayload} projectTeams={wecomNotificationPayload?.projectTeams || []} warehousePayload={warehousePayload} canManageShopAccess={hasUserPermission(currentUser, "users") && hasUserPermission(currentUser, "performance_manage")} />
+          <UserManagement
+            userPayload={userPayload}
+            projectTeams={wecomNotificationPayload?.projectTeams || []}
+            warehousePayload={warehousePayload}
+            canManageShopAccess={hasUserPermission(currentUser, "users") && hasUserPermission(currentUser, "performance_manage")}
+            isAdmin={currentUser.role === "admin"}
+            watermarkEnabled={reportWatermarkEnabled}
+            onWatermarkChange={setReportWatermarkEnabled}
+            onUserRenamed={(user) => {
+              setCurrentUser((current) => current.id === user.id ? { ...current, displayName: user.displayName } : current);
+            }}
+          />
         ) : activeView === "协同组织与账号" ? (
           <CollaborationIdentityAdmin />
         ) : (
@@ -2424,6 +2442,9 @@ function App() {
         )}
         </div>
         <ConfirmDialog request={confirmRequest} onClose={closeConfirm} />
+        {canRenderActiveView && reportWatermarkEnabled && currentUser.role !== "guest" && currentUser.username ? (
+          <ReportWatermark view={activeView} username={currentUser.username} displayName={currentUser.displayName} />
+        ) : null}
         <LegacyUiTranslator />
       </div>
     </ConfirmContext.Provider>
@@ -9056,7 +9077,16 @@ type RoleDraft = {
   system: boolean;
 };
 
-function UserManagement({ userPayload, projectTeams, warehousePayload, canManageShopAccess }: { userPayload: UserManagementPayload | null; projectTeams: WecomProjectTeam[]; warehousePayload: WarehousePayload | null; canManageShopAccess: boolean }) {
+function UserManagement({ userPayload, projectTeams, warehousePayload, canManageShopAccess, isAdmin, watermarkEnabled, onWatermarkChange, onUserRenamed }: {
+  userPayload: UserManagementPayload | null;
+  projectTeams: WecomProjectTeam[];
+  warehousePayload: WarehousePayload | null;
+  canManageShopAccess: boolean;
+  isAdmin: boolean;
+  watermarkEnabled: boolean;
+  onWatermarkChange: (enabled: boolean) => void;
+  onUserRenamed: (user: AuthUser) => void;
+}) {
   const confirm = useConfirm();
   const [workspace, setWorkspace] = React.useState<"users" | "roles" | "applications">("users");
   const [localPayload, setLocalPayload] = React.useState<UserManagementPayload | null>(null);
@@ -9065,6 +9095,8 @@ function UserManagement({ userPayload, projectTeams, warehousePayload, canManage
   const [actionUserId, setActionUserId] = React.useState("");
   const [actionRoleId, setActionRoleId] = React.useState("");
   const [userSearch, setUserSearch] = React.useState("");
+  const [displayNameDraft, setDisplayNameDraft] = React.useState("");
+  const [savingWatermark, setSavingWatermark] = React.useState(false);
   const [previewUserId, setPreviewUserId] = React.useState("");
   const [editingUserId, setEditingUserId] = React.useState("");
   const [editingRoleId, setEditingRoleId] = React.useState("");
@@ -9356,7 +9388,41 @@ function UserManagement({ userPayload, projectTeams, warehousePayload, canManage
     }
   }
 
+  async function saveReportWatermark(enabled: boolean) {
+    setSavingWatermark(true);
+    setMessage("");
+    try {
+      const result = await updateReportWatermark(enabled);
+      onWatermarkChange(result.enabled);
+      setMessage(result.enabled ? "已开启关键报表水印。" : "已关闭关键报表水印。");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "保存报表水印失败。");
+    } finally {
+      setSavingWatermark(false);
+    }
+  }
+
+  async function saveDisplayName(event: React.FormEvent, user: AccessManagedUser) {
+    event.preventDefault();
+    const name = displayNameDraft.trim();
+    if (!name || name === user.displayName) return;
+    setActionUserId(user.id);
+    setMessage("");
+    try {
+      const result = await updateUserDisplayName(user.id, name);
+      setLocalPayload(result);
+      setDisplayNameDraft(result.user.displayName || "");
+      onUserRenamed(result.user);
+      setMessage(`已保存 ${user.username} 的显示名称。`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "保存显示名称失败。");
+    } finally {
+      setActionUserId("");
+    }
+  }
+
   function openPermissionEditor(user: AccessManagedUser) {
+    setDisplayNameDraft(user.displayName || "");
     if (editingUserId === user.id) {
       setEditingUserId("");
       return;
@@ -9515,6 +9581,17 @@ function UserManagement({ userPayload, projectTeams, warehousePayload, canManage
         <Metric title="受限数据范围" value={formatNumber(restrictedUserCount)} note="国家、仓库、SKU 至少一项受限" icon={Globe2} tone="red" />
       </section>
 
+      {isAdmin ? <section className="panel report-watermark-settings">
+        <div>
+          <h2>关键报表水印</h2>
+          <p>开启后，店铺日报、经营贡献及动销等报表会显示查看人的姓名、登录账号和北京时间。</p>
+        </div>
+        <label>
+          <input type="checkbox" role="switch" aria-label="关键报表水印" checked={watermarkEnabled} disabled={savingWatermark} onChange={(event) => void saveReportWatermark(event.target.checked)} />
+          <span>{savingWatermark ? "保存中…" : watermarkEnabled ? "已开启" : "已关闭"}</span>
+        </label>
+      </section> : null}
+
       <nav className="access-workspace-tabs" aria-label="用户权限管理工作区">
         <button type="button" className={workspace === "users" ? "active" : ""} onClick={() => setWorkspace("users")}><Lock size={16} />用户账号<span>{users.length}</span></button>
         <button type="button" className={workspace === "roles" ? "active" : ""} onClick={() => setWorkspace("roles")}><ShieldCheck size={16} />角色模板<span>{roles.length}</span></button>
@@ -9589,6 +9666,10 @@ function UserManagement({ userPayload, projectTeams, warehousePayload, canManage
                 <article className={`stockup-row user-row access-user-row ${editingUserId === user.id ? "editing" : ""}`}><button type="button" className="user-account-link" aria-expanded={editingUserId === user.id} onClick={() => openPermissionEditor(user)}>{user.username}</button><span>{user.displayName || "-"}</span><span><span className={`status-pill ${user.role === "admin" ? "good" : user.role === "direct" ? "warning" : user.role === "distributor" ? "danger" : "muted"}`}>{user.roleLabel}</span><small className="access-role-type">{user.roleTypeLabel || user.role}</small></span><span className={`status-pill ${user.status === "disabled" ? "danger" : "good"}`}>{user.statusLabel || (user.status === "disabled" ? "停用" : "启用")}</span><span className="user-permission-summary"><strong>{user.permissions.length} 项有效权限</strong><small>角色 {user.permissionSources?.inherited.length || user.rolePermissions?.length || 0} · 加权 {user.permissionSources?.added.length || 0} · 禁止 {user.permissionSources?.denied.length || 0}</small><small>数据：{scopeSummary(user)}</small></span><span className="user-actions"><button type="button" className="sync-button compact-button" disabled={actionUserId === user.id} onClick={() => openPermissionEditor(user)}><ShieldCheck size={14} />{editingUserId === user.id ? "收起" : "配置"}</button><button type="button" className="ghost-button compact-button" onClick={() => setPreviewUserId(user.id)}>预览权限</button><button type="button" className="ghost-button compact-button" disabled={actionUserId === user.id} onClick={() => void handleStatusChange(user)}>{user.status === "disabled" ? "启用" : "停用"}</button><button type="button" className="ghost-button compact-button danger-button" disabled={actionUserId === user.id} onClick={() => void handleDeleteUser(user)}>删除</button></span></article>
                 {editingUserId === user.id ? <section className="permission-editor access-user-editor" aria-label={`配置 ${user.displayName || user.username} 的权限`}>
                   <div className="permission-editor-heading"><div><p className="eyebrow">Effective Access</p><h3>{user.displayName || user.username} · 权限控制台</h3><span>先选择主角色，再配置这个账号独有的例外和数据范围。</span></div><span className="status-pill warning">最终 {userPreviewPermissions.length} 项</span></div>
+                  {isAdmin ? <form className="user-display-name-editor" onSubmit={(event) => void saveDisplayName(event, user)}>
+                    <label><span>显示名称</span><input value={displayNameDraft} required maxLength={80} onChange={(event) => setDisplayNameDraft(event.target.value)} /></label>
+                    <button type="submit" className="ghost-button compact-button" disabled={Boolean(actionUserId) || !displayNameDraft.trim() || displayNameDraft.trim() === user.displayName}>保存名称</button>
+                  </form> : null}
                   {canManageShopAccess && user.id ? <UserShopAccessEditor key={user.id} userId={user.id} userName={user.displayName || user.username || user.id} accessVersion={JSON.stringify([user.permissions, user.permissionOverrides, user.dataScopes, user.status])} confirm={confirm} /> : null}
                   <div className="access-user-role-picker"><label><span>主角色</span><select value={permissionDraft.roleId} onChange={(event) => setPermissionDraft((current) => ({ ...current, roleId: event.target.value }))}>{roles.filter((role) => role.status === "active" || role.id === user.roleId).map((role) => <option value={role.id} key={role.id}>{role.name} · {role.typeLabel}</option>)}</select></label><div><strong>{selectedEditRole?.permissions.length || 0}</strong><span>角色继承</span></div><div><strong>{permissionDraft.allow.filter((permission) => !selectedEditRole?.permissions.includes(permission)).length}</strong><span>额外允许</span></div><div><strong>{permissionDraft.deny.length}</strong><span>单独禁止</span></div></div>
                   <div className="permission-groups">{Array.from(new Set(permissionCatalog.map((item) => item.group))).map((group) => <fieldset className="permission-group" key={group}><legend>{group}</legend>{permissionCatalog.filter((item) => item.group === group).map((permission) => { const hardDenied = hardDeniedForType(selectedEditRole?.type || user.role).includes(permission.key); const inherited = Boolean(selectedEditRole?.permissions.includes(permission.key)); const denied = permissionDraft.deny.includes(permission.key); const added = permissionDraft.allow.includes(permission.key) && !inherited; const derivedDailyView = permission.key === "shop_daily_view" && Boolean(userPreview && canViewShopDaily(userPreview)); const checked = !hardDenied && !denied && (inherited || added || derivedDailyView); const source = hardDenied ? "系统边界" : denied ? "个人禁止" : added ? "个人加权" : inherited ? "角色继承" : derivedDailyView ? "现有权限已开通" : "未授予"; return <label className={`permission-toggle access-source-${hardDenied ? "locked" : denied ? "denied" : added ? "added" : inherited ? "inherited" : "none"} ${hardDenied ? "locked" : ""}`} key={permission.key}><input type="checkbox" checked={checked} disabled={hardDenied} onChange={() => toggleUserPermission(permission.key)} /><span><strong>{permission.label}</strong><small>{source} · {/_manage|_sync|_run|_edit/.test(permission.key) ? "操作" : "查看"}</small></span></label>; })}</fieldset>)}</div>

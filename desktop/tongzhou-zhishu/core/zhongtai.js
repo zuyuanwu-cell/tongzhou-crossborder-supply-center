@@ -131,7 +131,10 @@ class ZhongtaiClient {
    * 需要账号有店铺日报编辑权限。
    */
   async pair({ username, password, device = "", nodeId = "", name = "", platforms = [], version = "" }) {
-    const login = await this.rawJson("/api/login", { method: "POST", body: { username, password } });
+    const login = await this.rawJson("/api/login", {
+      method: "POST",
+      body: { username, password, collector: { name: name || device, hostname: device } },
+    });
     if (!login?.token) throw new ZhongtaiError("登录失败");
     const headers = { authorization: `Bearer ${login.token}` };
     let paired;

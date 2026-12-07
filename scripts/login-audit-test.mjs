@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import initSqlJs from "sql.js";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -45,7 +46,13 @@ try {
   }
   assert.equal(store.list({ q: "synthetic", outcome: "failure" }).total, 54);
   assert.equal(store.list({ q: "synthetic", page: 2 }).entries.length, 4);
+  const Sql = await initSqlJs();
+  const previousSchema = new Sql.Database(readFileSync(file));
+  for (const column of ["nodeId", "nodeName", "nodeHostname"]) previousSchema.run(`ALTER TABLE login_events DROP COLUMN ${column}`);
+  writeFileSync(file, Buffer.from(previousSchema.export()));
+  previousSchema.close();
   const reopened = await initLoginAuditStore(file, { now: () => time, persistDelayMs: 0 });
+  assert.equal(reopened.list({ outcome: "success" }).entries[0].nodeName, "");
   assert.equal(reopened.list().total, 55);
   time = Date.parse("2027-04-01T00:01:00+08:00");
   reopened.cleanQuarter();
@@ -117,12 +124,77 @@ try {
   assert.equal(filtered.data.total, 1);
   assert.equal(filtered.data.entries[0].method, "legacy_access_code");
   assert.doesNotMatch(JSON.stringify(audit.data), /synthetic-admin-test-password|never-include-this-password|synthetic-retired-code-value/);
+  const direct = await call("/api/users", {
+    token: admin.token,
+    body: { username: "report-operator", displayName: "原姓名", password: "local-operator-test-password", role: "direct" },
+  });
+  assert.equal(direct.data.ok, true);
+  const operator = await call("/api/login", {
+    body: { username: "report-operator", password: "local-operator-test-password" },
+  });
+  assert.equal(operator.status, 200);
+  const route = `/api/users/${direct.data.user.id}/display-name`;
+  assert.equal((await call(route, { token: operator.data.token, method: "PATCH", body: { displayName: "越权" } })).status, 403);
+  assert.equal((await call(route, { token: admin.token, method: "PATCH", body: { displayName: " " } })).status, 400);
+  const renamed = await call(route, { token: admin.token, method: "PATCH", body: { displayName: "  报表运营  " } });
+  assert.equal(renamed.status, 200);
+  assert.equal(renamed.data.user.displayName, "报表运营");
+  assert.equal(renamed.data.user.username, "report-operator");
+  assert.deepEqual(renamed.data.user.permissions, direct.data.user.permissions);
+  assert.equal((await call("/api/me", { token: operator.data.token })).data.user.displayName, "报表运营");
+  assert.ok((await call("/api/action-log", { token: admin.token })).data.entries.some(item =>
+    item.action === "修改用户显示名称" && item.details.previousDisplayName === "原姓名"));
+
+  const watermarkRoute = "/api/settings/report-watermark";
+  assert.equal((await call("/api/me", { token: operator.data.token })).data.reportWatermarkEnabled, false);
+  assert.equal((await call(watermarkRoute, { token: operator.data.token, method: "PATCH", body: { enabled: true } })).status, 403);
+  assert.equal((await call(watermarkRoute, { token: admin.token, method: "PATCH", body: { enabled: "true" } })).status, 400);
+  assert.equal((await call(watermarkRoute, { token: admin.token, method: "PATCH", body: { enabled: true } })).data.enabled, true);
+  assert.equal((await call("/api/me", { token: operator.data.token })).data.reportWatermarkEnabled, true);
+  assert.equal((await call("/api/me")).data.reportWatermarkEnabled, false);
+  assert.equal((await call("/api/me/preferences", {
+    token: operator.data.token, method: "PATCH", body: { locale: "en-US" },
+  })).status, 200);
+  assert.equal((await call("/api/me", { token: operator.data.token })).data.reportWatermarkEnabled, true);
+
+  const credentials = { username: "test-admin", password: "synthetic-admin-test-password" };
+  const collectorHeaders = { "X-Client": "tongzhou-zhishu", "X-Forwarded-For": "203.0.113.79" };
+  const pairRoute = "/api/collector/nodes/pair";
+  const paired = await call(pairRoute, { token: admin.token, body: { hostname: "CLOUD-PC", name: "CLOUD-PC" } });
+  assert.equal(paired.status, 200);
+  const { id: nodeId } = paired.data.node;
+  assert.equal((await call(`/api/collector/nodes/${nodeId}`, {
+    method: "PATCH", token: admin.token, body: { alias: "测试云电脑" },
+  })).status, 200);
+  const oldClient = await call("/api/login", { body: credentials, headers: collectorHeaders });
+  assert.equal(oldClient.status, 200);
+  assert.equal((await call(pairRoute, { token: oldClient.data.token, body: { nodeId, hostname: "CLOUD-PC" }, headers: collectorHeaders })).status, 200);
+  const collectorFailure = await call("/api/login", {
+    body: { ...credentials, password: "discard-this", collector: { name: "本机显示名", hostname: "CLOUD-PC", clientIp: "203.0.113.88" } },
+    headers: collectorHeaders,
+  });
+  assert.equal(collectorFailure.status, 401);
+  const collectorLogs = await call("/api/login-audit?channel=collector", { token: admin.token });
+  assert.equal(collectorLogs.data.total, 3);
+  const loginWithNode = collectorLogs.data.entries.find(item => item.reason === "authenticated");
+  assert.equal(loginWithNode.nodeId, nodeId);
+  assert.equal(loginWithNode.nodeName, "测试云电脑");
+  assert.equal(loginWithNode.nodeHostname, "CLOUD-PC");
+  assert.equal(loginWithNode.clientIp, "203.0.113.79");
+  const rejected = collectorLogs.data.entries.find(item => item.outcome === "failure");
+  assert.equal(rejected.nodeId, "");
+  assert.equal(rejected.nodeName, "本机显示名");
+  assert.equal(rejected.clientIp, "203.0.113.79");
+  assert.equal((await call("/api/login-audit?channel=collector&q=" + encodeURIComponent("测试云电脑"), { token: admin.token })).data.total, 1);
+  assert.doesNotMatch(JSON.stringify(collectorLogs.data), /discard-this|synthetic-admin-test-password/);
+  assert.equal((await call(watermarkRoute, { token: admin.token, method: "PATCH", body: { enabled: false } })).data.enabled, false);
+  assert.equal((await call("/api/me", { token: operator.data.token })).data.reportWatermarkEnabled, false);
   await setTimeout(1300);
   const database = readFileSync(join(cacheDir, "login-audit.sqlite"));
   assert.equal(database.subarray(0, 15).toString(), "SQLite format 3");
   assert.ok(database.includes("Audit QA browser"));
   assert.ok(!database.includes(disabledCode));
-  console.log("Login audit, retention and access-code removal tests passed.");
+  console.log("Login audit, collector attribution, user display names and report watermark policy tests passed.");
 } finally {
   if (child && child.exitCode === null && !child.killed) {
     const exit = once(child, "exit");

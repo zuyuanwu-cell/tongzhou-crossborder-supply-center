@@ -1359,7 +1359,7 @@ function recordLoginEvent(req, channel, event) {
     } else reason = "unknown_account";
   }
   try {
-    loginAudit.record(req, { ...event, channel, user, reason });
+    return loginAudit.record(req, { ...event, channel, user, reason });
   } catch {
     console.error("[login-audit] failed to record event", channel, outcome);
   }
@@ -3144,9 +3144,7 @@ function loadUsersCache() {
     const roles = normalizeUserRoles(migrated.roles, migrated.users || []);
     return {
       ...migrated,
-      systemPreferences: {
-        locale: normalizeUiLocale(migrated.systemPreferences?.locale),
-      },
+      systemPreferences: normalizeSystemPreferences(migrated.systemPreferences),
       roles,
       users: (migrated.users || []).map((user) => normalizeStoredUser(user, roles)).filter(Boolean),
     };
@@ -3155,7 +3153,7 @@ function loadUsersCache() {
     ok: true,
     source: "local",
     syncedAt: "",
-    systemPreferences: { locale: "zh-CN" },
+    systemPreferences: normalizeSystemPreferences(),
     roles: normalizeUserRoles(undefined, []),
     users: [],
   };
@@ -3181,9 +3179,7 @@ function migrateLegacyAdminUser(payload) {
     ok: true,
     source: "local",
     syncedAt: payload.syncedAt,
-    systemPreferences: {
-      locale: normalizeUiLocale(payload.systemPreferences?.locale),
-    },
+    systemPreferences: normalizeSystemPreferences(payload.systemPreferences),
     users,
     migration: {
       name: "legacy-direct-admin-to-admin",
@@ -3195,16 +3191,21 @@ function migrateLegacyAdminUser(payload) {
   return payload;
 }
 
-function saveUsersCache() {
+function normalizeSystemPreferences(preferences) {
+  return {
+    locale: normalizeUiLocale(preferences?.locale),
+    reportWatermarkEnabled: preferences?.reportWatermarkEnabled === true,
+  };
+}
+
+function saveUsersCache({ systemPreferences = cachedUsers.systemPreferences, users = cachedUsers.users } = {}) {
   saveJsonCache(usersCachePath, {
     ok: true,
     source: "local",
     syncedAt: new Date().toISOString(),
-    systemPreferences: {
-      locale: normalizeUiLocale(cachedUsers.systemPreferences?.locale),
-    },
+    systemPreferences: normalizeSystemPreferences(systemPreferences),
     roles: cachedUsers.roles,
-    users: cachedUsers.users,
+    users,
   });
 }
 
@@ -10252,7 +10253,33 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (url.pathname === "/api/me" && req.method === "GET") {
-      sendJson(res, 200, { ok: true, user: publicAccessUser(getAuth(req).user) });
+      const { user } = getAuth(req);
+      sendJson(res, 200, {
+        ok: true, user: publicAccessUser(user),
+        reportWatermarkEnabled: Boolean(user && cachedUsers.systemPreferences.reportWatermarkEnabled),
+      });
+      return;
+    }
+
+    if (url.pathname === "/api/settings/report-watermark" && req.method === "PATCH") {
+      const auth = getAuth(req);
+      if (auth.role !== "admin" || !hasPermission(auth, "users")) {
+        sendJson(res, 403, { ok: false, message: "设置报表水印需要管理员权限。" });
+        return;
+      }
+      const input = await parseRequestBody(req, 4096);
+      if (typeof input?.enabled !== "boolean") {
+        sendJson(res, 400, { ok: false, message: "报表水印开关必须是布尔值。" });
+        return;
+      }
+      const previous = cachedUsers.systemPreferences.reportWatermarkEnabled;
+      if (previous !== input.enabled) {
+        const systemPreferences = { ...cachedUsers.systemPreferences, reportWatermarkEnabled: input.enabled };
+        saveUsersCache({ systemPreferences });
+        cachedUsers.systemPreferences = systemPreferences;
+        appendActionLog(auth, "设置报表水印", "system", "关键报表", { enabled: input.enabled });
+      }
+      sendJson(res, 200, { ok: true, enabled: input.enabled });
       return;
     }
 
@@ -13337,6 +13364,40 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    const userDisplayNameMatch = url.pathname.match(/^\/api\/users\/([^/]+)\/display-name$/);
+    if (userDisplayNameMatch && req.method === "PATCH") {
+      const auth = getAuth(req);
+      if (auth.role !== "admin" || !hasPermission(auth, "users")) {
+        sendJson(res, 403, { ok: false, message: "修改显示名称需要管理员权限。" });
+        return;
+      }
+      const userId = decodeURIComponent(userDisplayNameMatch[1]);
+      const input = await parseRequestBody(req, 4096);
+      const displayName = typeof input?.displayName === "string" ? input.displayName.trim() : "";
+      if (!displayName || displayName.length > 80 || /[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(displayName)) {
+        sendJson(res, 400, { ok: false, message: "显示名称须填写 1 至 80 个字符，且不能包含控制字符。" });
+        return;
+      }
+      const user = cachedUsers.users.find(item => item.id === userId);
+      if (!user) {
+        sendJson(res, 404, { ok: false, message: "用户不存在。" });
+        return;
+      }
+      const next = { ...user, displayName };
+      if (user.displayName !== displayName) {
+        next.updatedAt = new Date().toISOString();
+        const users = cachedUsers.users.map(item => item.id === user.id ? next : item);
+        saveUsersCache({ users });
+        cachedUsers.users = users;
+        cachedUsers.syncedAt = next.updatedAt;
+        appendActionLog(auth, "修改用户显示名称", "user", displayName, {
+          userId, username: user.username, previousDisplayName: user.displayName, displayName,
+        });
+      }
+      sendJson(res, 200, { ...publicUsersPayload(), user: publicAccessUser(next) });
+      return;
+    }
+
     const userShopAccessMatch = url.pathname.match(/^\/api\/users\/([^/]+)\/shop-access$/);
     if (userShopAccessMatch && (req.method === "GET" || req.method === "PATCH")) {
       const auth = getAuth(req);
@@ -14354,6 +14415,13 @@ const server = http.createServer(async (req, res) => {
           platforms: body?.platforms,
           version: body?.version,
           pairedBy: auth.user.displayName || auth.user.username,
+        });
+        const session = verifySessionToken(bearerToken(req), sessionSecret, { includeCollectorLoginEventId: true });
+        let linked = false;
+        try { linked = loginAudit.linkCollectorNode(session?.collectorLoginEventId, auth.user.id, paired.node); }
+        catch { console.error("[login-audit] failed to link collector node"); }
+        if (!linked) recordLoginEvent(req, "collector", {
+          user: auth.user, node: paired.node, outcome: "success", reason: "collector_paired", httpStatus: 200,
         });
         appendActionLog(auth, "采集节点配对", "collector_node", paired.node.name, { nodeId: paired.node.id, hostname: paired.node.hostname });
         sendJson(res, 200, { ok: true, node: paired.node, token: paired.token, user: { username: auth.user.username, displayName: auth.user.displayName || auth.user.username } });
@@ -16355,10 +16423,19 @@ const server = http.createServer(async (req, res) => {
 
     if (url.pathname === "/api/login" && req.method === "POST") {
       const startedAt = performance.now();
-      const audit = event => recordLoginEvent(req, "web", { ...event, startedAt });
+      const channel = req.headers["x-client"] === "tongzhou-zhishu" ? "collector" : "web";
+      let reportedNode;
+      const audit = event => recordLoginEvent(req, channel, { ...event, startedAt, node: reportedNode });
       let username = "";
       try {
         const payload = await parseRequestBody(req, 8192);
+        if (channel === "collector") {
+          const { name, hostname } = payload?.collector || {};
+          reportedNode = {
+            name: typeof name === "string" ? name : "",
+            hostname: typeof hostname === "string" ? hostname : "",
+          };
+        }
         username = String(payload?.username || "").trim();
         if (payload && Object.prototype.hasOwnProperty.call(payload, "code")) {
           audit({ username, outcome: "denied", reason: "access_code_disabled", httpStatus: 401 });
@@ -16380,9 +16457,14 @@ const server = http.createServer(async (req, res) => {
           return;
         }
 
-        const token = createSessionToken(user, sessionSecret, undefined, cachedUsers.roles);
-        audit({ user, outcome: "success", reason: "authenticated", httpStatus: 200 });
-        sendJson(res, 200, { ok: true, token, user: publicAccessUser(user) });
+        const eventId = audit({ user, outcome: "success", reason: "authenticated", httpStatus: 200 });
+        const token = createSessionToken(user, sessionSecret, undefined, cachedUsers.roles, {
+          collectorLoginEventId: channel === "collector" ? eventId : undefined,
+        });
+        sendJson(res, 200, {
+          ok: true, token, user: publicAccessUser(user),
+          reportWatermarkEnabled: cachedUsers.systemPreferences.reportWatermarkEnabled,
+        });
       } catch (error) {
         const httpStatus = error instanceof SyntaxError ? 400 : Number(error.statusCode || 500);
         audit({ username, outcome: "failure", reason: httpStatus < 500 ? "invalid_request" : "internal_error", httpStatus });

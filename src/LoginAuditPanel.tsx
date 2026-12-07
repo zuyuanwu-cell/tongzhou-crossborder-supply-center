@@ -4,11 +4,12 @@ import { fetchLoginAudit, type LoginAuditFilters, type LoginAuditPayload } from 
 import "./login-audit.css";
 
 const initial: LoginAuditFilters = { q: "", outcome: "", channel: "", from: "", to: "", page: 1 };
-const channels = { web: "中台网页", mobile_admin: "中台移动端", setup: "管理员初始化" };
-const methods = { account_password: "账号密码", legacy_access_code: "旧访问码", setup: "初始化" };
+const channels = { web: "中台网页", mobile_admin: "中台移动端", setup: "管理员初始化", collector: "同舟智数" };
+const methods = { account_password: "账号密码", legacy_access_code: "旧访问码", setup: "初始化", node_pair: "采集节点配对" };
 const outcomes = { success: "成功", failure: "失败", denied: "拒绝" };
 const reasons: Record<string, string> = {
   authenticated: "验证通过",
+  collector_paired: "节点配对成功",
   legacy_success: "历史成功记录",
   access_code_disabled: "访问码已停用",
   invalid_request: "请求格式无效",
@@ -69,7 +70,7 @@ export function LoginAuditPanel() {
           event.preventDefault();
           setFilters({ ...draft, page: 1 });
         }}>
-          <label><span>账号、IP 或事件编号</span><input value={draft.q} onChange={e => setDraft({ ...draft, q: e.target.value })} /></label>
+          <label><span>账号、节点、IP 或事件编号</span><input value={draft.q} onChange={e => setDraft({ ...draft, q: e.target.value })} /></label>
           <label><span>结果</span><select value={draft.outcome} onChange={e => setDraft({ ...draft, outcome: e.target.value })}>
             <option value="">全部结果</option>
             {Object.entries(outcomes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
@@ -93,7 +94,13 @@ export function LoginAuditPanel() {
               <tr key={entry.id}>
                 <td>{dateTime.format(new Date(entry.at))}</td>
                 <td>{entry.username || "—"}{entry.displayName && entry.displayName !== entry.username ? <small>{entry.displayName}</small> : null}</td>
-                <td>{channels[entry.channel]}</td>
+                <td>
+                  {channels[entry.channel]}
+                  {entry.channel === "collector" ? <small>
+                    {entry.nodeName || entry.nodeHostname || "节点未记录"}
+                    {!entry.nodeId && (entry.nodeName || entry.nodeHostname) ? "（客户端上报）" : ""}
+                  </small> : null}
+                </td>
                 <td>
                   <span className={"status-pill " + (entry.outcome === "success" ? "good" : "warning")}>{outcomes[entry.outcome]}</span>
                   <small>{reasons[entry.reason] || entry.reason}</small>
@@ -104,6 +111,10 @@ export function LoginAuditPanel() {
                   <dt>用户编号</dt><dd>{entry.userId || "—"}</dd>
                   <dt>登录方式</dt><dd>{methods[entry.method] || "—"}</dd>
                   <dt>登录角色</dt><dd>{entry.role || "—"}</dd>
+                  {entry.channel === "collector" ? <>
+                    <dt>节点编号</dt><dd>{entry.nodeId || "—"}</dd>
+                    <dt>电脑名称</dt><dd>{entry.nodeHostname || "—"}</dd>
+                  </> : null}
                   <dt>连接 IP</dt><dd>{entry.peerIp || "—"}</dd>
                   <dt>访问来源</dt><dd>{entry.origin || "—"}</dd>
                   <dt>客户端</dt><dd>{entry.userAgent || "—"}</dd>

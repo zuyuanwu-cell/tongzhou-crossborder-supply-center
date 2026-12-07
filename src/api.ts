@@ -4317,7 +4317,8 @@ type TimedApiCache<T> = {
   promise?: Promise<T>;
 };
 
-let currentUserCache: TimedApiCache<{ ok: boolean; user: AuthUser }> | null = null;
+type CurrentUserPayload = { ok: boolean; user: AuthUser; reportWatermarkEnabled?: boolean };
+let currentUserCache: TimedApiCache<CurrentUserPayload> | null = null;
 const productCaches = new Map<string, TimedApiCache<ProductPayload>>();
 
 function authCacheKey() {
@@ -4642,11 +4643,12 @@ export function fetchWecomNotifications() {
 export type LoginAuditFilters = { q: string; outcome: string; channel: string; from: string; to: string; page: number };
 
 export type LoginAuditEntry = {
-  id: string; at: string; channel: "web" | "mobile_admin" | "setup";
+  id: string; at: string; channel: "web" | "mobile_admin" | "setup" | "collector";
   username: string; userId: string; displayName: string; role: string;
-  method: "account_password" | "legacy_access_code" | "setup";
+  method: "account_password" | "legacy_access_code" | "setup" | "node_pair";
   outcome: "success" | "failure" | "denied"; reason: string; httpStatus: number;
   clientIp: string; peerIp: string; userAgent: string; origin: string; durationMs: number | null;
+  nodeId?: string; nodeName?: string; nodeHostname?: string;
 };
 
 export type LoginAuditPayload = {
@@ -4944,6 +4946,20 @@ export function deleteRole(id: string) {
   return requestJson<UserManagementPayload & { deletedRoleId: string }>(`/api/roles/${encodeURIComponent(id)}`, {
     method: "DELETE",
   });
+}
+
+export function updateUserDisplayName(id: string, displayName: string) {
+  return requestJson<UserManagementPayload & { user: AuthUser }>(`/api/users/${encodeURIComponent(id)}/display-name`, {
+    method: "PATCH", body: JSON.stringify({ displayName }),
+  });
+}
+
+export async function updateReportWatermark(enabled: boolean) {
+  const result = await requestJson<{ ok: boolean; enabled: boolean }>("/api/settings/report-watermark", {
+    method: "PATCH", body: JSON.stringify({ enabled }),
+  });
+  currentUserCache = null;
+  return result;
 }
 
 export function updateUserRole(id: string, input: { roleId: string; dataScopes?: UserDataScopes }) {
@@ -7003,8 +7019,8 @@ export async function fetchCurrentUser() {
   const key = authCacheKey();
   if (currentUserCache?.key === key && currentUserCache.value && currentUserCache.expiresAt > Date.now()) return currentUserCache.value;
   if (currentUserCache?.key === key && currentUserCache.promise) return currentUserCache.promise;
-  let promise: Promise<{ ok: boolean; user: AuthUser }>;
-  promise = requestJson<{ ok: boolean; user: AuthUser }>("/api/me").catch((error) => {
+  let promise: Promise<CurrentUserPayload>;
+  promise = requestJson<CurrentUserPayload>("/api/me").catch((error) => {
     if (currentUserCache?.key === key && currentUserCache.promise === promise) currentUserCache = null;
     throw error;
   });
@@ -7025,19 +7041,23 @@ export async function updateCurrentUserPreferences(input: { locale: UiLocale }) 
     body: JSON.stringify(input),
   });
   localStorage.setItem(AUTH_USER_KEY, JSON.stringify(payload.user));
-  currentUserCache = { key: authCacheKey(), value: payload, expiresAt: Date.now() + 10_000 };
+  currentUserCache = null;
   return payload;
 }
 
 export async function loginInternal(input: { username: string; password: string }) {
-  const payload = await requestJson<{ ok: boolean; token: string; user: AuthUser }>("/api/login", {
+  const payload = await requestJson<CurrentUserPayload & { token: string }>("/api/login", {
     method: "POST",
     body: JSON.stringify(input),
   });
   localStorage.setItem(AUTH_TOKEN_KEY, payload.token);
   localStorage.setItem(AUTH_USER_KEY, JSON.stringify(payload.user));
   resetSessionCaches();
-  currentUserCache = { key: payload.token, value: { ok: payload.ok, user: payload.user }, expiresAt: Date.now() + 10_000 };
+  currentUserCache = {
+    key: payload.token,
+    value: { ok: payload.ok, user: payload.user, reportWatermarkEnabled: payload.reportWatermarkEnabled },
+    expiresAt: Date.now() + 10_000,
+  };
   return payload;
 }
 

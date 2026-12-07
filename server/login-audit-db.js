@@ -8,12 +8,12 @@ import { createPersistScheduler } from "./sqljs-persist-scheduler.js";
 const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const QUERY_LIMIT = 50;
-const CHANNELS = new Set(["web", "mobile_admin", "setup"]);
+const CHANNELS = new Set(["web", "mobile_admin", "setup", "collector"]);
 const OUTCOMES = new Set(["success", "failure", "denied"]);
 const REASONS = new Set([
   "authenticated", "legacy_success", "access_code_disabled", "invalid_request", "credentials_required",
   "unknown_account", "invalid_credentials", "account_disabled", "role_forbidden", "login_rate_limited",
-  "setup_closed", "setup_rejected", "internal_error",
+  "setup_closed", "setup_rejected", "internal_error", "collector_paired",
 ]);
 
 function text(value, max = 160) {
@@ -93,12 +93,22 @@ export async function initLoginAuditStore(dbPath, {
       renameSync(temporary, dbPath);
     },
   });
-  const writeStatement = "INSERT OR IGNORE INTO login_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+  const columns = new Set(db.exec("PRAGMA table_info(login_events)")[0].values.map(column => column[1]));
+  for (const column of ["nodeId", "nodeName", "nodeHostname"]) {
+    if (columns.has(column)) continue;
+    db.run(`ALTER TABLE login_events ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`);
+    disk.request();
+  }
+  const writeStatement = `INSERT OR IGNORE INTO login_events
+    (id, at, channel, method, username, userId, displayName, role, outcome, reason, httpStatus,
+     clientIp, peerIp, userAgent, origin, durationMs, nodeId, nodeName, nodeHostname)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
   function insert(event) {
     db.run(writeStatement, [
       event.id, event.at, event.channel, event.method, text(event.username), text(event.userId), text(event.displayName), text(event.role, 100),
       event.outcome, event.reason, event.httpStatus, event.clientIp || "", event.peerIp || "",
       text(event.userAgent, 512), text(event.origin), event.durationMs ?? null,
+      text(event.nodeId), text(event.nodeName, 120), text(event.nodeHostname, 120),
     ]);
   }
 
@@ -128,17 +138,31 @@ export async function initLoginAuditStore(dbPath, {
   // The operation log copy may only be removed once SQLite is durable.
   const importedIds = disk.status().pending ? [] : migratedIds;
 
-  function record(req, { channel, username = "", user, outcome, reason, httpStatus, startedAt }) {
+  function record(req, { channel, username = "", user, outcome, reason, httpStatus, startedAt, node }) {
     cleanQuarter();
+    const id = randomUUID();
     insert({
-      id: randomUUID(), at: now(), channel, username: user?.username || username,
-      method: channel === "setup" ? "setup" : reason === "access_code_disabled" ? "legacy_access_code" : "account_password",
+      id, at: now(), channel, username: user?.username || username,
+      method: channel === "setup" ? "setup" : reason === "collector_paired" ? "node_pair"
+        : reason === "access_code_disabled" ? "legacy_access_code" : "account_password",
+      nodeId: node?.id, nodeName: node?.name, nodeHostname: node?.hostname,
       userId: user?.id, displayName: user?.displayName, role: user?.role,
       outcome, reason: REASONS.has(reason) ? reason : "internal_error", httpStatus,
       durationMs: Number.isFinite(startedAt) ? Math.max(0, Math.round(performance.now() - startedAt)) : null,
       ...loginRequestMetadata(req, trust),
     });
     disk.request();
+    return id;
+  }
+
+  function linkCollectorNode(eventId, userId, node) {
+    if (!eventId) return false;
+    db.run(`UPDATE login_events SET nodeId = ?, nodeName = ?, nodeHostname = ?
+      WHERE id = ? AND userId = ? AND channel = 'collector' AND outcome = 'success' AND nodeId = '' AND at >= ?`,
+    [text(node.id), text(node.name, 120), text(node.hostname, 120), eventId, userId, now() - 10 * 60 * 1000]);
+    if (!db.getRowsModified()) return false;
+    disk.request();
+    return true;
   }
 
   function list({ q = "", outcome = "", channel = "", from = "", to = "", page = 1 } = {}) {
@@ -158,8 +182,9 @@ export async function initLoginAuditStore(dbPath, {
     if (channel) { terms.push("channel = ?"); args.push(channel); }
     const keyword = text(q, 100).toLowerCase();
     if (keyword) {
-      terms.push("(instr(lower(username), ?) > 0 OR instr(lower(displayName), ?) > 0 OR instr(clientIp, ?) > 0 OR id = ?)");
-      args.push(keyword, keyword, keyword, keyword);
+      terms.push(`(instr(lower(username), ?) > 0 OR instr(lower(displayName), ?) > 0 OR instr(clientIp, ?) > 0
+        OR instr(lower(nodeName), ?) > 0 OR instr(lower(nodeHostname), ?) > 0 OR lower(nodeId) = ? OR id = ?)`);
+      args.push(keyword, keyword, keyword, keyword, keyword, keyword, keyword);
     }
     const where = terms.length ? " WHERE " + terms.join(" AND ") : "";
     const total = Number(db.exec("SELECT COUNT(*) FROM login_events" + where, args)[0].values[0][0]);
@@ -180,12 +205,12 @@ export async function initLoginAuditStore(dbPath, {
   }
 
   function reviewEntries() {
-    const rows = db.exec("SELECT id, at, userId, displayName, username, role FROM login_events WHERE outcome = 'success' AND channel IN ('web', 'setup') ORDER BY at DESC LIMIT 5000")[0]?.values || [];
+    const rows = db.exec("SELECT id, at, userId, displayName, username, role FROM login_events WHERE outcome = 'success' AND channel IN ('web', 'setup', 'collector') AND method <> 'node_pair' ORDER BY at DESC LIMIT 5000")[0]?.values || [];
     return rows.map(([id, at, actorId, displayName, username, actorRole]) => ({
       id, createdAt: new Date(at).toISOString(), action: "登录系统", targetType: "user",
       targetName: displayName || username, actorId, actorName: displayName || username, actorRole,
     }));
   }
 
-  return { record, list, reviewEntries, importedIds, cleanQuarter, flush: disk.flush };
+  return { record, linkCollectorNode, list, reviewEntries, importedIds, cleanQuarter, flush: disk.flush };
 }
