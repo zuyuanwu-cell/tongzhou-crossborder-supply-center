@@ -1,5 +1,6 @@
 import React from "react";
 import { LoginAuditPanel } from "./LoginAuditPanel";
+import { CatalogShareDialog, SharedCatalogPage } from "./CatalogShare";
 import { ReportWatermark } from "./ReportWatermark";
 import { UserShopAccessEditor } from "./UserShopAccessEditor";
 import { createRoot } from "react-dom/client";
@@ -178,6 +179,7 @@ import {
   fetchWecomNotifications,
   fetchWarehouseInfo,
   getStoredUser,
+  hasInternalToken,
   importWarehouseConnections,
   importShopDirectory,
   initializeAdmin,
@@ -1147,7 +1149,10 @@ function App() {
   }, [sidebarCollapsed]);
 
   React.useEffect(() => {
+    const invalidate = () => handleLogout(true);
+    window.addEventListener("tongzhou-session-expired", invalidate);
     void loadCurrentUser();
+    return () => window.removeEventListener("tongzhou-session-expired", invalidate);
   }, []);
 
   React.useEffect(() => {
@@ -1182,12 +1187,12 @@ function App() {
     // previous eager boot requested every authorized dataset at once, allowing
     // heavyweight order and stockup queries to delay small operational pages
     // such as after-sales.
-    if (!authReady) return;
+    if (!authReady || !currentUser.id || currentUser.role === "guest") return;
     loadVisibleViewData();
   }, [authReady, activeView, permissionSignature]);
 
   React.useEffect(() => {
-    if (!authReady) return;
+    if (!authReady || !currentUser.id || currentUser.role === "guest") return;
     // Hidden routes are valid deep links from administrator workspaces. They
     // stay out of the sidebar, but must participate in the active-route guard;
     // otherwise an authorized administrator is redirected to the first visible
@@ -1245,11 +1250,21 @@ function App() {
   async function loadCurrentUser(options: { preserveOnError?: boolean } = {}) {
     try {
       const data = await fetchCurrentUser();
-      setCurrentUser(data.user);
-      setReportWatermarkEnabled(data.reportWatermarkEnabled === true);
+      if (data.user.id && data.user.role !== "guest") {
+        if (window.location.pathname === "/login") window.history.replaceState(null, "", "/" + window.location.hash);
+        setCurrentUser(data.user);
+        setReportWatermarkEnabled(data.reportWatermarkEnabled === true);
+      } else if (hasInternalToken()) {
+        handleLogout(true);
+      } else {
+        window.history.replaceState(null, "", "/login" + window.location.hash);
+        setCurrentUser(data.user);
+        setReportWatermarkEnabled(false);
+      }
     } catch {
       if (!options.preserveOnError) {
-        setCurrentUser({ role: "guest", roleLabel: "游客", permissions: ["product_view"], locale: "zh-CN" });
+        window.history.replaceState(null, "", "/login" + window.location.hash);
+        setCurrentUser({ role: "guest", roleLabel: "游客", permissions: [], locale: "zh-CN" });
       }
     } finally {
       setAuthReady(true);
@@ -1927,12 +1942,12 @@ function App() {
   async function activateLoggedInUser(user: AuthUser, targetView = blockedView) {
     setCurrentUser(user);
     setBlockedView("");
-    const allowedItems = visibleNavItems(user);
-    if (targetView && allowedItems.some((item) => item.label === targetView)) {
-      handleViewChange(targetView);
-    } else {
-      handleViewChange(allowedItems[0]?.label || "产品库");
-    }
+    const requestedView = targetView || getInitialView();
+    const allowed = authorizedNavItems(user, true).some(item => item.label === requestedView);
+    const view = allowed ? requestedView : visibleNavItems(user)[0]?.label || "经营总览";
+    const hash = allowed && getInitialView() === view && window.location.hash ? window.location.hash : hashForView(view);
+    window.history.replaceState(null, "", "/" + hash);
+    setActiveView(view);
   }
 
   async function handleLogin(input: { username: string; password: string }) {
@@ -1947,32 +1962,10 @@ function App() {
     await activateLoggedInUser(result.user, "经营总览");
   }
 
-  function handleLogout() {
+  function handleLogout(rememberPage = false) {
     logoutInternal();
-    setReportWatermarkEnabled(false);
-    setCurrentUser({ role: "guest", roleLabel: "游客", permissions: ["product_view"], locale: "zh-CN" });
-    setQualificationPayload(null);
-    setAssetPayload(null);
-    setWarehouseInfoPayload(null);
-    setQuickNavPayload(null);
-    setAiConfigPayload(null);
-    setWarehousePayload(null);
-    setInventorySnapshotPayload(null);
-    inventoryValueAbortRef.current?.abort();
-    setInventoryValuePayload(null);
-    setMovementPayload(null);
-    setMovementHistoryPayload(null);
-    setOrderAnalysisPayload(null);
-    setPerformanceAnalyticsPayload(null);
-    setStockupPayload(null);
-    setStockupWorkflowPayload(null);
-    setUserPayload(null);
-    setWecomNotificationPayload(null);
-    setActionLogPayload(null);
-    setModuleErrors({});
-    stockupLoadErrorsRef.current = { summary: "", workflow: "" };
-    setError("");
-    setBlockedView("");
+    setAuthReady(false);
+    window.location.replace("/login" + (rememberPage ? window.location.hash : ""));
   }
 
   async function handleLocaleChange(nextLocale: UiLocale) {
@@ -2040,6 +2033,9 @@ function App() {
     handoffToHermes({ route: activeRoute, filters });
   }
 
+  if (!authReady) return <main className="loading-screen" role="status"><LoaderCircle className="spinning" size={24} />正在验证登录状态…</main>;
+  if (!currentUser.id || currentUser.role === "guest") return <LoginButton onLogin={handleLogin} onSetupAdmin={handleInitialAdmin} standalone />;
+
   return (
     <I18nProvider locale={currentLocale}>
     <ConfirmContext.Provider value={confirmAction}>
@@ -2084,15 +2080,13 @@ function App() {
                 {localeOptions.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}
               </select>
             </label>
-            {currentUser.role !== "guest" ? (
-              <>
-                {hasUserPermission(currentUser, "product_sync") ? (
+            {hasUserPermission(currentUser, "product_sync") ? (
                   <button className="sync-button header-sync-button" onClick={handleSync} disabled={syncing}>
                     <RefreshCw size={16} className={syncing ? "spinning" : ""} />
                     {translate(currentLocale, syncing ? "同步中" : "同步产品数据")}
                   </button>
                 ) : null}
-                <button className="account-button" onClick={handleLogout} aria-label={`${translate(currentLocale, "退出")} ${currentUser.displayName || currentUser.roleLabel}`}>
+                <button className="account-button" onClick={() => handleLogout()} aria-label={`${translate(currentLocale, "退出")} ${currentUser.displayName || currentUser.roleLabel}`}>
                   <span className="account-avatar" aria-hidden="true">
                     {String(currentUser.displayName || currentUser.username || currentUser.roleLabel || "用").slice(0, 1).toUpperCase()}
                   </span>
@@ -2102,10 +2096,6 @@ function App() {
                   </span>
                   <LogOut size={16} />
                 </button>
-              </>
-            ) : (
-              <LoginButton onLogin={handleLogin} onSetupAdmin={handleInitialAdmin} />
-            )}
           </div>
         </header>
 
@@ -2118,15 +2108,10 @@ function App() {
               <Lock size={18} />
             </div>
             <div className="blocked-view-copy">
-              <strong>需要登录后访问「{blockedView}」</strong>
-              <span>
-                {currentUser.role === "guest"
-                  ? "该页面包含库存、价格、动销、备货或系统配置数据。请使用账号密码登录，或联系运营开通分销账号。"
-                  : "当前账号暂时没有该页面权限。如需查看，请联系管理员调整角色或授权范围。"}
-              </span>
+              <strong>当前账号无权访问「{blockedView}」</strong>
+              <span>如需查看，请联系管理员调整角色或授权范围。</span>
             </div>
             <div className="blocked-view-actions">
-              {currentUser.role === "guest" ? <LoginButton onLogin={handleLogin} onSetupAdmin={handleInitialAdmin} /> : null}
               <button className="ghost-button" type="button" onClick={() => setBlockedView("")}>我知道了</button>
             </div>
           </section>
@@ -2442,7 +2427,7 @@ function App() {
         )}
         </div>
         <ConfirmDialog request={confirmRequest} onClose={closeConfirm} />
-        {canRenderActiveView && reportWatermarkEnabled && currentUser.role !== "guest" && currentUser.username ? (
+        {canRenderActiveView && reportWatermarkEnabled && currentUser.username ? (
           <ReportWatermark view={activeView} username={currentUser.username} displayName={currentUser.displayName} />
         ) : null}
         <LegacyUiTranslator />
@@ -2481,11 +2466,14 @@ function StockFact({ product }: { product: CatalogProduct }) {
 function LoginButton({
   onLogin,
   onSetupAdmin,
+  standalone = false,
 }: {
   onLogin: (input: { username: string; password: string }) => Promise<void>;
   onSetupAdmin: (input: { username: string; password: string; displayName?: string }) => Promise<void>;
+  standalone?: boolean;
 }) {
-  const [open, setOpen] = React.useState(false);
+  const [open, setOpen] = React.useState(standalone);
+  const [applicationOpen, setApplicationOpen] = React.useState(false);
   const [mode, setMode] = React.useState<"account" | "setup">("account");
   const [setupRequired, setSetupRequired] = React.useState(false);
   const [setupChecked, setSetupChecked] = React.useState(false);
@@ -2530,14 +2518,15 @@ function LoginButton({
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !submitting) setOpen(false);
+      if (event.key === "Escape" && applicationOpen) setApplicationOpen(false);
+      else if (event.key === "Escape" && !submitting && !standalone) setOpen(false);
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => {
       document.body.style.overflow = previousOverflow;
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [open, submitting]);
+  }, [open, submitting, standalone, applicationOpen]);
 
   React.useEffect(() => {
     if (open && setupChecked) firstFieldRef.current?.focus();
@@ -2716,13 +2705,18 @@ function LoginButton({
 
   function handleLoginPageKeyDown(event: React.KeyboardEvent<HTMLElement>) {
     if (event.key !== "Tab") return;
-    const focusable = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
+    const application = event.currentTarget.querySelector('[aria-label="申请分销账号"]');
+    const focusScope = application || event.currentTarget;
+    const focusable = Array.from(focusScope.querySelectorAll<HTMLElement>(
       "button:not([disabled]), input:not([disabled]), [href], [tabindex]:not([tabindex='-1'])",
     )).filter((element) => element.offsetParent !== null);
     if (!focusable.length) return;
     const first = focusable[0];
     const last = focusable[focusable.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
+    if (application && !application.contains(document.activeElement)) {
+      event.preventDefault();
+      first.focus();
+    } else if (event.shiftKey && document.activeElement === first) {
       event.preventDefault();
       last.focus();
     } else if (!event.shiftKey && document.activeElement === last) {
@@ -2733,10 +2727,10 @@ function LoginButton({
 
   return (
     <div className="login-wrap">
-      <button ref={loginTriggerRef} className="ghost-button" onClick={() => { setBackgroundPlaying(false); setOpen(true); }}>
+      {!standalone && <button ref={loginTriggerRef} className="ghost-button" onClick={() => { setBackgroundPlaying(false); setOpen(true); }}>
         <Lock size={16} />
         登录
-      </button>
+      </button>}
       {open ? (
         <section className="login-screen" role="dialog" aria-modal="true" aria-labelledby="login-page-title" onKeyDown={handleLoginPageKeyDown}>
           <div className="login-stage" ref={stageRef} aria-hidden="true">
@@ -2759,9 +2753,9 @@ function LoginButton({
           </div>
 
           <aside className="login-panel">
-            <button className="login-close-button" type="button" onClick={() => { setOpen(false); window.setTimeout(() => loginTriggerRef.current?.focus(), 0); }} aria-label="关闭登录页面" disabled={submitting}>
+            {!standalone && <button className="login-close-button" type="button" onClick={() => { setOpen(false); window.setTimeout(() => loginTriggerRef.current?.focus(), 0); }} aria-label="关闭登录页面" disabled={submitting}>
               <X size={18} />
-            </button>
+            </button>}
 
             <header className="login-brand">
               <img src="/tongzhou-logo.png" alt="同舟跨境" />
@@ -2812,7 +2806,7 @@ function LoginButton({
 
             <div className="login-panel-foot">
               <span>© 2026 同舟供应链</span>
-              <span>与世界一起，向前航行</span>
+              {standalone && mode === "account" ? <button type="button" className="login-application-link" onClick={() => setApplicationOpen(true)}>申请分销账号</button> : <span>与世界一起，向前航行</span>}
             </div>
           </aside>
 
@@ -2825,6 +2819,7 @@ function LoginButton({
           >
             {backgroundPlaying ? <Pause size={17} /> : <Play size={17} />}
           </button>
+          {applicationOpen && <DistributorApplicationModal onClose={() => setApplicationOpen(false)} />}
         </section>
       ) : null}
     </div>
@@ -14643,6 +14638,7 @@ function ProductLibrary({
   const [keywordInput, setKeywordInput] = React.useState("");
   const [keyword, setKeyword] = React.useState("");
   const [detailProduct, setDetailProduct] = React.useState<CatalogProduct | null>(null);
+  const [catalogShareOpen, setCatalogShareOpen] = React.useState(false);
   const [detailTab, setDetailTab] = React.useState<ProductDetailTab>("base");
   const [detailLookupError, setDetailLookupError] = React.useState("");
   const detailOpenedFromListRef = React.useRef(false);
@@ -14839,6 +14835,8 @@ function ProductLibrary({
           </span>
         </div>
         <div className="catalog-heading-actions">
+          {currentUser.role === "admin" && <button className="ghost-button compact-button" type="button" onClick={() => setCatalogShareOpen(true)}>临时分享</button>}
+          {catalogShareOpen && currentUser.role === "admin" && <CatalogShareDialog products={products} onClose={() => setCatalogShareOpen(false)} />}
           {internal && hasUserPermission(currentUser, "product_sync") ? (
             <button className="ghost-button compact-button catalog-price-sync-button" type="button" onClick={() => setPriceSyncOpen(true)}>
               <Coins size={16} />
@@ -16574,8 +16572,9 @@ const browserRuntime = globalThis as typeof globalThis & { __tongzhouSupplyChain
 const appRoot = browserRuntime.__tongzhouSupplyChainRoot || createRoot(rootElement);
 browserRuntime.__tongzhouSupplyChainRoot = appRoot;
 
+const sharedCatalogRoute = /^\/catalog-share\/([a-f0-9-]{36})\/?$/.exec(window.location.pathname);
 appRoot.render(
   <React.StrictMode>
-    <App />
+    {sharedCatalogRoute ? <SharedCatalogPage shareId={sharedCatalogRoute[1]} /> : <App />}
   </React.StrictMode>,
 );

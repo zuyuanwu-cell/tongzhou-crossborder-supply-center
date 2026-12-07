@@ -914,6 +914,8 @@
 
 .login-trust-note svg { flex: 0 0 auto; margin-top: 2px; color: var(--login-muted); }
 
+.login-application-link { border: 0; background: transparent; color: var(--login-text); padding: 0; cursor: pointer; text-decoration: underline; }
+
 .login-panel-foot {
   display: flex;
   justify-content: space-between;

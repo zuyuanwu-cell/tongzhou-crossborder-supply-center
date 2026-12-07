@@ -290,7 +290,7 @@ async function main() {
     throw new Error(`Overseas inventory reconciliation payload is incomplete: ${JSON.stringify(overseasReconciliation).slice(0, 700)}`);
   }
   const anonymousOverseasReconciliation = await fetch(`${baseUrl}/api/overseas-inventory-reconciliation`);
-  if (anonymousOverseasReconciliation.status !== 403) {
+  if (anonymousOverseasReconciliation.status !== 401) {
     throw new Error(`Anonymous overseas inventory reconciliation was not blocked: ${anonymousOverseasReconciliation.status}`);
   }
   console.log("[ok] overseas inventory reconciliation scope, ranges and authorization");
@@ -300,7 +300,7 @@ async function main() {
     throw new Error(`Inventory daily ledger payload is incomplete: ${JSON.stringify(inventoryLedger).slice(0, 500)}`);
   }
   const anonymousInventoryLedger = await fetch(`${baseUrl}/api/inventory-ledger?from=2026-08-01&to=2026-08-31`);
-  if (anonymousInventoryLedger.status !== 403) {
+  if (anonymousInventoryLedger.status !== 401) {
     throw new Error(`Anonymous inventory daily ledger was not blocked: ${anonymousInventoryLedger.status}`);
   }
   console.log("[ok] inventory daily ledger range query and authorization");
@@ -378,7 +378,7 @@ async function main() {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ query: "TRACK-SMOKE-001", queryType: "tracking" }),
   });
-  if (anonymousReturnQuery.status !== 403) throw new Error(`Anonymous WMS return query was not blocked: ${anonymousReturnQuery.status}`);
+  if (anonymousReturnQuery.status !== 401) throw new Error(`Anonymous WMS return query was not blocked: ${anonymousReturnQuery.status}`);
   console.log("[ok] WMS return query requires explicit scope and authentication");
 
   const productOptions = await expectJson("/api/after-sales/products?country=ID&limit=5", { headers: authHeaders });
@@ -830,9 +830,9 @@ async function main() {
   console.log("[ok] Miaoshou manual shop binding and per-shop activation gate");
 
   const unauthenticatedShopDaily = await fetch(`${baseUrl}/api/shop-daily-report?dateFrom=2026-08-28&dateTo=2026-08-28`);
-  if (unauthenticatedShopDaily.status !== 403) throw new Error(`/api/shop-daily-report allowed anonymous access: ${unauthenticatedShopDaily.status}`);
+  if (unauthenticatedShopDaily.status !== 401) throw new Error(`/api/shop-daily-report allowed anonymous access: ${unauthenticatedShopDaily.status}`);
   const unauthenticatedShopOrders = await fetch(`${baseUrl}/api/shop-daily-report/orders?dateFrom=2026-08-28&dateTo=2026-08-28&shopKey=smoke`);
-  if (unauthenticatedShopOrders.status !== 403) throw new Error(`/api/shop-daily-report/orders allowed anonymous access: ${unauthenticatedShopOrders.status}`);
+  if (unauthenticatedShopOrders.status !== 401) throw new Error(`/api/shop-daily-report/orders allowed anonymous access: ${unauthenticatedShopOrders.status}`);
   const shopDailyBaseline = await expectJson("/api/shop-daily-report?dateFrom=2026-08-28&dateTo=2026-08-28", { headers: authHeaders });
   if (shopDailyBaseline.rows.length !== 1 || shopDailyBaseline.rows[0].shopKey !== shop.key || shopDailyBaseline.rows[0].sources.revenue !== "system" || shopDailyBaseline.rows[0].orderCount !== 1) {
     throw new Error(`/api/shop-daily-report did not fall back to central order facts: ${JSON.stringify(shopDailyBaseline.rows).slice(0, 800)}`);
@@ -1056,7 +1056,7 @@ async function main() {
     body: JSON.stringify({ date: previousMonthDate, timezone: "Asia/Shanghai" }),
   });
   const unauthorizedComparison = await fetch(`${baseUrl}/api/movement-history/compare?period=month&anchorDate=${movementHistoryCapture.snapshot.date}`);
-  if (unauthorizedComparison.status !== 403) {
+  if (unauthorizedComparison.status !== 401) {
     throw new Error(`/api/movement-history/compare did not enforce admin authentication: ${unauthorizedComparison.status}`);
   }
   const movementComparison = await expectJson(`/api/movement-history/compare?period=month&anchorDate=${movementHistoryCapture.snapshot.date}&timezone=Asia%2FShanghai`, { headers: authHeaders });

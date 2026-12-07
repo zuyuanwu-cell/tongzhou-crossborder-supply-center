@@ -4305,7 +4305,7 @@ export type StockupWorkflowPayload = {
   wmsPushTasks?: StockupWmsPushTask[];
 };
 
-const API_BASE = import.meta.env.VITE_API_BASE || (import.meta.env.PROD ? "" : `${window.location.protocol}//${window.location.hostname}:8787`);
+const API_BASE = import.meta.env.VITE_API_BASE || "";
 
 const AUTH_TOKEN_KEY = "tongzhou_auth_token";
 const AUTH_USER_KEY = "tongzhou_auth_user";
@@ -4362,6 +4362,9 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     throw new Error(`数据服务返回了无法识别的内容（HTTP ${response.status || "未知"}），请稍后重试。`);
   }
   if (!response.ok) {
+    if (response.status === 401 && payload.code === "authentication_required" && headers.Authorization && headers.Authorization === authHeaders().Authorization) {
+      window.dispatchEvent(new Event("tongzhou-session-expired"));
+    }
     throw Object.assign(new Error(payload.message || "请求失败"), { code: payload.code, status: response.status });
   }
   return payload as T;
@@ -7046,7 +7049,8 @@ export async function fetchCurrentUser() {
   });
   currentUserCache = { key, promise, expiresAt: 0 };
   const payload = await promise;
-  if (authCacheKey() === key) currentUserCache = { key, value: payload, expiresAt: Date.now() + 10_000 };
+  if (authCacheKey() !== key) return payload;
+  currentUserCache = { key, value: payload, expiresAt: Date.now() + 10_000 };
   try {
     localStorage.setItem(AUTH_USER_KEY, JSON.stringify(payload.user));
   } catch {
@@ -7082,6 +7086,7 @@ export async function loginInternal(input: { username: string; password: string 
 }
 
 export function logoutInternal() {
+  void fetch(`${API_BASE}/api/catalog-images/logout`, { method: "POST", credentials: "same-origin", keepalive: true }).catch(() => {});
   localStorage.removeItem(AUTH_TOKEN_KEY);
   localStorage.removeItem(AUTH_USER_KEY);
   resetSessionCaches();
@@ -7094,7 +7099,7 @@ export function hasInternalToken() {
 export function getStoredUser(): AuthUser {
   try {
     const raw = localStorage.getItem(AUTH_USER_KEY);
-    return raw ? JSON.parse(raw) : { role: "guest", roleLabel: "游客", permissions: ["product_view"], locale: "zh-CN" };
+    return raw && hasInternalToken() ? JSON.parse(raw) : { role: "guest", roleLabel: "游客", permissions: [], locale: "zh-CN" };
   } catch {
     return { role: "guest", roleLabel: "游客", permissions: ["product_view"], locale: "zh-CN" };
   }

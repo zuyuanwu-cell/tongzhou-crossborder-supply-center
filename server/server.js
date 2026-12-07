@@ -10,6 +10,7 @@ import { buildProductPayload } from "./normalize-products.js";
 import { withCatalogSkuDates } from "./catalog-sku-order.js";
 import { createProductAttributeJobStore, createWmsProductAttributeSync } from "./wms-product-attribute-sync.js";
 import { createWmsProductImages } from "./wms-product-images.js";
+import { catalogMediaKey, catalogPrivateHeaders, createCatalogShareApi, createCatalogShareStore, createRequestThrottle, namedCookie, protectedCookie } from "./catalog-share.js";
 import { readWarehouseProductAttributes, warehouseProductAttributeAccount, writeWarehouseProductAttributes } from "./wms-adapters.js";
 import { buildQualificationPayload } from "./normalize-qualifications.js";
 import { buildAssetPayload } from "./normalize-assets.js";
@@ -544,6 +545,17 @@ const wmsProductImages = createWmsProductImages({
   publicOrigin: process.env.WMS_PRODUCT_IMAGE_ORIGIN || "https://gyl.tongzhoukuajing.com",
   secret: sessionSecret,
 });
+const catalogImagePrefix = "/api/catalog-images/";
+const catalogImageCookie = isProductionRuntime ? "__Secure-tz_catalog_media" : "tz_catalog_media";
+const mediaSessionSecret = createHash("sha256").update("private-media-session:" + sessionSecret).digest("hex");
+const mediaSessionSeconds = 300;
+const catalogOrigin = process.env.CATALOG_SHARE_ORIGIN || "https://gyl.tongzhoukuajing.com";
+const privateCatalogImages = createWmsProductImages({
+  directory: resolve(cacheDir, "catalog-images-private"),
+  publicOrigin: catalogOrigin,
+  secret: createHash("sha256").update("catalog-image-cache:" + sessionSecret).digest("hex"),
+});
+
 function productAttributeActor(auth) {
   if (!auth?.user?.id || !hasPermission(auth, "product_sync")) return null;
   return { id: auth.user.id, name: auth.user.displayName || auth.user.username, scopes: warehouseCollaborationDataScopes(auth) };
@@ -592,6 +604,16 @@ const loginAudit = await initLoginAuditStore(resolve(cacheDir, "login-audit.sqli
   legacyEntries: cachedActionLog.entries,
   retentionQuarters: Number(process.env.LOGIN_AUDIT_RETENTION_QUARTERS || 1),
   trustedProxies: process.env.LOGIN_AUDIT_TRUSTED_PROXIES,
+});
+const catalogShareStore = await createCatalogShareStore({ path: resolve(cacheDir, "catalog-shares.sqlite"), origin: catalogOrigin, secret: sessionSecret });
+const loginSourceThrottle = createRequestThrottle({ limit: 40, windowMs: 60_000 });
+const loginAccountThrottle = createRequestThrottle({ limit: 8, windowMs: 10 * 60_000 });
+const applicationThrottle = createRequestThrottle({ limit: 6, windowMs: 15 * 60_000 });
+const safeClientIp = req => loginAudit.requestMetadata(req).clientIp || "unknown";
+const catalogShareApi = createCatalogShareApi({
+  store: catalogShareStore, getAuth, listProducts: () => cachedProducts.catalog || [],
+  parseBody: parseRequestBody, sendJson, logAction: appendActionLog, clientIp: safeClientIp,
+  secure: isProductionRuntime, serveImage: privateCatalogImages.servePrivate,
 });
 if (loginAudit.importedIds.length) {
   const imported = new Set(loginAudit.importedIds);
@@ -4139,7 +4161,7 @@ function serveFile(req, res, filePath) {
 
 function serveDistFallback(req, res, url) {
   if (!["GET", "HEAD"].includes(req.method || "")) return false;
-  if (url.pathname.startsWith("/api/")) return false;
+  if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/ai-videos/")) return false;
   const indexPath = resolve(distDir, "index.html");
   if (!existsSync(indexPath)) return false;
 
@@ -4169,14 +4191,72 @@ function bearerToken(req) {
 }
 
 function getAuth(req) {
-  const token = bearerToken(req);
-  const sessionUser = verifySessionToken(token, sessionSecret);
+  return authenticateSession(bearerToken(req));
+}
+
+function authenticateSession(token, secret = sessionSecret) {
+  const sessionUser = verifySessionToken(token, secret);
   if (sessionUser) {
     const currentUser = (cachedUsers.users || []).find((user) => user.id === sessionUser.id);
     if (!currentUser || currentUser.status === "disabled") return { role: "guest", user: null };
     return { role: currentUser.role, user: publicAccessUser(currentUser) };
   }
   return { role: "guest", user: null };
+}
+
+function writeCatalogImageCookie(res, user) {
+  const token = user ? createSessionToken(user, mediaSessionSecret, mediaSessionSeconds * 1000) : "";
+  res.setHeader("Set-Cookie", protectedCookie(catalogImageCookie, token, "/api/", token ? mediaSessionSeconds : 0, isProductionRuntime));
+}
+
+function catalogImageAuth(req) {
+  const token = bearerToken(req);
+  return token ? authenticateSession(token) : authenticateSession(namedCookie(req, catalogImageCookie), mediaSessionSecret);
+}
+
+function catalogImagePath(product, field) {
+  return product[field] && privateCatalogImages.previewUrl(product[field]) ? catalogImagePrefix + catalogMediaKey(product, field) : "";
+}
+
+function protectCatalogImages(product) {
+  return { ...product, imageUrl: catalogImagePath(product, "imageUrl"), qualificationImageUrl: catalogImagePath(product, "qualificationImageUrl") };
+}
+
+const catalogImageScopes = new WeakMap();
+function findCatalogImage(auth, key) {
+  if (!auth.user || !hasPermission(auth, "product_view")) return "";
+  let byKey = catalogImageScopes.get(cachedProducts);
+  if (!byKey) {
+    byKey = new Map();
+    for (const [kind, products] of [["catalog", cachedProducts.catalog || []], ["base", cachedProducts.productBase || []]]) {
+      for (const product of products) {
+        for (const field of ["imageUrl", "qualificationImageUrl"]) {
+          if (product[field]) byKey.set(catalogMediaKey(product, field), { product, field, kind });
+        }
+      }
+    }
+    catalogImageScopes.set(cachedProducts, byKey);
+  }
+  const row = byKey.get(key);
+  if (!row || (row.field === "qualificationImageUrl" && !hasPermission(auth, "qualifications"))) return "";
+  const scopes = normalizeDataScopes(auth.user.dataScopes);
+  if (row.kind === "base") {
+    if (!canViewPartnerAssets(auth)) return "";
+    if ((scopes.countries.length || scopes.skus.length) && !(cachedProducts.catalog || []).some(product =>
+      (auth.role !== "distributor" || product.channel === "分销") && isWithinDataScope(product, scopes) &&
+      [product.sku, product.skuNo].filter(Boolean).some(sku => [row.product.sku, row.product.skuNo].filter(Boolean).includes(sku)))) return "";
+  } else if ((auth.role === "distributor" && row.product.channel !== "分销") || !isWithinDataScope(row.product, scopes)) return "";
+  return row.product[row.field];
+}
+
+const anonymousApi = new Set(["GET /api/health", "GET /api/me", "GET /api/setup", "POST /api/setup/admin", "POST /api/login", "POST /api/distributor-applications"]);
+function hasSeparateApiCredential(req, path) {
+  if (path.startsWith("/api/collector/agent/")) return Boolean(collectorNodeFromRequest(req));
+  if (path === "/api/collector/releases" && req.method === "POST") return collectorReleases.tokenValid(req.headers["x-release-token"]);
+  if (path === "/api/shop-daily-report/ingest" || path === "/api/shop-daily-report/ingest/shops") return collectorIngestAuthorized(req);
+  if (path === "/api/movement-history/compare") return getAgentAuth(req).credentialType === "agent_api_key";
+  if (req.method === "GET" && (path.startsWith("/api/ai/uploads/") || path.startsWith("/api/ai/videos/"))) return canUseTongzhouAi(catalogImageAuth(req));
+  return ["GET", "HEAD"].includes(req.method) && /^\/api\/wms\/product-attribute-images\/[a-f0-9]{64}\.(jpg|png|webp|gif)$/.test(path);
 }
 
 function getAuthForUserId(userId) {
@@ -5835,7 +5915,8 @@ function compactProductBase(product) {
 }
 
 function productResponsePayload(payload, auth, mode = "list") {
-  const filtered = filterProductPayload(payload, auth);
+  const result = filterProductPayload(payload, auth);
+  const filtered = { ...result, catalog: result.catalog.map(protectCatalogImages), productBase: result.productBase.map(protectCatalogImages) };
   if (mode === "detail") return filtered;
   const { warehouseOnlyInventory: _warehouseOnlyInventory, ...compactFiltered } = filtered;
   return {
@@ -8505,13 +8586,15 @@ function updateStockupPlanStatus(planId, status) {
 }
 
 async function handleSync(req, res) {
-  if (!hasPermission(getAuth(req), "product_sync")) {
+  const auth = getAuth(req);
+  if (!hasPermission(auth, "product_sync")) {
     sendJson(res, 403, { ok: false, message: "当前账号没有执行产品同步权限。" });
     return;
   }
 
-  const result = await refreshProductCache();
-  sendJson(res, 200, { ok: true, ...result });
+  await refreshProductCache();
+  catalogPrivateHeaders(res);
+  sendJson(res, 200, { ok: true, ...productResponsePayload(cachedProducts, auth, "detail") });
 }
 
 async function refreshProductCache() {
@@ -10142,8 +10225,40 @@ const server = http.createServer(async (req, res) => {
     if (await collaborationBridgeApi(req, res, url)) return;
     if (await businessChainApi(req, res, url)) return;
     if (await productLaunchApi(req, res, url)) return;
+    if (await catalogShareApi(req, res, url)) return;
+
+    if (url.pathname.startsWith(catalogImagePrefix)) {
+      catalogPrivateHeaders(res);
+      if (url.pathname === catalogImagePrefix + "logout" && req.method === "POST") {
+        writeCatalogImageCookie(res, null);
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+      const auth = catalogImageAuth(req);
+      if (!auth.user) { sendJson(res, 401, { ok: false, message: "查看产品图片需要登录。" }); return; }
+      const key = url.pathname.slice(catalogImagePrefix.length);
+      const image = /^[a-f0-9]{32}$/.test(key) && ["GET", "HEAD"].includes(req.method) ? findCatalogImage(auth, key) : "";
+      if (!image || !await privateCatalogImages.servePrivate(req, res, image, () => findCatalogImage(catalogImageAuth(req), key) === image)) {
+        sendJson(res, 404, { ok: false, message: "未找到授权的产品图片。" });
+      }
+      return;
+    }
+
+    if ((url.pathname.startsWith("/api/") || url.pathname.startsWith("/ai-videos/")) &&
+        !anonymousApi.has(req.method + " " + url.pathname) && !getAuth(req).user && !hasSeparateApiCredential(req, url.pathname)) {
+      catalogPrivateHeaders(res);
+      sendJson(res, 401, { ok: false, code: "authentication_required", message: "请先登录中台。" });
+      return;
+    }
 
     if (url.pathname === "/api/health") {
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    if (url.pathname === "/api/admin/health-details" && req.method === "GET") {
+      if (getAuth(req).role !== "admin") { sendJson(res, 403, { ok: false, message: "仅管理员可查看诊断。" }); return; }
+      catalogPrivateHeaders(res);
       sendJson(res, 200, {
         ok: true,
         source: cachedProducts.source,
@@ -10210,6 +10325,8 @@ const server = http.createServer(async (req, res) => {
     }
 
     if ((url.pathname.startsWith("/api/ai/videos/") || url.pathname.startsWith("/ai-videos/")) && req.method === "GET") {
+      catalogPrivateHeaders(res);
+      if (!canUseTongzhouAi(catalogImageAuth(req))) { sendJson(res, 403, { ok: false, message: "当前账号没有访问生成视频的权限。" }); return; }
       const fileName = basename(decodeURIComponent(url.pathname.replace(/^\/(?:api\/ai\/videos|ai-videos)\//, "")));
       if (!/^[a-f0-9]{24}\.(mp4|webm|mov|m4v)$/i.test(fileName)) {
         sendJson(res, 400, { ok: false, message: "Invalid video file name." });
@@ -10236,7 +10353,7 @@ const server = http.createServer(async (req, res) => {
           "Content-Length": end - start + 1,
           "Content-Range": `bytes ${start}-${end}/${stat.size}`,
           "Accept-Ranges": "bytes",
-          "Cache-Control": "public, max-age=86400",
+          "Cache-Control": "private, no-store",
           "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(fileName)}`,
         });
         createReadStream(filePath, { start, end }).pipe(res);
@@ -10246,7 +10363,7 @@ const server = http.createServer(async (req, res) => {
         "Content-Type": videoMimeFromExtension(fileName),
         "Content-Length": stat.size,
         "Accept-Ranges": "bytes",
-        "Cache-Control": "public, max-age=86400",
+        "Cache-Control": "private, no-store",
         "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(fileName)}`,
       });
       createReadStream(filePath).pipe(res);
@@ -10255,6 +10372,8 @@ const server = http.createServer(async (req, res) => {
 
     if (url.pathname === "/api/me" && req.method === "GET") {
       const { user } = getAuth(req);
+      catalogPrivateHeaders(res);
+      writeCatalogImageCookie(res, user);
       sendJson(res, 200, {
         ok: true, user: publicAccessUser(user),
         reportWatermarkEnabled: Boolean(user && cachedUsers.systemPreferences.reportWatermarkEnabled),
@@ -12138,10 +12257,11 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    if (url.pathname === "/api/products") {
+    if (url.pathname === "/api/products" && req.method === "GET") {
       const auth = getAuth(req);
-      if (!hasPermission(auth, "product_view")) {
-        sendJson(res, 403, { ok: false, message: "当前账号没有产品库权限。" });
+      catalogPrivateHeaders(res);
+      if (!auth.user || !hasPermission(auth, "product_view")) {
+        sendJson(res, auth.user ? 403 : 401, { ok: false, message: "当前账号没有产品库权限。" });
         return;
       }
       const mode = url.searchParams.get("mode") === "detail" ? "detail" : "list";
@@ -12243,7 +12363,11 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (url.pathname === "/api/distributor-applications" && req.method === "POST") {
-      const payload = await parseRequestBody(req);
+      const source = safeClientIp(req);
+      const wait = applicationThrottle.check(source);
+      if (wait) { res.setHeader("Retry-After", String(wait)); sendJson(res, 429, { ok: false, message: "请稍后再提交申请。" }); return; }
+      applicationThrottle.record(source);
+      const payload = await parseRequestBody(req, 8 * 1024);
       const application = createDistributorApplication(payload);
       sendJson(res, 201, { ok: true, application });
       return;
@@ -12979,6 +13103,8 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (url.pathname.startsWith("/api/ai/uploads/") && req.method === "GET") {
+      catalogPrivateHeaders(res);
+      if (!canUseTongzhouAi(catalogImageAuth(req))) { sendJson(res, 403, { ok: false, message: "当前账号没有访问参考图的权限。" }); return; }
       const fileName = decodeURIComponent(url.pathname.replace("/api/ai/uploads/", ""));
       if (!/^[a-z0-9-]+\.(png|jpg|jpeg|webp|gif)$/i.test(fileName)) {
         sendJson(res, 400, { ok: false, message: "文件名不正确。" });
@@ -12991,7 +13117,7 @@ const server = http.createServer(async (req, res) => {
       }
       res.writeHead(200, {
         "Content-Type": mimeFromExtension(fileName),
-        "Cache-Control": "public, max-age=86400",
+        "Cache-Control": "private, no-store",
       });
       res.end(readFileSync(filePath));
       return;
@@ -16424,10 +16550,20 @@ const server = http.createServer(async (req, res) => {
 
     if (url.pathname === "/api/login" && req.method === "POST") {
       const startedAt = performance.now();
+      catalogPrivateHeaders(res);
       const channel = req.headers["x-client"] === "tongzhou-zhishu" ? "collector" : "web";
       let reportedNode;
       const audit = event => recordLoginEvent(req, channel, { ...event, startedAt, node: reportedNode });
       let username = "";
+      const source = safeClientIp(req);
+      const rejectLimited = wait => {
+        res.setHeader("Retry-After", String(wait));
+        audit({ username, outcome: "denied", reason: "login_rate_limited", httpStatus: 429 });
+        sendJson(res, 429, { ok: false, message: "登录尝试过多，请稍后重试。" });
+      };
+      const sourceWait = loginSourceThrottle.check(source);
+      if (sourceWait) { rejectLimited(sourceWait); return; }
+      loginSourceThrottle.record(source);
       try {
         const payload = await parseRequestBody(req, 8192);
         if (channel === "collector") {
@@ -16451,17 +16587,23 @@ const server = http.createServer(async (req, res) => {
           return;
         }
 
+        const accountKey = createHash("sha256").update(username.toLowerCase()).digest("hex");
+        const accountWait = loginAccountThrottle.check(accountKey);
+        if (accountWait) { rejectLimited(accountWait); return; }
         const user = authenticateLocalUser(cachedUsers.users || [], username, password, cachedUsers.roles);
         if (!user || user.role === "guest") {
+          loginAccountThrottle.record(accountKey);
           audit({ username, user, outcome: user ? "denied" : "failure", reason: user ? "role_forbidden" : "invalid_credentials", httpStatus: 401 });
           sendJson(res, 401, { ok: false, message: "账号、密码或角色无效。" });
           return;
         }
 
+        loginAccountThrottle.clear(accountKey);
         const eventId = audit({ user, outcome: "success", reason: "authenticated", httpStatus: 200 });
         const token = createSessionToken(user, sessionSecret, undefined, cachedUsers.roles, {
           collectorLoginEventId: channel === "collector" ? eventId : undefined,
         });
+        if (channel === "web") writeCatalogImageCookie(res, user);
         sendJson(res, 200, {
           ok: true, token, user: publicAccessUser(user),
           reportWatermarkEnabled: cachedUsers.systemPreferences.reportWatermarkEnabled,
@@ -16475,6 +16617,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (!isProductionRuntime && serveDistFallback(req, res, url)) return;
     sendJson(res, 404, { ok: false, message: "Not found" });
   } catch (error) {
     if (!res.headersSent) sendJson(res, Number(error.statusCode) || 500, { ok: false, code: error.code || "request_failed", message: error.message });

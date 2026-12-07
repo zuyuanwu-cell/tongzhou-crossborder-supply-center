@@ -39,12 +39,19 @@ export function createWmsProductImages({ directory, publicOrigin, secret, fetchI
     return ext ? new URL(imagePath + key + "." + ext, origin).href : "";
   }
 
+  const pending = new Map();
+
   async function publish(value) {
     const url = trustedSource(value);
     if (!url) throw new Error("商品主图来源未被授权。");
     const key = sourceKey(value);
     const previous = existing(key);
     if (previous) return previous;
+    if (!pending.has(key)) pending.set(key, download(url, key).finally(() => pending.delete(key)));
+    return pending.get(key);
+  }
+
+  async function download(url, key) {
     const response = await fetchImage(url, { redirect: "error", signal: AbortSignal.timeout(15000) });
     if (!response.ok || !response.body || Number(response.headers.get("content-length")) > maxImageBytes) {
       await response.body?.cancel();
@@ -68,6 +75,25 @@ export function createWmsProductImages({ directory, publicOrigin, secret, fetchI
     return existing(key);
   }
 
+  async function servePrivate(req, res, value, authorize) {
+    let location;
+    try { location = await publish(value); }
+    catch { return false; }
+    if (!authorize()) return false;
+    const filename = new URL(location).pathname.slice(imagePath.length);
+    const type = filename.split(".")[1];
+    const path = resolve(directory, filename);
+    res.writeHead(200, {
+      "Content-Type": mimeByExtension[type],
+      "Content-Length": statSync(path).size,
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+    });
+    if (req.method === "HEAD") res.end();
+    else createReadStream(path).on("error", () => res.destroy()).pipe(res);
+    return true;
+  }
+
   function serve(req, res, pathname) {
     if (!pathname.startsWith(imagePath)) return false;
     const name = pathname.slice(imagePath.length);
@@ -88,5 +114,5 @@ export function createWmsProductImages({ directory, publicOrigin, secret, fetchI
     return true;
   }
 
-  return { sourceKey, existing, publish, serve, previewUrl: (value) => trustedSource(value)?.href || "" };
+  return { sourceKey, existing, publish, serve, servePrivate, previewUrl: (value) => trustedSource(value)?.href || "" };
 }

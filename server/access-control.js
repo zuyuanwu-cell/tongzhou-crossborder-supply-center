@@ -209,7 +209,7 @@ export const ROLE_DEFAULT_PERMISSIONS = Object.freeze({
     "tongzhou_ai",
     "api_access",
   ]),
-  guest: Object.freeze(["product_view", "quick_nav", "tongzhou_ai"]),
+  guest: Object.freeze([]),
 });
 
 const REQUIRED_ADMIN_PERMISSIONS = new Set(["operations", "users"]);

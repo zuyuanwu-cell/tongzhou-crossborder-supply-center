@@ -217,5 +217,7 @@ export async function initLoginAuditStore(dbPath, {
     }));
   }
 
-  return { record, linkCollectorNode, list, reviewEntries, importedIds, cleanQuarter, flush: disk.flush };
+  return { record, linkCollectorNode, list, reviewEntries, importedIds, cleanQuarter, flush: disk.flush,
+    requestMetadata: req => loginRequestMetadata(req, trust),
+  };
 }
