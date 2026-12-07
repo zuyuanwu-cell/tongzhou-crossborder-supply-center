@@ -48,7 +48,8 @@ try {
   assert.equal(store.list({ q: "synthetic", page: 2 }).entries.length, 4);
   const Sql = await initSqlJs();
   const previousSchema = new Sql.Database(readFileSync(file));
-  for (const column of ["nodeId", "nodeName", "nodeHostname"]) previousSchema.run(`ALTER TABLE login_events DROP COLUMN ${column}`);
+  assert.equal(previousSchema.exec("PRAGMA table_info(login_events)")[0].values.length, 16, "Legacy positional inserts must remain compatible");
+  previousSchema.run("DROP TABLE login_event_collector_nodes");
   writeFileSync(file, Buffer.from(previousSchema.export()));
   previousSchema.close();
   const reopened = await initLoginAuditStore(file, { now: () => time, persistDelayMs: 0 });

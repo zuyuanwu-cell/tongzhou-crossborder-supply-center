@@ -83,6 +83,9 @@ export async function initLoginAuditStore(dbPath, {
     "CREATE INDEX IF NOT EXISTS login_events_recent ON login_events(at DESC, id DESC);",
     "CREATE INDEX IF NOT EXISTS login_events_by_outcome ON login_events(outcome, at DESC);",
     "CREATE TABLE IF NOT EXISTS login_audit_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+    "CREATE TABLE IF NOT EXISTS login_event_collector_nodes (",
+    " eventId TEXT PRIMARY KEY, nodeId TEXT NOT NULL, nodeName TEXT NOT NULL, nodeHostname TEXT NOT NULL",
+    ");",
   ].join("\n"));
 
   const disk = createPersistScheduler({
@@ -93,23 +96,18 @@ export async function initLoginAuditStore(dbPath, {
       renameSync(temporary, dbPath);
     },
   });
-  const columns = new Set(db.exec("PRAGMA table_info(login_events)")[0].values.map(column => column[1]));
-  for (const column of ["nodeId", "nodeName", "nodeHostname"]) {
-    if (columns.has(column)) continue;
-    db.run(`ALTER TABLE login_events ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`);
-    disk.request();
-  }
-  const writeStatement = `INSERT OR IGNORE INTO login_events
-    (id, at, channel, method, username, userId, displayName, role, outcome, reason, httpStatus,
-     clientIp, peerIp, userAgent, origin, durationMs, nodeId, nodeName, nodeHostname)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+  // Keep the base table compatible with older API versions during a rollback.
+  const writeStatement = "INSERT OR IGNORE INTO login_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
   function insert(event) {
     db.run(writeStatement, [
       event.id, event.at, event.channel, event.method, text(event.username), text(event.userId), text(event.displayName), text(event.role, 100),
       event.outcome, event.reason, event.httpStatus, event.clientIp || "", event.peerIp || "",
       text(event.userAgent, 512), text(event.origin), event.durationMs ?? null,
-      text(event.nodeId), text(event.nodeName, 120), text(event.nodeHostname, 120),
     ]);
+    if (event.nodeId || event.nodeName || event.nodeHostname) {
+      db.run("INSERT INTO login_event_collector_nodes VALUES (?, ?, ?, ?)",
+        [event.id, text(event.nodeId), text(event.nodeName, 120), text(event.nodeHostname, 120)]);
+    }
   }
 
   let cleaned = db.exec("SELECT value FROM login_audit_settings WHERE key = 'last_cleaned_quarter'")[0]?.values[0]?.[0];
@@ -121,6 +119,7 @@ export async function initLoginAuditStore(dbPath, {
     if (!force && cleaned === key) return;
     const cutoff = Date.UTC(year, month - 3 * retain, 1) - BEIJING_OFFSET_MS;
     db.run("DELETE FROM login_events WHERE at < ?", [cutoff]);
+    db.run("DELETE FROM login_event_collector_nodes WHERE eventId NOT IN (SELECT id FROM login_events)");
     db.run("INSERT OR REPLACE INTO login_audit_settings VALUES ('last_cleaned_quarter', ?)", [key]);
     cleaned = key;
     disk.request();
@@ -157,8 +156,11 @@ export async function initLoginAuditStore(dbPath, {
 
   function linkCollectorNode(eventId, userId, node) {
     if (!eventId) return false;
-    db.run(`UPDATE login_events SET nodeId = ?, nodeName = ?, nodeHostname = ?
-      WHERE id = ? AND userId = ? AND channel = 'collector' AND outcome = 'success' AND nodeId = '' AND at >= ?`,
+    db.run(`INSERT INTO login_event_collector_nodes (eventId, nodeId, nodeName, nodeHostname)
+      SELECT id, ?, ?, ? FROM login_events
+      WHERE id = ? AND userId = ? AND channel = 'collector' AND outcome = 'success' AND at >= ?
+      ON CONFLICT(eventId) DO UPDATE SET nodeId = excluded.nodeId, nodeName = excluded.nodeName,
+        nodeHostname = excluded.nodeHostname WHERE login_event_collector_nodes.nodeId = ''`,
     [text(node.id), text(node.name, 120), text(node.hostname, 120), eventId, userId, now() - 10 * 60 * 1000]);
     if (!db.getRowsModified()) return false;
     disk.request();
@@ -186,11 +188,14 @@ export async function initLoginAuditStore(dbPath, {
         OR instr(lower(nodeName), ?) > 0 OR instr(lower(nodeHostname), ?) > 0 OR lower(nodeId) = ? OR id = ?)`);
       args.push(keyword, keyword, keyword, keyword, keyword, keyword, keyword);
     }
+    const fromEvents = " FROM login_events LEFT JOIN login_event_collector_nodes ON eventId = id";
     const where = terms.length ? " WHERE " + terms.join(" AND ") : "";
-    const total = Number(db.exec("SELECT COUNT(*) FROM login_events" + where, args)[0].values[0][0]);
+    const total = Number(db.exec("SELECT COUNT(*)" + fromEvents + where, args)[0].values[0][0]);
     const pages = Math.max(1, Math.ceil(total / QUERY_LIMIT));
     const currentPage = Math.min(pages, Math.max(1, Math.trunc(Number(page)) || 1));
-    const statement = db.prepare("SELECT * FROM login_events" + where + " ORDER BY at DESC, id DESC LIMIT ? OFFSET ?");
+    const statement = db.prepare(`SELECT login_events.*, coalesce(nodeId, '') AS nodeId,
+      coalesce(nodeName, '') AS nodeName, coalesce(nodeHostname, '') AS nodeHostname` +
+      fromEvents + where + " ORDER BY at DESC, id DESC LIMIT ? OFFSET ?");
     const entries = [];
     try {
       statement.bind([...args, QUERY_LIMIT, (currentPage - 1) * QUERY_LIMIT]);
