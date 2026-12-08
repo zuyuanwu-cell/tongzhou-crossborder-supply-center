@@ -1082,6 +1082,30 @@ export function normalizeSeaOrderRows(order, connection, productByGoodsSkuId = n
     .filter((item) => item.quantity > 0);
 }
 
+export function monthlyStockupReceiptRows(order, connection, productByGoodsSkuId = new Map()) {
+  const validTime = (value) => /^20\d{2}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}/.test(firstText(value));
+  const mapItem = (item, sku, quantity, receivedAt, wmsOrderNo, orderNo) => {
+    if (!sku || !wmsOrderNo || !validTime(receivedAt) || !Number.isSafeInteger(quantity) || quantity <= 0) return [];
+    return [{ warehouseId: connection.id, sku, productName: firstText(item.goodsName, item.productName, sku), quantity, receivedAt, wmsOrderNo, orderNo }];
+  };
+  if (connection.providerId === "sea_wms") {
+    if (order.tab === "discard" || order.status === "discard") return [];
+    const logs = (order.inStorageLogList || []).map((item) => firstText(item.gmtCreate)).filter(validTime).sort();
+    const receivedAt = firstText(order.gmtInStorageEnd, order.tab === "had_in_storage" ? logs.at(-1) : "");
+    const wmsOrderNo = firstText(order.warehouseStockOrderId, order.warehouseStockOrderNo);
+    return (order.goodsSkuList || []).flatMap((item) => mapItem(item,
+      firstText(item.goodsSkuOuterId, productByGoodsSkuId.get(firstText(item.goodsSkuId))),
+      Number(item.inStorageGoodQuantity), receivedAt, wmsOrderNo, firstText(order.thirdOrderSn)));
+  }
+  if (String(order.receiving_status).toUpperCase() !== "E" || !validTime(order.warehouse_shelf_time)) return [];
+  const details = order.shelf_inventory_records || [];
+  return details.length
+    ? details.filter((item) => String(item.ib_type) === "0").flatMap((item) => mapItem(item, firstText(item.product_sku), Number(item.sku_quantity),
+      firstText(item.warehouse_shelf_time, order.warehouse_shelf_time), firstText(order.receiving_code), firstText(order.reference_no)))
+    : (order.items || []).flatMap((item) => mapItem(item, firstText(item.product_sku), Number(item.putaway_quantity),
+      order.warehouse_shelf_time, firstText(order.receiving_code), firstText(order.reference_no)));
+}
+
 function normalizeSeaStockupRows(order, connection, productByGoodsSkuId = new Map()) {
   const orderNo = firstText(order.warehouseStockOrderNo, order.stockOrderNo, order.orderNo, order.warehouseStockOrderId, order.id);
   const status = firstText(order.status, order.stage, order.orderStatus);
@@ -2386,11 +2410,17 @@ async function syncSeaStockupOrdersFromApi(connection) {
   );
 
   const checkedAt = new Date().toISOString();
-  const rows = await fetchSeaPageList(credentials, "/warehouse_stock_order/search_page", {
+  const page = await fetchSeaPageListWithMeta(credentials, "/warehouse_stock_order/search_page", {
     pageSize: 100,
     warehouseId: resolvedWarehouseId,
-  });
+  }, 50);
+  const rows = page.items;
   const orders = rows.flatMap((order) => normalizeSeaStockupRows(order, connection, productByGoodsSkuId));
+  const completeReceiptOrders = [...new Map(rows.map((row) => [firstText(row.warehouseStockOrderId, row.warehouseStockOrderNo), row])).values()];
+  const monthlyReceipts = completeReceiptOrders.flatMap((row) => monthlyStockupReceiptRows(row, connection, productByGoodsSkuId));
+  const monthlyReceiptsComplete = !page.reachedPageLimit && rows.length >= page.apiTotal && monthlyReceipts.length === completeReceiptOrders
+    .filter((row) => row.tab !== "discard" && row.status !== "discard")
+    .reduce((count, row) => count + (row.goodsSkuList || []).filter((item) => Number(item.inStorageGoodQuantity) > 0).length, 0);
   const packingProgress = rows
     .map((order) => seaPackingProgress(order, checkedAt))
     .filter((order) => order.referenceNo.startsWith("TZPK-"));
@@ -2405,6 +2435,8 @@ async function syncSeaStockupOrdersFromApi(connection) {
     docUrl: "https://s.apifox.cn/422721aa-3e4e-48b3-89dd-eae8192f22ac/api-218738345",
     resolvedWarehouseId,
     orders,
+    monthlyReceiptsComplete,
+    monthlyReceipts,
     packingProgress,
   };
 }
@@ -2707,6 +2739,18 @@ export async function syncWarehouseOrdersRange(connection, dateFrom, dateTo) {
 
 export async function syncWarehouseStockupOrders(connection) {
   if (connection.providerId === "sea_wms") return syncSeaStockupOrdersFromApi(connection);
+  if (connection.providerId === "yunwms_ru") {
+    const credentials = yunCredentials(connection);
+    if (hasYunCredentials(credentials)) {
+      const warehouseCode = await resolveYunWarehouseCode(credentials, connection);
+      const rows = await fetchYunPageList(credentials, "getAsnList", { warehouse_code: warehouseCode }, 100, 50, true);
+      const matched = validateYunWarehouseRows(rows, warehouseCode, "stockup receipt");
+      const unique = [...new Map(matched.map((row) => [firstText(row.receiving_code), row])).values()];
+      return { warehouseId: connection.id, warehouseName: connection.name, providerId: connection.providerId,
+        ok: true, orders: [], monthlyReceiptsComplete: true, monthlyReceipts: unique.flatMap((row) => monthlyStockupReceiptRows(row, connection)),
+        message: "已同步云途入库单的实际上架记录。" };
+    }
+  }
 
   const docUrl = connection.providerId === "yunwms_ru"
     ? "https://fsdd.yunwms.com/api-doc/index.php"
@@ -2719,7 +2763,7 @@ export async function syncWarehouseStockupOrders(connection) {
     ok: false,
     skipped: true,
     message: connection.providerId === "yunwms_ru"
-      ? "俄罗斯 YunWMS 入库单模块已预留，请确认具体 service 名称和返回字段后启用真实同步。"
+      ? "俄罗斯 YunWMS 入库单缺少授权。"
       : "备货单 / 入库单明细接口已预留，请补充该 WMS 的鉴权参数、请求路径和字段映射后启用真实同步。",
     docUrl,
     orders: [],

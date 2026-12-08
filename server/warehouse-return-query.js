@@ -200,7 +200,15 @@ function yunHandlingCode(item) {
 }
 
 export function normalizeYunReturnOrder(row, connection, includeMonthly = false) {
+  const isComplete = ["5", "F"].includes(firstText(row.spo_status, row.return_status).toUpperCase());
+  const completedAt = isComplete && /^\d{4}-\d{2}-\d{2}/.test(firstText(row.spo_complete_time))
+    && !firstText(row.spo_complete_time).startsWith("0000-") ? firstText(row.spo_complete_time) : "";
   const sourceItems = Array.isArray(row?.items) ? row.items : Array.isArray(row?.detail) ? row.detail : [];
+  const barcodeCounts = new Map();
+  for (const item of sourceItems) {
+    const barcode = firstText(item.product_barcode);
+    barcodeCounts.set(barcode, (barcodeCounts.get(barcode) || 0) + 1);
+  }
   const items = sourceItems.map((item, index) => {
     const handlingMethod = firstText(item.exception_process_instruction_text, item.process_type_title);
     const handlingCode = yunHandlingCode(item);
@@ -210,7 +218,9 @@ export function normalizeYunReturnOrder(row, connection, includeMonthly = false)
     const explicitRestock = handlingCode === 1 || /重新上架|重新销售/.test(handlingMethod);
     const explicitScrap = [4, 9].includes(handlingCode) || /销毁|报废|丢弃/.test(handlingMethod);
     return {
-      id: firstText(includeMonthly && item.return_item_id || "", includeMonthly && item.id || "", item.product_barcode, `${firstText(item.product_sku, "sku")}-${index}`),
+      id: firstText(includeMonthly && item.return_item_id || "", includeMonthly && item.id || "",
+        !includeMonthly || barcodeCounts.get(firstText(item.product_barcode)) === 1 ? item.product_barcode : "",
+        includeMonthly ? item.sop_id : "", `${firstText(item.product_sku, "sku")}-${index}`),
       sku: firstText(item.product_sku, item.product_barcode),
       productName: firstText(item.product_title, item.product_name),
       imageUrl: firstText(item.image_url, item.imageUrl),
@@ -225,17 +235,18 @@ export function normalizeYunReturnOrder(row, connection, includeMonthly = false)
       ...(includeMonthly ? { monthly: {
         expected: reportedQuantity(item.back_quantity, item.sop_quantity, item.quantity),
         received: reportedQuantity(item.received_qty, item.sop_received_qty),
-        restocked: reportedQuantity(item.restocked_qty, item.putaway_qty) ?? (explicitRestock && row.spo_complete_time && !number(item.wait_putaway) ? reportedQuantity(item.ok_qty) : null),
+        restocked: reportedQuantity(item.restocked_qty, item.putaway_qty, item.sop_putaway_qty) ?? (explicitRestock && completedAt && !number(item.wait_putaway) ? reportedQuantity(item.ok_qty) : null),
         scrapped: reportedQuantity(item.scrapped_qty, item.discard_qty),
-        receivedAt: firstText(item.received_at, row.spo_received_time),
-        restockedAt: firstText(item.restocked_at, item.putaway_at, row.spo_complete_time),
-        scrappedAt: firstText(item.scrapped_at, item.discard_at, row.spo_complete_time),
+        receivedAt: firstText(item.received_at, row.spo_received_time, completedAt),
+        restockedAt: firstText(item.restocked_at, item.putaway_at, completedAt),
+        scrappedAt: firstText(item.scrapped_at, item.discard_at, completedAt),
       } } : {}),
     };
   });
   const rawStatus = firstText(row?.return_status, row?.spo_status).toUpperCase();
   const providerStatus = ["Q", "0"].includes(rawStatus) ? "cancelled"
-    : ["E", "A", "G", "4"].includes(rawStatus) ? "exception"
+    : rawStatus === "1" ? "draft"
+      : ["E", "A", "G", "4"].includes(rawStatus) ? "exception"
       : ["W", "1", "2"].includes(rawStatus) ? "in_transit"
         : ["D", "3"].includes(rawStatus) ? "received_pending"
           : "processing";

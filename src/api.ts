@@ -5114,10 +5114,16 @@ export function syncWarehouses() {
 
 export type OverseasMonthlyMode = "shipment" | "warehouse";
 export type OverseasMonthlyMetric = "shipped" | "otherOutbound" | "received" | "restocked" | "scrapped" | "awaitingReceipt" | "awaitingDisposition";
-export type OverseasMonthlyKind = "shipments" | "returns" | "exceptions";
-type MonthlyQuantities = Record<OverseasMonthlyMetric, number>;
+export type OverseasMonthlyKind = "shipments" | "returns" | "exceptions" | "inbounds";
+type MonthlyQuantities = Record<Exclude<OverseasMonthlyMetric, "scrapped">, number> & { scrapped: number | null; requested?: number };
+type MonthlyWarehouseBalance = {
+  openingQty: number | null; closingQty: number | null; inboundQty: number | null;
+  theoreticalQty: number | null; variance: number | null; wmsClosingQty: number | null; wmsVariance: number | null;
+};
 export type OverseasMonthlyIdentity = { warehouseId: string; warehouseName: string; sku: string; productName: string };
-export type OverseasMonthlyRow = OverseasMonthlyIdentity & MonthlyQuantities & { openingQty: number | null; openingCapturedAt: string };
+export type OverseasMonthlyRow = OverseasMonthlyIdentity & MonthlyQuantities & Partial<MonthlyWarehouseBalance> & {
+  openingQty: number | null; openingCapturedAt: string; closingCapturedAt?: string; balanceNote?: string;
+};
 export type OverseasMonthlyReport = {
   snapshot: string;
   period: { month: string; from: string; to: string };
@@ -5128,8 +5134,12 @@ export type OverseasMonthlyReport = {
   openingTotal: number;
   summary: MonthlyQuantities;
   rows: OverseasMonthlyRow[];
+  balance?: MonthlyWarehouseBalance;
+  warehouseBalances?: (MonthlyWarehouseBalance & MonthlyQuantities & {
+    warehouseId: string; warehouseName: string; openingCapturedAt: string; closingCapturedAt: string; verifiedAt: string; coverageNote: string;
+  })[];
   warehouses: { id: string; name: string }[];
-  coverage: { warehouseId: string; warehouseName: string; timezone: string; orderSync: string; returnSync: string; openingCapturedAt: string; notes: string }[];
+  coverage: { warehouseId: string; warehouseName: string; timezone: string; orderSync: string; returnSync: string; openingCapturedAt: string; closingCapturedAt?: string; notes: string }[];
   completeness: { shipments: boolean; returns: boolean; monthEnd: boolean };
   detailCounts: Record<OverseasMonthlyKind, number>;
 };

@@ -125,6 +125,7 @@ import { withTransientRetry } from "./transient-retry.js";
 import { createSyncScheduler } from "./sync-scheduler.js";
 import { automaticPlatformReturnDateRange, listWarehouseReturns, normalizeReturnIdentifier, queryWarehouseReturns, WarehouseReturnQueryError } from "./warehouse-return-query.js";
 import { buildOverseasInventoryReconciliation, resolveOverseasReconciliationRanges, summarizeReturnSource } from "./overseas-inventory-reconciliation.js";
+import { extendMonthlyWarehouseReport, monthlyWarehouseEvidence } from "./monthly-warehouse-close.js";
 import { buildOutboundOrderReconciliation } from "./outbound-order-reconciliation.js";
 import { buildActiveInventoryWarehouseOptions, buildInventoryValuePayload, createInventoryValuationResolver, normalizeInventoryValueEffectiveDate } from "./inventory-value.js";
 import { createSlowMovingRiskApi } from "./slow-moving-risk-api.js";
@@ -188,6 +189,7 @@ const productCachePath = resolve(cacheDir, "products.json");
 const warehouseCachePath = resolve(cacheDir, "warehouse-sync.json");
 const inventorySnapshotCachePath = resolve(cacheDir, "inventory-snapshots.json");
 const legacyOpeningCachePath = resolve(cacheDir, "legacy-opening-snapshots.json");
+const monthlyWarehouseEvidencePath = resolve(cacheDir, "monthly-warehouse-evidence.json");
 const movementHistoryCachePath = resolve(cacheDir, "movement-history.json");
 const movementHistoryDbPath = resolve(process.env.MOVEMENT_HISTORY_DB_PATH || resolve(cacheDir, "movement-history.sqlite"));
 const inventoryLedgerDbPath = resolve(process.env.INVENTORY_LEDGER_DB_PATH || resolve(cacheDir, "inventory-ledger.sqlite"));
@@ -342,6 +344,7 @@ let cachedProducts = loadProductCache() || buildProductPayload(sampleProductBase
 let cachedWarehouseSync = loadJsonCache(warehouseCachePath) || { syncedAt: "", products: [], inventory: [], results: [] };
 let cachedInventorySnapshots = loadJsonCache(inventorySnapshotCachePath) || { updatedAt: "", lastSnapshotAt: "", snapshots: [] };
 const legacyOpeningByDate = loadJsonCache(legacyOpeningCachePath)?.byDate || {};
+const warehouseEvidenceStore = loadJsonCache(monthlyWarehouseEvidencePath);
 let cachedMovementHistory = loadJsonCache(movementHistoryCachePath) || { updatedAt: "", lastSnapshotAt: "", snapshots: [] };
 const inventorySnapshotCapturesInFlight = new Set();
 const movementSnapshotCapturesInFlight = new Set();
@@ -4818,13 +4821,20 @@ function monthlyConsumptionPayload(auth, input) {
       openingSource: opening.get(warehouse.id)?.source || "",
     }];
   }));
-  const data = buildMonthlyConsumption({
+  let data = buildMonthlyConsumption({
     ...filters, now, warehouses, sources, openingRows, allowedSkus: scopes.skus,
     orders: (cachedOrdersSync.orders || []).filter((item) => reconciliationWarehouseAllowed(item, allowed) && reconciliationSkuAllowed(item, scopes)),
     returnOrders: (cachedOverseasInventoryReconciliation.orders || []).filter((item) => allowed.has(item.warehouseId)),
     returnHistory: cachedOverseasInventoryReconciliation.monthlyHistory || {},
     tickets: afterSalesService.list({ dataScopes: warehouseCollaborationDataScopes(auth) }).tickets,
   });
+  if (mode === "warehouse") {
+    const closing = resolveDailyOpening(range.until, allowed, cachedInventorySnapshots, legacyOpeningByDate[range.until] || []);
+    data = extendMonthlyWarehouseReport(data, { opening, closing, allowedSkus: scopes.skus,
+      receipts: cachedStockupSync.monthlyReceipts || [], receiptSources: cachedStockupSync.results || [],
+      evidence: monthlyWarehouseEvidence(warehouseEvidenceStore, month),
+    });
+  }
   const snapshot = randomBytes(18).toString("hex");
   const entry = { data, snapshot, access, cacheKey, createdAt: now.getTime(), warehouses: warehouses.map(({ id, name }) => ({ id, name })) };
   monthlyConsumptionSnapshots.set(snapshot, entry);
@@ -8375,7 +8385,7 @@ async function handleStockupSync(req, res) {
 }
 
 async function refreshWarehouseStockupCache() {
-
+  const monthlyReceipts = [];
   const results = [];
   const orders = [];
   for (const connection of warehouseConnections) {
@@ -8407,15 +8417,18 @@ async function refreshWarehouseStockupCache() {
       message: result.message || "",
       docUrl: result.docUrl || "",
       orderCount: result.orders?.length || 0,
+      monthlyReceiptsComplete: result.monthlyReceiptsComplete === true,
       hasCredentials: hasWarehouseCredentials(connection),
     });
     orders.push(...(result.orders || []));
+    monthlyReceipts.push(...(result.monthlyReceipts || (cachedStockupSync.monthlyReceipts || []).filter((row) => row.warehouseId === connection.id)));
   }
 
   cachedStockupSync = {
     syncedAt: new Date().toISOString(),
     orders,
     results,
+    monthlyReceipts,
   };
   saveStockupCache(cachedStockupSync);
 
@@ -10642,8 +10655,8 @@ async function handleRequest(req, res) {
       try {
         if (url.pathname.endsWith("/monthly")) {
           const { data, snapshot, warehouses } = monthlyConsumptionPayload(auth, input);
-          const { shipments, returns, exceptions, ...summary } = data;
-          sendJson(res, 200, { ok: true, ...summary, snapshot, warehouses, detailCounts: { shipments: shipments.length, returns: returns.length, exceptions: exceptions.length } });
+          const { shipments, returns, exceptions, inbounds = [], ...summary } = data;
+          sendJson(res, 200, { ok: true, ...summary, snapshot, warehouses, detailCounts: { shipments: shipments.length, returns: returns.length, exceptions: exceptions.length, inbounds: inbounds.length } });
           return;
         }
         const entry = monthlyConsumptionSnapshots.get(input.snapshot);
@@ -10675,13 +10688,13 @@ async function handleRequest(req, res) {
           return;
         }
         const kind = input.kind || "returns";
-        if (!["shipments", "returns", "exceptions"].includes(kind)) throw new Error("请选择有效的明细类型。");
+        if (!["shipments", "returns", "exceptions", "inbounds"].includes(kind)) throw new Error("请选择有效的明细类型。");
         const metric = String(input.metric || "");
         const validMetrics = ["shipped", "otherOutbound", "received", "restocked", "scrapped", "awaitingReceipt", "awaitingDisposition"];
         if (metric && !validMetrics.includes(metric)) throw new Error("请选择有效的统计指标。");
         const page = Math.max(1, Math.trunc(Number(input.page)) || 1);
         const pageSize = 50;
-        const rows = entry.data[kind].filter((row) =>
+        const rows = (entry.data[kind] || []).filter((row) =>
           (!input.warehouseId || row.warehouseId === input.warehouseId) && (!input.sku || row.sku === input.sku) &&
           (!metric || (kind === "shipments" ? row.kind === metric : Number(row[metric]) > 0)));
         sendJson(res, 200, { ok: true, rows: rows.slice((page - 1) * pageSize, page * pageSize), total: rows.length, page, pageSize });

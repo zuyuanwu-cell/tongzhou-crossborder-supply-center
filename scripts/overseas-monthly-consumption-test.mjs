@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { strFromU8, unzipSync } from "fflate";
 import { addOpeningWarehouse, openingCaptureDate, resolveDailyOpening } from "../server/opening-inventory-snapshot.js";
-import { buildMonthlyConsumption, mergeMonthlyCoverage, readMonthlyReturnWindow, recordMonthlyReturns } from "../server/overseas-monthly-consumption.js";
+import { buildMonthlyConsumption, mergeMonthlyCoverage, monthlyOutboundRows, readMonthlyReturnWindow, recordMonthlyReturns } from "../server/overseas-monthly-consumption.js";
+import { extendMonthlyWarehouseReport, monthlyWarehouseEvidence } from "../server/monthly-warehouse-close.js";
 import { exportMonthlyConsumption, monthlyConsumptionExportPart } from "../server/monthly-consumption-export.js";
 import { normalizeSeaReturnOrder, normalizeYunReturnOrder } from "../server/warehouse-return-query.js";
-import { normalizeYunOrderRows } from "../server/wms-adapters.js";
+import { monthlyStockupReceiptRows, normalizeYunOrderRows } from "../server/wms-adapters.js";
 
 const pickup = { id: "sea", providerId: "sea_wms", country: "印尼", name: "印尼仓" };
 const other = { id: "ru", providerId: "yunwms_ru", country: "俄罗斯", name: "俄罗斯仓" };
@@ -173,3 +174,54 @@ assert.match(strFromU8(files["xl/worksheets/sheet2.xml"]), /000ABC/);
 assert.match(strFromU8(files["xl/worksheets/sheet1.xml"]), /<v>80<\/v>/);
 assert.match(strFromU8(files["xl/worksheets/sheet4.xml"]), /最早留存/);
 console.log("monthly consumption, workbook and 03:00 opening snapshot tests passed");
+
+const oldSea = { ...ship, lineId: "000ABC-SKU-A-0" };
+const catalogSea = { ...ship, lineId: "goods-a", goodsSkuId: "goods-a" };
+assert.deepEqual(monthlyOutboundRows([oldSea, catalogSea]), [catalogSea]);
+assert.deepEqual(monthlyOutboundRows([oldSea, { ...catalogSea, quantity: 15 }]).length, 2);
+assert.equal(monthlyOutboundRows([oldSea, { ...catalogSea, warehouseId: "other" }]).length, 2);
+assert.equal(monthlyOutboundRows([oldSea, { ...catalogSea, status: "canceled" }]).length, 2);
+assert.equal(monthlyOutboundRows([{ ...oldSea, lineId: "custom-line" }, catalogSea]).length, 2);
+
+const yunDone = normalizeYunReturnOrder({
+  spo_code: "YUN-1", spo_status: "5", spo_add_time: "2026-11-28 17:01:00", spo_complete_time: "2026-11-28 18:00:00",
+  detail: [{ product_sku: "SKU-RU", sop_id: "777", sop_quantity: "12", sop_received_qty: "12", sop_putaway_qty: "11", ok_qty: "12" }],
+}, other, true);
+assert.equal(yunDone.items[0].id, "777");
+assert.equal(yunDone.items[0].monthly.receivedAt, "2026-11-28 18:00:00");
+assert.equal(yunDone.items[0].monthly.restocked, 11);
+assert.equal(yunDone.items[0].monthly.scrapped, null);
+
+const inbound = monthlyStockupReceiptRows({
+  warehouseStockOrderId: "S1", tab: "had_in_storage", gmtInStorageEnd: "2026-11-05 08:00:00",
+  goodsSkuList: [{ goodsSkuOuterId: "SKU-A", quantity: 20, signQuantity: 18, inStorageGoodQuantity: 6 }],
+}, pickup);
+assert.equal(inbound[0].quantity, 6);
+const yunReceipts = monthlyStockupReceiptRows({
+  receiving_code: "ASN1", receiving_status: "E", warehouse_shelf_time: "2026-11-05 08:00:00",
+  shelf_inventory_records: [{ product_sku: "SKU-RU", sku_quantity: "5", ib_type: 0 }, { product_sku: "SKU-RU", sku_quantity: "2", ib_type: 1 }],
+  items: [{ product_sku: "SKU-RU", putaway_quantity: 50 }],
+}, other);
+assert.deepEqual(yunReceipts.map((row) => row.quantity), [5]);
+
+const opAt = "2026-11-01T00:00:00Z";
+const clAt = "2026-12-01T00:00:00Z";
+const ref = { warehouseId: "sea", sku: "SKU-A", productName: "商品一" };
+const openingCapture = new Map([["sea", { capturedAt: opAt, rows: [{ ...ref, totalQty: 80 }] }]]);
+const closingCapture = new Map([["sea", { capturedAt: clAt, rows: [{ ...ref, totalQty: 74 }, { ...ref, sku: "SKU-B", totalQty: 9 }] }]]);
+const archive = { month: "2026-11", checkedAt: after.toISOString(),
+  warehouses: { sea: { openingCapturedAt: opAt, closingCapturedAt: clAt, scrapConfirmed: false, note: "凭证" } },
+  rows: [{ ...ref, shipped: 10, restocked: 1, requested: 2, bridgeInbound: 6, bridgeShipped: 10, bridgeRestocked: 1, bridgeOtherOutbound: 0 }],
+  shipments: [{ ...ref, quantity: 10 }], returns: [], inbounds: [{ ...ref, quantity: 6 }],
+};
+assert.equal(monthlyWarehouseEvidence({ version: 1, months: { "2026-11": archive } }, "2026-10"), null);
+const auditedReport = extendMonthlyWarehouseReport(november, { opening: openingCapture, closing: closingCapture, receipts: [], evidence: archive, allowedSkus: ["SKU-A"] });
+assert.equal(auditedReport.rows.length, 1);
+assert.deepEqual(auditedReport.rows.map((row) => [row.shipped, row.requested, row.inboundQty, row.theoreticalQty, row.variance, row.scrapped]),
+  [[10, 2, 6, 77, -3, null]]);
+assert.equal(auditedReport.shipments.length, 1);
+const withoutAudit = extendMonthlyWarehouseReport(november, { opening: openingCapture, closing: new Map(), receipts: inbound, evidence: archive, allowedSkus: ["SKU-A"] });
+assert.equal(withoutAudit.balance.closingQty, null);
+assert.equal(withoutAudit.balance.theoreticalQty, null);
+assert.equal(withoutAudit.balance.inboundQty, 6);
+assert.ok(withoutAudit.shipments.length > 1);

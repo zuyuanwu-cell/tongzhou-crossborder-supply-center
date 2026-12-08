@@ -30,14 +30,20 @@ export function exportMonthlyConsumption(data) {
   const balancesComplete = data.mode === "warehouse" ? data.completeness.monthEnd : data.completeness.returns;
   const completed = [data.completeness.shipments, data.completeness.shipments, data.completeness.returns, data.completeness.returns,
     balancesComplete, balancesComplete, data.completeness.returns];
-  const summaryValues = (row) => metrics(row).map((value, index) => value || completed[index] ? value : "数据不足");
+  const summaryValues = (row) => metrics(row).map((value, index) => value != null && (value || completed[index]) ? value : "数据不足");
   const label = data.mode === "shipment" ? "按发货月追踪" : "按仓库动作月对账";
   const summaryMetrics = ["订单实际发货", "其他出库", "退货实收", "重新上架", "退货未到仓", "已到仓待处置", "确认报废"];
+  const balanceHeaders = ["备货好品上架", "期末实存", "期末试算", "实存－试算", "WMS 日账期末", "WMS 日账差", "期末快照时间", "差异说明"];
+  const quantities = (row) => [row.inboundQty, row.closingQty, row.theoreticalQty, row.variance, row.wmsClosingQty, row.wmsVariance]
+    .map((value) => value ?? "数据不足");
+  const closeValues = (row) => [...quantities(row), row.closingCapturedAt || "", row.balanceNote || row.coverageNote || ""];
   const sheets = [
     ["SKU 月汇总", [
-      ["仓库", "SKU", "商品", "月初库存", "期初快照采集时间", ...summaryMetrics],
-      ["合计", "", "", data.openingComplete ? data.openingTotal : "数据不足", "", ...summaryValues(data.summary)],
-      ...data.rows.map((row) => [...identity(row), row.openingQty ?? "数据不足", row.openingCapturedAt || "", ...summaryValues(row)]),
+      ["仓库", "SKU", "商品", "月初库存", "期初快照采集时间", ...summaryMetrics, ...(data.balance ? ["本月申请退货件数", ...balanceHeaders] : [])],
+      ["合计", "", "", data.openingComplete ? data.openingTotal : "数据不足", "", ...summaryValues(data.summary),
+        ...(data.balance ? [data.summary.requested, ...closeValues(data.balance)] : [])],
+      ...data.rows.map((row) => [...identity(row), row.openingQty ?? "数据不足", row.openingCapturedAt || "", ...summaryValues(row),
+        ...(data.balance ? [row.requested, ...closeValues(row)] : [])]),
     ]],
     ["出库明细", [
       ["发货仓", "SKU", "商品", "发货日", "WMS 出库时间", "原订单号", "WMS 出库单号", "数量", "出库类型"],
@@ -63,6 +69,17 @@ export function exportMonthlyConsumption(data) {
       ...data.exceptions.map((row) => [...identity(row), row.orderNo, row.returnNo, row.reason]),
     ]],
   ];
+  if (data.balance) sheets.splice(1, 0,
+    ["仓库月结", [
+      ["仓库", "期初实存", ...balanceHeaders, "期初快照时间", "WMS 核对时间"],
+      ...(data.warehouseBalances || []).map((row) => [row.warehouseName, row.openingQty ?? "数据不足", ...closeValues(row),
+        row.openingCapturedAt, row.verifiedAt]),
+    ]],
+    ["备货上架凭证", [
+      ["仓库", "SKU", "商品", "WMS 入库单", "关联备货单", "实际上架时间", "好品上架件数", "来源"],
+      ...(data.inbounds || []).map((row) => [...identity(row), row.wmsOrderNo, row.orderNo, row.receivedAt, row.quantity, row.source]),
+    ]],
+  );
   return workbookFromSheets(sheets);
 }
 

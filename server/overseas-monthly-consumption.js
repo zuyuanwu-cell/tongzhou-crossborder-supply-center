@@ -120,6 +120,28 @@ export function shipmentKind(order) {
   return order.platformOrderSn || order.externalOrderNo || text(order.platform) ? "shipped" : "otherOutbound";
 }
 
+export function monthlyOutboundRows(orders) {
+  const confirmedSeaRows = new Map();
+  for (const order of orders) {
+    if (order.providerId !== "sea_wms" || !order.orderId || !order.goodsSkuId
+        || text(order.lineId) !== text(order.goodsSkuId) || /cancel|void|已取消/.test(text(order.status).toLowerCase())) continue;
+    const id = key(order.warehouseId, text(order.orderId), skuKey(order.sku));
+    const quantities = confirmedSeaRows.get(id) || new Set();
+    quantities.add(number(order.quantity ?? order.shippedQty));
+    confirmedSeaRows.set(id, quantities);
+  }
+  return orders.filter((order) => {
+    if (order.providerId !== "sea_wms" || !order.orderId || order.goodsSkuId) return true;
+    const sku = skuKey(order.sku);
+    const orderNo = text(order.platformOrderSn || order.externalOrderNo || order.orderNo);
+    const legacyPrefix = orderNo + "-" + sku + "-";
+    const line = text(order.lineId);
+    if (!orderNo || !line.toUpperCase().startsWith(legacyPrefix.toUpperCase()) || !/^\d+$/.test(line.slice(legacyPrefix.length))) return true;
+    const id = key(order.warehouseId, text(order.orderId), sku);
+    return !confirmedSeaRows.get(id)?.has(number(order.quantity ?? order.shippedQty));
+  });
+}
+
 function versionLine(version, identity) {
   return version?.lines.find((item) => item.identity === identity && !item.ambiguous);
 }
@@ -228,7 +250,7 @@ export function buildMonthlyConsumption({
   function exception(row, reason) {
     if (selected(row)) exceptions.push({ ...row, reason });
   }
-  for (const order of orders) {
+  for (const order of monthlyOutboundRows(orders)) {
     const id = text(order.warehouseId);
     if (!warehouseMap.has(id)) continue;
     const normalizedSku = skuKey(order.sku);
