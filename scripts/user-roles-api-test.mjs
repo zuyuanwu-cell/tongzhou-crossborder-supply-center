@@ -11,6 +11,12 @@ const port = 19787 + Math.floor(Math.random() * 1000);
 const baseUrl = `http://127.0.0.1:${port}`;
 let child = null;
 
+const teams = [{ id: "team-first", name: "项目一群", enabled: true, robotIds: ["robot-team"] }, { id: "team-retired", name: "已停用项目组", enabled: false, robotIds: ["robot-team"] }];
+writeFileSync(join(cacheDir, "wecom-notifications.json"), JSON.stringify({
+  projectTeams: teams,
+  robots: [{ id: "robot-team", name: "内部机器人", webhookUrl: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=fake-local-only" }],
+}));
+
 const applicationCache = join(cacheDir, "distributor-applications.json");
 writeFileSync(applicationCache, JSON.stringify({ applications: [{
   id: "legacy-rejected", companyName: "历史申请", contactName: "联系人", status: "rejected",
@@ -83,6 +89,8 @@ try {
   assert.equal(initial.response.status, 200);
   assert.equal(initial.payload.roles.length, 4);
   assert.equal(initial.payload.roles.some((role) => role.id === "role-admin" && role.system), true);
+  assert.deepEqual(initial.payload.notificationTeams, teams.map(({ id, name, enabled }) => ({ id, name, enabled })));
+  assert(!JSON.stringify(initial.payload).includes("fake-local-only"));
 
   const created = await jsonRequest("/api/roles", {
     token,
@@ -144,6 +152,47 @@ try {
 
   const protectedDelete = await jsonRequest("/api/roles/role-admin", { token, method: "DELETE" });
   assert.equal(protectedDelete.response.status, 400);
+
+  const second = await jsonRequest("/api/users", { token, method: "POST", body: {
+    username: "batch-second", password: "test1234", displayName: "第二位测试用户", roleId: "role-distributor",
+    notificationTeamId: "team-first", dataScopes: { countries: ["中国"], skus: ["SCOPE-SKU"] },
+  } });
+  assert([201, 202].includes(second.response.status));
+  const secondId = second.payload.user.id;
+  const viewer = await jsonRequest("/api/login", { method: "POST", body: { username: "batch-second", password: "test1234" } });
+  const path = "/api/users/batch-role";
+  const body = { roleId: "role-distributor", users: [{ id: userId, expectedRoleId: "role-direct" }, { id: secondId, expectedRoleId: "role-distributor" }] };
+  assert.equal((await jsonRequest(path, { method: "PATCH", body })).response.status, 401);
+  assert.equal((await jsonRequest(path, { token: viewer.payload.token, method: "PATCH", body })).response.status, 403);
+  const adminId = initial.payload.users.find(user => user.role === "admin").id;
+  const invalid = await jsonRequest(path, { token, method: "PATCH", body: { ...body, users: [...body.users, { id: adminId, expectedRoleId: "role-admin" }] } });
+  assert.equal(invalid.response.status, 409);
+  assert.equal((await jsonRequest("/api/users", { token })).payload.users.find(user => user.id === userId).roleId, "role-direct");
+  const needsWarehouse = await jsonRequest(path, { token, method: "PATCH", body: { ...body, roleId: "role-warehouse" } });
+  assert.equal(needsWarehouse.response.status, 409);
+  const sameRole = await jsonRequest(path, { token, method: "PATCH", body });
+  assert.equal(sameRole.response.status, 200);
+  assert.equal(sameRole.payload.updatedCount, 1);
+  assert.equal(sameRole.payload.unchangedCount, 1);
+  const repeatedBatch = await jsonRequest(path, { token, method: "PATCH", body });
+  assert.equal(repeatedBatch.response.status, 200);
+  assert.equal(repeatedBatch.payload.updatedCount, 0);
+  const both = await jsonRequest(path, { token, method: "PATCH", body: { roleId: "role-direct", users: body.users.map(user => ({ ...user, expectedRoleId: "role-distributor" })) } });
+  assert.equal(both.response.status, 200);
+  assert.equal(both.payload.updatedCount, 2);
+  const persistedUsers = JSON.parse(readFileSync(join(cacheDir, "users.json"), "utf8")).users;
+  const savedSecond = persistedUsers.find(user => user.id === secondId);
+  assert.equal(savedSecond.roleId, "role-direct");
+  assert.deepEqual(savedSecond.dataScopes.skus, ["SCOPE-SKU"]);
+  assert.equal(savedSecond.notificationTeamId, "team-first");
+  assert.equal(persistedUsers.find(user => user.id === userId).roleId, "role-direct");
+  const staleBatch = await jsonRequest(path, { token, method: "PATCH", body: { roleId: "role-admin", users: [{ id: secondId, expectedRoleId: "role-distributor" }] } });
+  assert.equal(staleBatch.response.status, 409);
+  const invalidTeam = await jsonRequest(`/api/users/${secondId}/notification-profile`, { token, method: "PATCH", body: { notificationTeamId: "team-retired" } });
+  assert.equal(invalidTeam.response.status, 400);
+  const currentTeam = await jsonRequest(`/api/users/${secondId}/notification-profile`, { token, method: "PATCH", body: { notificationTeamId: "team-first" } });
+  assert.equal(currentTeam.response.status, 200);
+  assert.equal(currentTeam.payload.user.notificationTeamId, "team-first");
 
   const base = "/api/distributor-applications";
   const denied = await jsonRequest(`${base}?view=archived`);

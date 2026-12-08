@@ -533,6 +533,7 @@ export type UserManagementPayload = {
     jdySyncError?: string;
   }>;
   roles: UserRoleDefinition[];
+  notificationTeams?: Array<{ id: string; name: string; enabled: boolean }>;
   permissionCatalog: PermissionDefinition[];
   roleDefaults: Record<UserRole, string[]>;
   hardRules: {
@@ -4967,6 +4968,13 @@ export async function updateReportWatermark(enabled: boolean) {
 
 export function updateUserRole(id: string, input: { roleId: string; dataScopes?: UserDataScopes }) {
   return requestJson<UserManagementPayload & { user: AuthUser }>(`/api/users/${encodeURIComponent(id)}/role`, {
+    method: "PATCH",
+    body: JSON.stringify(input),
+  });
+}
+
+export function updateUsersRole(input: { roleId: string; users: { id: string; expectedRoleId: string }[] }) {
+  return requestJson<UserManagementPayload & { updatedCount: number; unchangedCount: number }>("/api/users/batch-role", {
     method: "PATCH",
     body: JSON.stringify(input),
   });

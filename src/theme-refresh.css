@@ -2759,7 +2759,12 @@
 .access-create-user label > span { color: #5e728b; }
 
 .access-user-row { grid-template-columns: minmax(150px,.75fr) minmax(130px,.65fr) 145px 80px minmax(220px,1fr) minmax(230px,1.05fr); min-width: 1120px; }
-.access-user-row > span:nth-child(3) { display: grid; justify-items: start; gap: 4px; }
+.access-user-row.batch-selectable { grid-template-columns: 30px minmax(150px,.75fr) minmax(130px,.65fr) 145px 80px minmax(220px,1fr) minmax(230px,1.05fr); min-width: 1150px; }
+.access-user-row.batch-selectable > input { justify-self: center; margin: 0; }
+.access-user-row:not(.batch-selectable) > span:nth-child(3), .access-user-row.batch-selectable > span:nth-child(4) { display: grid; justify-items: start; gap: 4px; }
+.access-user-batch, .access-user-batch label { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.access-user-batch { border-bottom: 1px solid #dce5f1; padding: 10px 16px; }
+.access-user-batch select { max-width: min(65vw, 260px); padding: 6px 8px; border: 1px solid #c9d5e5; border-radius: 6px; background: #fff; }
 .access-role-type { color: #8290a2; font-size: 8px; }
 
 .access-user-role-picker {

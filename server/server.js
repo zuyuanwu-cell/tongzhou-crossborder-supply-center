@@ -3219,15 +3219,17 @@ function normalizeSystemPreferences(preferences) {
   };
 }
 
-function saveUsersCache({ systemPreferences = cachedUsers.systemPreferences, users = cachedUsers.users } = {}) {
-  saveJsonCache(usersCachePath, {
+function saveUsersCache({ systemPreferences = cachedUsers.systemPreferences, users = cachedUsers.users, syncedAt = new Date().toISOString() } = {}) {
+  const temporaryPath = `${usersCachePath}.${process.pid}.tmp`;
+  saveJsonCache(temporaryPath, {
     ok: true,
     source: "local",
-    syncedAt: new Date().toISOString(),
+    syncedAt,
     systemPreferences: normalizeSystemPreferences(systemPreferences),
     roles: cachedUsers.roles,
     users,
   });
+  renameSync(temporaryPath, usersCachePath);
 }
 
 function userCounts(users) {
@@ -3242,6 +3244,17 @@ function userCounts(users) {
   };
 }
 
+function userNotificationTeams() {
+  return normalizeWecomProjectTeams(cachedWecomNotifications.projectTeams).map(({ id, name, enabled }) => ({ id, name, enabled }));
+}
+
+function userWithAssignedRole(user, role, dataScopes, updatedAt) {
+  return {
+    ...user, roleId: role.id, role: role.type, roleLabel: role.name, updatedAt, dataScopes,
+    permissionOverrides: sanitizePermissionUpdate(role.type, user.permissionOverrides),
+  };
+}
+
 function publicUsersPayload() {
   const users = (cachedUsers.users || []).map((user) => publicAccessUser(user));
   return {
@@ -3251,6 +3264,7 @@ function publicUsersPayload() {
     counts: userCounts(users),
     users,
     roles: projectUserRoles(cachedUsers.roles || [], cachedUsers.users || []),
+    notificationTeams: userNotificationTeams(),
     ...userPermissionConfiguration(),
   };
 }
@@ -13449,8 +13463,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       const notificationTeamId = String(payload.notificationTeamId || "").trim().toLowerCase();
-      const enabledNotificationTeams = normalizeWecomProjectTeams(cachedWecomNotifications.projectTeams);
-      if (notificationTeamId && !enabledNotificationTeams.some((team) => team.id === notificationTeamId && team.enabled)) {
+      if (notificationTeamId && !userNotificationTeams().some((team) => team.id === notificationTeamId && team.enabled)) {
         sendJson(res, 400, { ok: false, message: "请选择一个已启用的项目团队，或留空使用全局运营群。" });
         return;
       }
@@ -13590,6 +13603,77 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (url.pathname === "/api/users/batch-role" && req.method === "PATCH") {
+      const payload = await parseRequestBody(req, 128 * 1024).catch(error => {
+        if (error instanceof SyntaxError) throw Object.assign(new Error("批量角色请求格式无效。"), { statusCode: 400 });
+        throw error;
+      });
+      const auth = getAuth(req);
+      if (!hasPermission(auth, "users")) {
+        sendJson(res, 403, { ok: false, message: "批量调整角色需要用户管理权限。" });
+        return;
+      }
+      const selected = payload?.users;
+      if (typeof payload?.roleId !== "string" || !Array.isArray(selected) || !selected.length || selected.length > 200 ||
+          selected.some(item => typeof item?.id !== "string" || !item.id || item.id.length > 100 ||
+            typeof item.expectedRoleId !== "string" || !item.expectedRoleId || item.expectedRoleId.length > 100) ||
+          new Set(selected.map(item => item.id)).size !== selected.length) {
+        sendJson(res, 400, { ok: false, message: "请选择 1 至 200 个不同账号和一个启用中的角色。" });
+        return;
+      }
+      const nextRole = (cachedUsers.roles || []).find(role => role.id === payload.roleId && role.status === "active");
+      if (!nextRole) {
+        sendJson(res, 400, { ok: false, message: "选择的角色不存在或已停用，请刷新后重试。" });
+        return;
+      }
+      const accounts = cachedUsers.users || [];
+      const byId = new Map(accounts.map(user => [user.id, user]));
+      const changes = new Map();
+      const updatedAt = new Date().toISOString();
+      let issues = [];
+      for (const { id, expectedRoleId } of selected) {
+        const user = byId.get(id);
+        if (!user) { issues.push("有账号已不存在，请刷新账号列表。"); continue; }
+        const previousRoleId = user.roleId || BUILTIN_ROLE_IDS[user.role];
+        if (previousRoleId === nextRole.id) continue;
+        const label = user.displayName || user.username;
+        if (previousRoleId !== expectedRoleId) { issues.push(`${label} 的角色已被更新，请刷新后重试。`); continue; }
+        if (id === auth.user.id && user.role === "admin" && nextRole.type !== "admin") {
+          issues.push("不能通过批量配置修改自己的系统管理员角色。");
+          continue;
+        }
+        const dataScopes = normalizeDataScopes(user.dataScopes);
+        const scopeError = warehouseAccountScopeError(nextRole.type, dataScopes);
+        if (scopeError) { issues.push(`${label}：${scopeError}`); continue; }
+        changes.set(id, userWithAssignedRole(user, nextRole, dataScopes, updatedAt));
+      }
+      if (issues.length) {
+        issues = [...new Set(issues)];
+        const message = issues.slice(0, 3).join(" ") + (issues.length > 3 ? ` 另有 ${issues.length - 3} 项需要处理。` : "");
+        sendJson(res, 409, { ok: false, message, issues });
+        return;
+      }
+      const users = accounts.map(user => changes.get(user.id) || user);
+      if (activeAdminCount(users) < 1) {
+        sendJson(res, 409, { ok: false, message: "系统必须至少保留一名启用中的管理员。" });
+        return;
+      }
+      if (changes.size) {
+        saveUsersCache({ users, syncedAt: updatedAt });
+        cachedUsers.users = users;
+        cachedUsers.syncedAt = updatedAt;
+        appendActionLog(auth, "批量调整用户角色", "user_role", nextRole.name, {
+          roleId: nextRole.id, updatedCount: changes.size,
+          accounts: Object.fromEntries([...changes.keys()].map(id => {
+            const user = byId.get(id);
+            return [id, { username: user.username, previousRoleId: user.roleId || BUILTIN_ROLE_IDS[user.role] }];
+          })),
+        });
+      }
+      sendJson(res, 200, { ...publicUsersPayload(), updatedCount: changes.size, unchangedCount: selected.length - changes.size });
+      return;
+    }
+
     const userRoleMatch = url.pathname.match(/^\/api\/users\/([^/]+)\/role$/);
     if (userRoleMatch && req.method === "PATCH") {
       const auth = getAuth(req);
@@ -13632,12 +13716,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       const previousRoleId = user.roleId || BUILTIN_ROLE_IDS[user.role];
-      user.roleId = nextRole.id;
-      user.role = nextRole.type;
-      user.roleLabel = nextRole.name;
-      user.permissionOverrides = sanitizePermissionUpdate(nextRole.type, user.permissionOverrides);
-      user.dataScopes = nextDataScopes;
-      user.updatedAt = new Date().toISOString();
+      Object.assign(user, userWithAssignedRole(user, nextRole, nextDataScopes, new Date().toISOString()));
       cachedUsers.syncedAt = user.updatedAt;
       saveUsersCache();
       appendActionLog(auth, "调整用户角色", "user", user.displayName || user.username, {
@@ -13715,8 +13794,7 @@ const server = http.createServer(async (req, res) => {
       }
       const payload = await parseRequestBody(req);
       const teamId = String(payload.notificationTeamId || "").trim().toLowerCase();
-      const teams = normalizeWecomProjectTeams(cachedWecomNotifications.projectTeams);
-      if (teamId && !teams.some((team) => team.id === teamId && team.enabled)) {
+      if (teamId && teamId !== user.notificationTeamId && !userNotificationTeams().some(team => team.id === teamId && team.enabled)) {
         sendJson(res, 400, { ok: false, message: "请选择一个已启用的项目团队，或留空使用全局运营群。" });
         return;
       }
