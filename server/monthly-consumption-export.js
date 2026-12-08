@@ -30,7 +30,13 @@ export function exportMonthlyConsumption(data) {
   const balancesComplete = data.mode === "warehouse" ? data.completeness.monthEnd : data.completeness.returns;
   const completed = [data.completeness.shipments, data.completeness.shipments, data.completeness.returns, data.completeness.returns,
     balancesComplete, balancesComplete, data.completeness.returns];
-  const summaryValues = (row) => metrics(row).map((value, index) => value != null && (value || completed[index]) ? value : "数据不足");
+  const metricNames = ["shipped", "otherOutbound", "received", "restocked", "awaitingReceipt", "awaitingDisposition", "scrapped"];
+  const summaryValues = (row) => metrics(row).map((value, index) => {
+    const field = metricNames[index];
+    const checked = row.warehouseId ? data.metricCoverage?.[row.warehouseId]?.[field] : data.metricComplete?.[field];
+    const complete = checked === undefined ? completed[index] : checked === "verified" || checked === true;
+    return value != null && (value || complete) ? value : "数据不足";
+  });
   const label = data.mode === "shipment" ? "按发货月追踪" : "按仓库动作月对账";
   const summaryMetrics = ["订单实际发货", "其他出库", "退货实收", "重新上架", "退货未到仓", "已到仓待处置", "确认报废"];
   const balanceHeaders = ["备货好品上架", "期末实存", "期末试算", "实存－试算", "WMS 日账期末", "WMS 日账差", "期末快照时间", "差异说明"];
@@ -80,6 +86,13 @@ export function exportMonthlyConsumption(data) {
       ...(data.inbounds || []).map((row) => [...identity(row), row.wmsOrderNo, row.orderNo, row.receivedAt, row.quantity, row.source]),
     ]],
   );
+  if (data.yearReview?.length) sheets.push(["年度逐月核对", [
+    ["月份", "仓库", "核对截至", "中台期初", "中台期末", "WMS日账期初", "WMS日账期末", "WMS日账试算差", "出库单数", "出库件数",
+      "备货好品上架", "月末退货待处置", "确认报废", "核对说明"],
+    ...data.yearReview.map((row) => [row.month, row.warehouseName, row.checkedThrough, row.openingQty ?? "缺快照",
+      row.closingQty ?? "缺快照", row.wmsOpeningQty, row.wmsClosingQty, row.wmsVariance, row.outboundDocs, row.outboundQty, row.inboundQty,
+      row.pendingQty, row.scrapQty, row.notes]),
+  ]]);
   return workbookFromSheets(sheets);
 }
 

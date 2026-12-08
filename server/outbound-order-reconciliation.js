@@ -49,6 +49,7 @@ export function buildOutboundOrderReconciliation({ wmsOrders = [], platformOrder
   }
 
   const wmsByNumber = new Map();
+  const wmsDocuments = new Set();
   for (const order of wmsOrders || []) {
     const orderNumber = wmsOrderNumber(order);
     const orderKey = key(orderNumber);
@@ -64,7 +65,10 @@ export function buildOutboundOrderReconciliation({ wmsOrders = [], platformOrder
     };
     current.shippedQty += number(order.quantity || order.shippedQty);
     if (order.sku) current.skus.add(text(order.sku));
-    if (order.orderNo || order.orderId) current.documents.add(text(order.orderNo || order.orderId));
+    if (order.orderNo || order.orderId) {
+      current.documents.add(text(order.orderNo || order.orderId));
+      wmsDocuments.add(JSON.stringify([text(order.warehouseId), text(order.orderId || order.orderNo)]));
+    }
     wmsByNumber.set(orderKey, current);
   }
 
@@ -105,7 +109,7 @@ export function buildOutboundOrderReconciliation({ wmsOrders = [], platformOrder
     coverage: platformCoverage,
     summary: {
       platformOrderCount: platformByNumber.size,
-      wmsOrderCount: wmsByNumber.size,
+      wmsOrderCount: wmsDocuments.size,
       expectedQty: sum((row) => row.status !== "wms_only", "expectedQty"),
       shippedQty: sum(() => true, "shippedQty"),
       matchedOrderCount: rows.filter((row) => row.status === "matched").length,

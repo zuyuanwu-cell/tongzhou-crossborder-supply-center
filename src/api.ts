@@ -5135,6 +5135,12 @@ export type OverseasMonthlyReport = {
   summary: MonthlyQuantities;
   rows: OverseasMonthlyRow[];
   balance?: MonthlyWarehouseBalance;
+  metricComplete?: Partial<Record<OverseasMonthlyMetric, boolean>>;
+  metricCoverage?: Record<string, Partial<Record<OverseasMonthlyMetric, "verified" | "partial">>>;
+  yearReview?: { month: string; warehouseId: string; warehouseName: string; checkedThrough: string;
+    openingQty: number | null; closingQty: number | null; wmsOpeningQty: number | null; wmsClosingQty: number | null; wmsVariance: number | null;
+    outboundDocs: number | null; outboundQty: number | null; inboundQty: number | null; pendingQty: number; scrapQty: number;
+    notes: string }[];
   warehouseBalances?: (MonthlyWarehouseBalance & MonthlyQuantities & {
     warehouseId: string; warehouseName: string; openingCapturedAt: string; closingCapturedAt: string; verifiedAt: string; coverageNote: string;
   })[];

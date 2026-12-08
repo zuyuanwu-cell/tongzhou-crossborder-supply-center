@@ -108,8 +108,10 @@ export function OverseasMonthlyConsumptionPage() {
   const coverageWarning = report && (!report.completeness.shipments || !report.completeness.returns ||
     (report.mode === "warehouse" && !report.completeness.monthEnd));
   const getKind = (metric: OverseasMonthlyMetric) => metric === "shipped" || metric === "otherOutbound" ? "shipments" as const : "returns" as const;
-  const metricValue = (metric: OverseasMonthlyMetric, value: number | null) => {
-    if (value == null) return "数据不足";
+  const metricValue = (metric: OverseasMonthlyMetric, value: number | null, warehouseId?: string) => {
+    if (value == null) return "待核实";
+    const reviewed = warehouseId ? report?.metricCoverage?.[warehouseId]?.[metric] : report?.metricComplete?.[metric];
+    if (reviewed !== undefined) return reviewed === "verified" || reviewed === true || value > 0 ? formatQty(value) : "待核实";
     const complete = getKind(metric) === "shipments" ? report?.completeness.shipments
       : mode === "warehouse" && (metric === "awaitingReceipt" || metric === "awaitingDisposition") ? report?.completeness.monthEnd : report?.completeness.returns;
     return value || complete ? formatQty(value) : "数据不足";
@@ -150,7 +152,7 @@ export function OverseasMonthlyConsumptionPage() {
       <div className="oir-monthly-metrics">
         <article><span>月初期初库存</span><strong>{report.openingComplete ? formatQty(report.openingTotal) : "数据不足"}</strong><small>{report.openingBasis === "earliest_retained" ? "月初 1 日最早留存快照" : "月初 1 日北京时间 03:00"}</small></article>
         {metrics.filter((metric) => metric !== "otherOutbound").map((metric) => <button key={metric} type="button" onClick={() => showDetail(getKind(metric), undefined, metric)}>
-          <span>{labels[metric]}</span><strong>{metricValue(metric, report.summary[metric])}</strong><small>{mode === "warehouse" && (metric === "awaitingReceipt" || metric === "awaitingDisposition") ? "期末余额" : "件"}</small>
+          <span>{labels[metric]}</span><strong>{metricValue(metric, report.summary[metric])}</strong><small>{mode === "warehouse" && (metric === "awaitingReceipt" || metric === "awaitingDisposition") ? "期末余额" : "件"}{report.metricComplete?.[metric] === false && report.summary[metric] ? " · 已核对小计" : ""}</small>
         </button>)}
       </div>
 
@@ -177,6 +179,19 @@ export function OverseasMonthlyConsumptionPage() {
         </table></div>
       </details>
 
+      {report.yearReview?.length ? <details className="oir-monthly-coverage">
+        <summary>{report.period.month.slice(0, 4)} 年逐月核对</summary>
+        <p className="oir-monthly-asof">出库取 WMS 实发单。日账差按已确认动作试算。12 月列为截至核对日的数据。</p>
+        <div className="oir-table-shell"><table className="oir-monthly-table">
+          <thead><tr>{["月份", "仓库", "中台期初", "中台期末", "WMS 日账期末", "WMS 日账试算差", "WMS 出库单", "WMS 出库件数", "备货好品上架", "期末退货待处置", "确认报废", "覆盖说明"].map((text) => <th key={text}>{text}</th>)}</tr></thead>
+          <tbody>{report.yearReview.map((row) => <tr key={row.month + ":" + row.warehouseId}>
+            <td>{row.month}</td><td>{row.warehouseName}</td>
+            {[row.openingQty, row.closingQty, row.wmsClosingQty, row.wmsVariance, row.outboundDocs, row.outboundQty, row.inboundQty, row.pendingQty, row.scrapQty].map((qty, i) => <td key={i}>{formatQty(qty)}</td>)}
+            <td>{row.notes}</td>
+          </tr>)}</tbody>
+        </table></div>
+      </details> : null}
+
       <section className="oir-monthly-panel">
         <h3>仓库与 SKU 汇总</h3>
         <div className="oir-table-shell"><table className="oir-monthly-table">
@@ -193,7 +208,7 @@ export function OverseasMonthlyConsumptionPage() {
               <td>{formatQty(row.requested)}</td>
             </> : null}
             {metrics.map((metric) => <td key={metric}>{(row[metric] ?? 0) > 0 ? <button type="button" className="oir-monthly-number" aria-label={row.sku + " " + labels[metric] + "明细"}
-              onClick={() => showDetail(getKind(metric), row, metric)}>{metricValue(metric, row[metric])}</button> : metricValue(metric, row[metric])}</td>)}
+              onClick={() => showDetail(getKind(metric), row, metric)}>{metricValue(metric, row[metric], row.warehouseId)}</button> : metricValue(metric, row[metric], row.warehouseId)}</td>)}
             {report.balance ? <>
               <td title={displayDate(row.closingCapturedAt || "")}>{formatQty(row.closingQty)}</td>
               <td>{formatQty(row.theoreticalQty)}</td><td>{formatQty(row.variance)}</td><td>{row.balanceNote}</td>

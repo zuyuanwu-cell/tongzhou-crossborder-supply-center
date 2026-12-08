@@ -138,7 +138,7 @@ function MetricCard({
   detail,
 }: {
   eyebrow: string;
-  value: number;
+  value: number | null;
   unit?: string;
   delta?: OverseasReconciliationMetricDelta;
   inverse?: boolean;
@@ -148,8 +148,8 @@ function MetricCard({
   return (
     <article className={`oir-metric-card ${tone}`}>
       <span className="oir-metric-eyebrow">{eyebrow}</span>
-      <div className="oir-metric-value"><strong>{quantity(value)}</strong><span>{unit}</span></div>
-      <div className="oir-metric-foot"><Delta value={delta} inverse={inverse} /><span>{detail}</span></div>
+      <div className="oir-metric-value"><strong>{value == null ? "待核实" : quantity(value)}</strong>{value == null ? null : <span>{unit}</span>}</div>
+      <div className="oir-metric-foot">{value == null ? null : <Delta value={delta} inverse={inverse} />}<span>{detail}</span></div>
     </article>
   );
 }
@@ -220,8 +220,8 @@ function WarehouseMatrix({
               <td className="outbound">-{quantity(row.outboundQty)}</td>
               <td className="restock">+{quantity(row.restockedQty)}</td>
               <td>{quantity(row.theoreticalInventoryQty)}</td>
-              <td><strong>{quantity(row.actualInventoryQty)}</strong></td>
-              <td><span className={`oir-variance ${row.differenceTone}`}>{row.varianceQty > 0 ? "+" : ""}{quantity(row.varianceQty)}</span></td>
+              <td><strong>{row.coverage.closingSnapshot === "ready" ? quantity(row.actualInventoryQty) : "待核实"}</strong></td>
+              <td>{row.coverage.openingSnapshot === "ready" && row.coverage.closingSnapshot === "ready" ? <span className={`oir-variance ${row.differenceTone}`}>{row.varianceQty > 0 ? "+" : ""}{quantity(row.varianceQty)}</span> : "—"}</td>
               <td>{quantity(row.returnQty)} <small className="oir-cell-note">环比 {row.comparison.returnQty.change > 0 ? "+" : ""}{quantity(row.comparison.returnQty.change)}</small></td>
               <td>{row.unclaimedReturnCount ? <span className="oir-claim-count">{row.unclaimedReturnCount} 笔</span> : <span className="oir-muted">—</span>}</td>
             </tr>
@@ -435,6 +435,8 @@ function InventoryReconciliation({ currentUser }: Props) {
     .map((row) => ({ ...row, warehouseName: warehouse.warehouseName })))
     .sort((left, right) => Math.abs(right.varianceQty) - Math.abs(left.varianceQty));
   const outboundReconciliation = payload.outboundOrderReconciliation;
+  const periodClosingReady = payload.snapshots.closing?.boundaryMatch === true;
+  const varianceReady = periodClosingReady && payload.snapshots.opening?.boundaryMatch === true;
   const outboundMismatchTasks = outboundReconciliation.rows.filter((row) => row.status !== "matched");
   const returnSource = payload.sources.returns;
   const rankings = payload.rankings[rankingMode];
@@ -494,8 +496,8 @@ function InventoryReconciliation({ currentUser }: Props) {
       </div>
 
       <div className="oir-metric-grid">
-        <MetricCard eyebrow="海外仓实际库存" value={summary.actualInventoryQty} unit="件" delta={comparison.actualInventoryQty} tone="cyan" detail={`${summary.warehouseCount} 个海外仓`} />
-        <MetricCard eyebrow="账实差异" value={summary.varianceQty} unit="件" delta={comparison.varianceQty} inverse tone={Math.abs(summary.varianceQty) > 0 ? "red" : "green"} detail={`${summary.anomalyWarehouseCount} 个仓需关注`} />
+        <MetricCard eyebrow="海外仓实际库存" value={periodClosingReady ? summary.actualInventoryQty : null} unit="件" delta={comparison.actualInventoryQty} tone="cyan" detail={`${summary.warehouseCount} 个海外仓`} />
+        <MetricCard eyebrow="账实差异" value={varianceReady ? summary.varianceQty : null} unit="件" delta={comparison.varianceQty} inverse tone={Math.abs(summary.varianceQty) > 0 ? "red" : "green"} detail={`${summary.anomalyWarehouseCount} 个仓需关注`} />
         <MetricCard eyebrow="周期实际出库" value={summary.outboundQty} unit="件" delta={comparison.outboundQty} detail={`入库 ${quantity(summary.inboundQty)} 件`} />
         <MetricCard eyebrow="退货申请" value={summary.returnQty} unit="件" delta={comparison.returnQty} tone="amber" detail={`未寄出 ${quantity(summary.draftReturnQty)} 件`} />
         <MetricCard eyebrow="已收退货" value={summary.returnReceivedQty} unit="件" delta={comparison.returnReceivedQty} tone="green" detail={`未收 ${quantity(summary.unreceivedReturnQty)} 件`} />
@@ -506,8 +508,8 @@ function InventoryReconciliation({ currentUser }: Props) {
       <div className="oir-outbound-grid">
         <article><span>平台订单应发</span><strong>{quantity(outboundReconciliation.summary.expectedQty)}<small> 件</small></strong><em>{outboundReconciliation.summary.platformOrderCount} 笔妙手订单</em></article>
         <article><span>WMS 实际出库</span><strong>{quantity(outboundReconciliation.summary.shippedQty)}<small> 件</small></strong><em>{outboundReconciliation.summary.wmsOrderCount} 笔出库单</em></article>
-        <article className={outboundReconciliation.summary.missingWmsOrderCount ? "alert" : ""}><span>有平台单、无 WMS 出库</span><strong>{outboundReconciliation.summary.missingWmsOrderCount}<small> 笔</small></strong><em>{quantity(outboundReconciliation.summary.missingWmsQty)} 件待核查</em></article>
-        <article className={outboundReconciliation.summary.wmsOnlyOrderCount || outboundReconciliation.summary.quantityMismatchOrderCount ? "warning" : ""}><span>多发 / 数量不一致</span><strong>{outboundReconciliation.summary.wmsOnlyOrderCount + outboundReconciliation.summary.quantityMismatchOrderCount}<small> 笔</small></strong><em>{outboundReconciliation.coverage === "complete" ? "妙手与 WMS 全量核对" : "按当前可见 WMS 单据核对"}</em></article>
+        <article className={outboundReconciliation.summary.missingWmsOrderCount ? "alert" : ""}><span>平台单未匹配 WMS</span><strong>{outboundReconciliation.summary.missingWmsOrderCount}<small> 笔</small></strong><em>{quantity(outboundReconciliation.summary.missingWmsQty)} 件待核查</em></article>
+        <article className={outboundReconciliation.summary.wmsOnlyOrderCount || outboundReconciliation.summary.quantityMismatchOrderCount ? "warning" : ""}><span>WMS 独有 / 数量不同</span><strong>{outboundReconciliation.summary.wmsOnlyOrderCount + outboundReconciliation.summary.quantityMismatchOrderCount}<small> 笔</small></strong><em>{outboundReconciliation.coverage === "complete" ? "已导入平台订单与 WMS 核对" : "含未匹配的平台订单范围"}</em></article>
       </div>
 
       <section className="oir-equation-panel">
@@ -610,7 +612,7 @@ function InventoryReconciliation({ currentUser }: Props) {
               <thead><tr><th>SKU / 产品</th><th>期初</th><th>入库</th><th>退货上架</th><th>出库</th><th>理论期末</th><th>实际库存</th><th>差异</th><th>退货</th><th>处置</th><th>逐日台账</th></tr></thead>
               <tbody>
                 {filteredSkuRows.slice(0, 100).map((row) => <tr key={`${row.warehouseId}-${row.sku}`}>
-                  <td><strong>{row.sku}</strong><small>{row.productName}</small></td><td>{quantity(row.openingInventoryQty)}</td><td className="inbound">+{quantity(row.inboundQty)}</td><td className="restock">+{quantity(row.restockedQty)}</td><td className="outbound">-{quantity(row.outboundQty)}</td><td>{quantity(row.theoreticalInventoryQty)}</td><td><strong>{quantity(row.actualInventoryQty)}</strong></td><td><span className={`oir-variance ${row.differenceTone}`}>{row.varianceQty > 0 ? "+" : ""}{quantity(row.varianceQty)}</span></td><td>{quantity(row.returnQty)}<small>{row.shopCount} 店铺</small></td><td><span className="oir-disposition">上架 {quantity(row.restockedQty)}</span><span className="oir-disposition scrap">报废 {quantity(row.scrappedQty)}</span></td><td><button className="oir-ledger-open" type="button" onClick={() => void openDailyLedger(row)}>查台账</button></td>
+                  <td><strong>{row.sku}</strong><small>{row.productName}</small></td><td>{quantity(row.openingInventoryQty)}</td><td className="inbound">+{quantity(row.inboundQty)}</td><td className="restock">+{quantity(row.restockedQty)}</td><td className="outbound">-{quantity(row.outboundQty)}</td><td>{quantity(row.theoreticalInventoryQty)}</td><td><strong>{periodClosingReady ? quantity(row.actualInventoryQty) : "待核实"}</strong></td><td>{varianceReady ? <span className={`oir-variance ${row.differenceTone}`}>{row.varianceQty > 0 ? "+" : ""}{quantity(row.varianceQty)}</span> : "—"}</td><td>{quantity(row.returnQty)}<small>{row.shopCount} 店铺</small></td><td><span className="oir-disposition">上架 {quantity(row.restockedQty)}</span><span className="oir-disposition scrap">报废 {quantity(row.scrappedQty)}</span></td><td><button className="oir-ledger-open" type="button" onClick={() => void openDailyLedger(row)}>查台账</button></td>
                 </tr>)}
               </tbody>
             </table>

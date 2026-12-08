@@ -126,6 +126,7 @@ import { createSyncScheduler } from "./sync-scheduler.js";
 import { automaticPlatformReturnDateRange, listWarehouseReturns, normalizeReturnIdentifier, queryWarehouseReturns, WarehouseReturnQueryError } from "./warehouse-return-query.js";
 import { buildOverseasInventoryReconciliation, resolveOverseasReconciliationRanges, summarizeReturnSource } from "./overseas-inventory-reconciliation.js";
 import { extendMonthlyWarehouseReport, monthlyWarehouseEvidence } from "./monthly-warehouse-close.js";
+import { applyAnnualWarehouseReview, useReviewedOutbound } from "./annual-warehouse-review.js";
 import { buildOutboundOrderReconciliation } from "./outbound-order-reconciliation.js";
 import { buildActiveInventoryWarehouseOptions, buildInventoryValuePayload, createInventoryValuationResolver, normalizeInventoryValueEffectiveDate } from "./inventory-value.js";
 import { createSlowMovingRiskApi } from "./slow-moving-risk-api.js";
@@ -190,6 +191,7 @@ const warehouseCachePath = resolve(cacheDir, "warehouse-sync.json");
 const inventorySnapshotCachePath = resolve(cacheDir, "inventory-snapshots.json");
 const legacyOpeningCachePath = resolve(cacheDir, "legacy-opening-snapshots.json");
 const monthlyWarehouseEvidencePath = resolve(cacheDir, "monthly-warehouse-evidence.json");
+const annualWarehouseReviewPath = resolve(cacheDir, "annual-warehouse-review.json");
 const movementHistoryCachePath = resolve(cacheDir, "movement-history.json");
 const movementHistoryDbPath = resolve(process.env.MOVEMENT_HISTORY_DB_PATH || resolve(cacheDir, "movement-history.sqlite"));
 const inventoryLedgerDbPath = resolve(process.env.INVENTORY_LEDGER_DB_PATH || resolve(cacheDir, "inventory-ledger.sqlite"));
@@ -345,6 +347,7 @@ let cachedWarehouseSync = loadJsonCache(warehouseCachePath) || { syncedAt: "", p
 let cachedInventorySnapshots = loadJsonCache(inventorySnapshotCachePath) || { updatedAt: "", lastSnapshotAt: "", snapshots: [] };
 const legacyOpeningByDate = loadJsonCache(legacyOpeningCachePath)?.byDate || {};
 const warehouseEvidenceStore = loadJsonCache(monthlyWarehouseEvidencePath);
+const annualWarehouseReview = loadJsonCache(annualWarehouseReviewPath);
 let cachedMovementHistory = loadJsonCache(movementHistoryCachePath) || { updatedAt: "", lastSnapshotAt: "", snapshots: [] };
 const inventorySnapshotCapturesInFlight = new Set();
 const movementSnapshotCapturesInFlight = new Set();
@@ -4640,8 +4643,19 @@ function overseasReconciliationPayload(auth, input = {}) {
     addBusinessDays(ranges.current.from, -1),
     ranges.current.to,
   ];
+  const exactInventorySnapshot = (date) => {
+    if (timezone !== openingSnapshotTimezone) return null;
+    const next = addBusinessDays(date, 1);
+    const batches = resolveDailyOpening(next, allowedWarehouseIds, cachedInventorySnapshots, legacyOpeningByDate[next] || []);
+    if (batches.size === allowedWarehouseIds.size && batches.size) {
+      return { date, timezone, capturedAt: [...batches.values()].map((item) => item.capturedAt).sort().at(-1),
+        rows: [...batches.values()].flatMap((item) => item.rows) };
+    }
+    return (cachedInventorySnapshots.snapshots || []).find((item) => item.date === date
+      && [...allowedWarehouseIds].every((id) => (item.rows || []).some((row) => row.warehouseId === id))) || null;
+  };
   const snapshots = [...new Map(snapshotBoundaryDates
-    .map((to) => movementHistoryStore.getLatestSnapshot({ to, timezone }, { includeRows: true }))
+    .map((to) => exactInventorySnapshot(to) || movementHistoryStore.getLatestSnapshot({ to, timezone }, { includeRows: true }))
     .filter(Boolean)
     .map((snapshot) => [`${snapshot.date}:${snapshot.timezone}:${snapshot.capturedAt || ""}`, snapshot])).values()].map((snapshot) => ({
     ...snapshot,
@@ -4657,7 +4671,12 @@ function overseasReconciliationPayload(auth, input = {}) {
     && dailyLedgerCoverage.from
     && dailyLedgerCoverage.from <= ranges.previous.from
     && dailyLedgerCoverage.to >= ranges.current.to;
-  const dailyLedgerRows = dailyLedgerCoversComparison ? inventoryLedgerStore.listDailyLedger({
+  const month = ranges.current.from.slice(0, 7);
+  const completeCalendarMonth = ranges.current.from === month + "-01" && monthlyPeriod(month).to === ranges.current.to;
+  const auditedMonth = completeCalendarMonth && timezone === openingSnapshotTimezone
+    ? useReviewedOutbound(monthlyWarehouseEvidence(warehouseEvidenceStore, month), annualWarehouseReview, month) : null;
+  const auditedIds = new Set(Object.keys(auditedMonth?.warehouses || {}).filter((id) => allowedWarehouseIds.has(id)));
+  const dailyLedgerRows = !auditedIds.size && dailyLedgerCoversComparison ? inventoryLedgerStore.listDailyLedger({
     from: ranges.previous.from,
     to: ranges.current.to,
     timezone,
@@ -4669,8 +4688,19 @@ function overseasReconciliationPayload(auth, input = {}) {
   const outboundOrders = (cachedOrdersSync.orders || []).filter((order) => {
     if (!reconciliationWarehouseAllowed(order, allowedWarehouseIds) || !reconciliationSkuAllowed(order, scopes)) return false;
     const date = reconciliationDateKey(order.shippedAt || order.createdAt);
-    return date >= ranges.previous.from && date <= ranges.current.to;
+    return date >= ranges.previous.from && date <= ranges.current.to
+      && (!auditedIds.has(order.warehouseId) || date < ranges.current.from);
   });
+  const auditedAllowed = (row) => auditedIds.has(row.warehouseId) && reconciliationSkuAllowed(row, scopes);
+  for (const row of auditedMonth?.shipments || []) {
+    if (!auditedAllowed(row)) continue;
+    outboundOrders.push({ ...row, orderId: row.wmsOrderNo, orderNo: row.wmsOrderNo, externalOrderNo: row.orderNo });
+  }
+  const inboundReceipts = (stockupFacts.inboundReceipts || []).filter((row) => !auditedIds.has(row.warehouseId)
+    || reconciliationDateKey(row.arrivedAt || row.receivedAt || row.createdAt) < ranges.current.from);
+  for (const row of auditedMonth?.inbounds || []) {
+    if (auditedAllowed(row)) inboundReceipts.push({ ...row, arrivedAt: row.receivedAt, shelvedQty: row.quantity });
+  }
   markTiming("outboundOrders");
   const currentOutboundOrders = outboundOrders.filter((order) => {
     const date = reconciliationDateKey(order.shippedAt || order.createdAt);
@@ -4707,7 +4737,7 @@ function overseasReconciliationPayload(auth, input = {}) {
     wmsOrders: currentOutboundOrders,
     platformOrders,
     platformItems: platformBundles.items.filter((item) => platformOrderIds.has(String(item.orderIdentity || ""))),
-    platformCoverage: platformCoverageComplete ? "complete" : "scoped_to_wms",
+    platformCoverage: platformCoverageComplete ? "imported_platform_only" : "scoped_to_wms",
   });
   markTiming("outboundReconciliation");
   const returnOrders = enrichWarehouseReturnOrders((cachedOverseasInventoryReconciliation.orders || [])
@@ -4728,7 +4758,7 @@ function overseasReconciliationPayload(auth, input = {}) {
     requiredRange: { from: ranges.previous.from, to: ranges.current.to },
     staleAfterMs: warehouseReturnFactStaleAfterMs,
   });
-  const orderComplete = !(cachedOrdersSync.results || []).some((result) => allowedWarehouseIds.has(String(result.warehouseId || "")) && (result.ok === false || result.orderApiComplete === false || result.orderApiReachedPageLimit));
+  const orderComplete = (auditedIds.size > 0 && auditedIds.size === allowedWarehouseIds.size) || !(cachedOrdersSync.results || []).some((result) => allowedWarehouseIds.has(String(result.warehouseId || "")) && (result.ok === false || result.orderApiComplete === false || result.orderApiReachedPageLimit));
   const inboundSyncedAt = [...(stockupFacts.inboundReceipts || []), ...(stockupFacts.inboundShipments || [])]
     .map((item) => String(item.arrivedAt || item.actualShippedAt || ""))
     .sort()
@@ -4750,7 +4780,7 @@ function overseasReconciliationPayload(auth, input = {}) {
     warehouses,
     outboundOrders,
     outboundOrderReconciliation,
-    inboundReceipts: stockupFacts.inboundReceipts || [],
+    inboundReceipts,
     inboundShipments: stockupFacts.inboundShipments || [],
     inventoryMovements: inventoryMovementsFromDailyLedger(dailyLedgerRows),
     wmsReturnOrders: returnOrders,
@@ -4832,8 +4862,9 @@ function monthlyConsumptionPayload(auth, input) {
     const closing = resolveDailyOpening(range.until, allowed, cachedInventorySnapshots, legacyOpeningByDate[range.until] || []);
     data = extendMonthlyWarehouseReport(data, { opening, closing, allowedSkus: scopes.skus,
       receipts: cachedStockupSync.monthlyReceipts || [], receiptSources: cachedStockupSync.results || [],
-      evidence: monthlyWarehouseEvidence(warehouseEvidenceStore, month),
+      evidence: useReviewedOutbound(monthlyWarehouseEvidence(warehouseEvidenceStore, month), annualWarehouseReview, month),
     });
+    data = applyAnnualWarehouseReview(data, annualWarehouseReview, scopes.skus);
   }
   const snapshot = randomBytes(18).toString("hex");
   const entry = { data, snapshot, access, cacheKey, createdAt: now.getTime(), warehouses: warehouses.map(({ id, name }) => ({ id, name })) };

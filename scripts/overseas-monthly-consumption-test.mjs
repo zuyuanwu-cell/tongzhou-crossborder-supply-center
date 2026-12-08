@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { strFromU8, unzipSync } from "fflate";
 import { addOpeningWarehouse, openingCaptureDate, resolveDailyOpening } from "../server/opening-inventory-snapshot.js";
 import { buildMonthlyConsumption, mergeMonthlyCoverage, monthlyOutboundRows, readMonthlyReturnWindow, recordMonthlyReturns } from "../server/overseas-monthly-consumption.js";
+import { applyAnnualWarehouseReview } from "../server/annual-warehouse-review.js";
 import { extendMonthlyWarehouseReport, monthlyWarehouseEvidence } from "../server/monthly-warehouse-close.js";
 import { exportMonthlyConsumption, monthlyConsumptionExportPart } from "../server/monthly-consumption-export.js";
 import { normalizeSeaReturnOrder, normalizeYunReturnOrder } from "../server/warehouse-return-query.js";
@@ -225,3 +226,21 @@ assert.equal(withoutAudit.balance.closingQty, null);
 assert.equal(withoutAudit.balance.theoreticalQty, null);
 assert.equal(withoutAudit.balance.inboundQty, 6);
 assert.ok(withoutAudit.shipments.length > 1);
+
+const annual = { version: 1, months: { "2026-11": {
+  month: "2026-11", checkedAt: after.toISOString(), checkedThrough: "2026-11-30",
+  warehouses: { sea: { returns: { received: "verified", restocked: "verified", scrapped: "verified",
+    awaitingReceipt: "verified", awaitingDisposition: "verified" }, pendingQty: 8, scrapQty: 0, controls: { outboundDocs: 1 } } },
+  returns: [{ ...ref, returnNo: "verified-RMA", awaitingDisposition: 8 },
+    { ...ref, sku: "SKU-B", returnNo: "restricted-RMA", awaitingDisposition: 5 }],
+  issues: [],
+} } };
+const auditedAnnual = applyAnnualWarehouseReview(auditedReport, annual);
+assert.equal(auditedAnnual.summary.awaitingDisposition, 13);
+assert.equal(auditedAnnual.metricComplete.scrapped, true);
+assert.equal(auditedAnnual.yearReview.length, 1);
+const scopedAnnual = applyAnnualWarehouseReview(auditedReport, annual, ["SKU-A"]);
+assert.equal(scopedAnnual.summary.awaitingDisposition, 8);
+assert.equal(scopedAnnual.returns.length, 1);
+assert.equal(scopedAnnual.yearReview.length, 0);
+assert.equal(scopedAnnual.rows[0].scrapped, 0);
