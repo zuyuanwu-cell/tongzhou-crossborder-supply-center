@@ -212,7 +212,7 @@ async function main() {
 
   const login = await expectJson("/api/login", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Forwarded-For": "203.0.113.30" },
     body: JSON.stringify({ username: adminUsername, password: adminPassword }),
   });
   if (login.user?.role !== "admin" || !login.token) {
@@ -675,7 +675,7 @@ async function main() {
 
   const audit = await expectJson("/api/login-audit?channel=web&outcome=success", { headers: authHeaders });
   const loginEntry = audit.entries.find(entry => entry.username === adminUsername);
-  if (!loginEntry?.clientIp || loginEntry.reason !== "authenticated") throw new Error("Missing administrator login audit event");
+  if (loginEntry?.clientIp !== "203.0.113.30" || loginEntry.reason !== "authenticated") throw new Error("Missing administrator login audit source IP");
   console.log("[ok] /api/login-audit administrator event");
 
   const orderAnalysis = await expectJson("/api/order-analysis", { headers: authHeaders });

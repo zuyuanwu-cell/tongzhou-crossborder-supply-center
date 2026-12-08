@@ -8051,6 +8051,7 @@ function actionLogSearchText(entry: ActionLogEntryItem) {
     entry.targetName,
     entry.actorName,
     entry.actorRole,
+    entry.clientIp,
     entry.createdAt,
     detailSummary(entry.details),
   ]
@@ -8060,7 +8061,7 @@ function actionLogSearchText(entry: ActionLogEntryItem) {
 }
 
 function actionLogCsv(entries: ActionLogEntryItem[]) {
-  const header = ["时间", "动作", "对象类型", "对象", "操作者", "角色", "明细"];
+  const header = ["时间", "动作", "对象类型", "对象", "操作者", "角色", "来源 IP", "明细"];
   const rows = entries.map((entry) => [
     formatDateTime(entry.createdAt),
     entry.action,
@@ -8068,6 +8069,7 @@ function actionLogCsv(entries: ActionLogEntryItem[]) {
     entry.targetName || "未命名对象",
     entry.actorName || "系统",
     entry.actorRole || "未知角色",
+    entry.clientIp || "",
     detailSummary(entry.details),
   ]);
   return [header, ...rows].map((row) => row.map(csvCell).join(",")).join("\n");
@@ -8079,6 +8081,7 @@ function actionLogText(entries: ActionLogEntryItem[]) {
     `${formatDateTime(entry.createdAt)}｜${entry.action}`,
     `对象：${actionTargetLabel(entry.targetType)} · ${entry.targetName || "未命名对象"}`,
     `操作者：${entry.actorName || "系统"}（${entry.actorRole || "未知角色"}）`,
+    entry.clientIp ? `来源 IP：${entry.clientIp}` : "",
     detailSummary(entry.details) ? `明细：${detailSummary(entry.details)}` : "",
   ].filter(Boolean).join("\n")).join("\n\n");
 }
@@ -8184,7 +8187,7 @@ function ActionLogPage({ payload, onRefresh }: { payload: ActionLogPayload | nul
         <div className="action-log-filters">
           <label>
             <span>关键词</span>
-            <input value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="搜动作、对象、操作者、明细" />
+            <input value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="搜动作、对象、操作者、来源 IP、明细" />
           </label>
           <label>
             <span>对象类型</span>
@@ -8223,6 +8226,7 @@ function ActionLogPage({ payload, onRefresh }: { payload: ActionLogPayload | nul
               <div className="action-log-meta">
                 <span>{entry.actorName || "系统"}</span>
                 <small>{entry.actorRole || "未知角色"}</small>
+                <small>来源 IP：{entry.clientIp || "—"}</small>
                 <small>{formatDateTime(entry.createdAt)}</small>
               </div>
             </article>

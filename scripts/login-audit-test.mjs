@@ -20,6 +20,10 @@ const getIp = (peer, forwarded) => loginRequestMetadata({
 try {
   assert.equal(getIp("192.0.2.75", "198.51.100.6"), "192.0.2.75");
   assert.equal(getIp("127.0.0.1", "198.51.100.6, 203.0.113.44, 192.0.2.8"), "203.0.113.44");
+  assert.equal(getIp("::ffff:127.0.0.1", "2001:0db8:0:0::3, ::ffff:c000:208"), "2001:db8::3");
+  assert.equal(getIp("127.0.0.1", "203.0.113.44, invalid, 192.0.2.8"), "");
+  assert.equal(getIp("127.0.0.1", "192.0.2.8"), "");
+  assert.equal(getIp("127.0.0.1", ""), "");
 
   let time = Date.parse("2027-01-01T00:00:00+08:00");
   const file = join(work, "quarter.sqlite");
@@ -96,10 +100,10 @@ try {
     return { status: response.status, data: await response.json() };
   }
   assert.equal((await call("/api/login", { body: { code: disabledCode } })).status, 401);
-  assert.equal((await call("/api/login-audit", { token: disabledCode })).status, 403);
+  assert.equal((await call("/api/login-audit", { token: disabledCode })).status, 401);
   const oldWebSession = createSessionToken({ id: "system", username: "system", role: "admin" }, secret);
-  assert.equal((await call("/api/login-audit", { token: oldWebSession })).status, 403);
-  assert.equal((await call("/api/login-audit")).status, 403);
+  assert.equal((await call("/api/login-audit", { token: oldWebSession })).status, 401);
+  assert.equal((await call("/api/login-audit")).status, 401);
   assert.equal((await call("/api/login", { rawBody: '{"password":' })).status, 400);
   assert.equal((await call("/api/login", { body: { username: "test-admin", password: "never-include-this-password" } })).status, 401);
   assert.equal((await call("/api/login", { body: { username: "unknown-test-account", password: "not-valid" } })).status, 401);
@@ -137,14 +141,18 @@ try {
   const route = `/api/users/${direct.data.user.id}/display-name`;
   assert.equal((await call(route, { token: operator.data.token, method: "PATCH", body: { displayName: "越权" } })).status, 403);
   assert.equal((await call(route, { token: admin.token, method: "PATCH", body: { displayName: " " } })).status, 400);
-  const renamed = await call(route, { token: admin.token, method: "PATCH", body: { displayName: "  报表运营  " } });
+  const renamed = await call(route, { token: admin.token, method: "PATCH", body: { displayName: "  报表运营  " },
+    headers: { "X-Forwarded-For": "198.51.100.6, 203.0.113.44, 192.0.2.8", "X-Real-IP": "198.51.100.3" },
+  });
   assert.equal(renamed.status, 200);
   assert.equal(renamed.data.user.displayName, "报表运营");
   assert.equal(renamed.data.user.username, "report-operator");
   assert.deepEqual(renamed.data.user.permissions, direct.data.user.permissions);
   assert.equal((await call("/api/me", { token: operator.data.token })).data.user.displayName, "报表运营");
-  assert.ok((await call("/api/action-log", { token: admin.token })).data.entries.some(item =>
-    item.action === "修改用户显示名称" && item.details.previousDisplayName === "原姓名"));
+  const renamedLog = (await call("/api/action-log", { token: admin.token })).data.entries.find(item =>
+    item.action === "修改用户显示名称" && item.details.previousDisplayName === "原姓名");
+  assert.equal(renamedLog?.clientIp, event.clientIp);
+  assert.equal((await call("/api/action-log", { token: operator.data.token })).status, 403);
 
   const watermarkRoute = "/api/settings/report-watermark";
   assert.equal((await call("/api/me", { token: operator.data.token })).data.reportWatermarkEnabled, false);
@@ -152,11 +160,23 @@ try {
   assert.equal((await call(watermarkRoute, { token: admin.token, method: "PATCH", body: { enabled: "true" } })).status, 400);
   assert.equal((await call(watermarkRoute, { token: admin.token, method: "PATCH", body: { enabled: true } })).data.enabled, true);
   assert.equal((await call("/api/me", { token: operator.data.token })).data.reportWatermarkEnabled, true);
+  const watermarkLog = (await call("/api/action-log", { token: admin.token })).data.entries.find(item => item.action === "设置报表水印");
+  assert.equal(watermarkLog?.clientIp, "", "A local operation with no forwarded source has no customer IP");
   assert.equal((await call("/api/me")).data.reportWatermarkEnabled, false);
   assert.equal((await call("/api/me/preferences", {
     token: operator.data.token, method: "PATCH", body: { locale: "en-US" },
   })).status, 200);
   assert.equal((await call("/api/me", { token: operator.data.token })).data.reportWatermarkEnabled, true);
+
+  const parallelRequests = [["IP test one", "203.0.113.41"], ["IP test two", "2001:db8::42"]];
+  const createdCategories = await Promise.all(parallelRequests.map(([name, clientIp]) => call("/api/quick-nav/categories", {
+    token: admin.token, body: { name }, headers: { "X-Forwarded-For": `${clientIp}, 192.0.2.8` },
+  })));
+  assert(createdCategories.every(item => item.status === 201));
+  const actionEntries = (await call("/api/action-log", { token: admin.token })).data.entries;
+  for (const [name, ip] of parallelRequests) assert.equal(actionEntries.find(item => item.targetName === name)?.clientIp, ip);
+  const persistedActions = JSON.parse(readFileSync(join(cacheDir, "action-log.json"), "utf8"));
+  assert.equal(persistedActions.entries.find(item => item.targetName === "IP test two")?.clientIp, "2001:db8::42");
 
   const credentials = { username: "test-admin", password: "synthetic-admin-test-password" };
   const collectorHeaders = { "X-Client": "tongzhou-zhishu", "X-Forwarded-For": "203.0.113.79" };

@@ -115,7 +115,7 @@ export function LoginAuditPanel() {
                     <dt>节点编号</dt><dd>{entry.nodeId || "—"}</dd>
                     <dt>电脑名称</dt><dd>{entry.nodeHostname || "—"}</dd>
                   </> : null}
-                  <dt>连接 IP</dt><dd>{entry.peerIp || "—"}</dd>
+                  <dt>直连对端 IP</dt><dd>{entry.peerIp || "—"}</dd>
                   <dt>访问来源</dt><dd>{entry.origin || "—"}</dd>
                   <dt>客户端</dt><dd>{entry.userAgent || "—"}</dd>
                   <dt>HTTP 状态</dt><dd>{entry.httpStatus}</dd>

@@ -1,4 +1,5 @@
 import { hasPermission } from "./access-control.js";
+import { normalizeIpAddress } from "./client-ip.js";
 
 const TERMINAL_STATUSES = new Set(["completed", "cancelled", "rejected"]);
 const CORE_SYNC_EVENT_TYPES = new Set(["core.projection", "core.oem_projection"]);
@@ -51,10 +52,6 @@ function readBody(req) {
     });
     req.on("error", reject);
   });
-}
-
-function clientIp(req) {
-  return String(req.headers["x-forwarded-for"] || req.socket?.remoteAddress || "").split(",")[0].trim();
 }
 
 function text(value, max = 2_000) {
@@ -217,6 +214,7 @@ export function createMobileAdminApi({
   business = {},
   authenticateCredentials,
   recordLogin = () => {},
+  requestClientIp = req => normalizeIpAddress(req.socket?.remoteAddress) || "unknown",
   issueToken,
   resolveAuth,
   appendActionLog = () => {},
@@ -233,7 +231,7 @@ export function createMobileAdminApi({
   function assertLoginRate(req, username) {
     const now = Date.now();
     for (const [key, entry] of loginAttempts) if (now - entry.startedAt > 15 * 60_000) loginAttempts.delete(key);
-    const key = `${clientIp(req)}:${text(username, 120).toLowerCase()}`;
+    const key = `${requestClientIp(req)}:${text(username, 120).toLowerCase()}`;
     const entry = loginAttempts.get(key) || { count: 0, startedAt: now };
     if (entry.count >= 10) throw Object.assign(new Error("登录尝试过于频繁，请稍后再试。"), { statusCode: 429, code: "login_rate_limited" });
     loginAttempts.set(key, { ...entry, count: entry.count + 1 });

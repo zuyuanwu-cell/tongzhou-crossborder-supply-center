@@ -51,6 +51,7 @@ async function jsonRequest(path, { token = "", method = "GET", body } = {}) {
   const response = await fetch(`${baseUrl}${path}`, {
     method,
     headers: {
+      "X-Forwarded-For": "203.0.113.80",
       ...(body ? { "Content-Type": "application/json" } : {}),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
@@ -98,7 +99,7 @@ try {
   assert.deepEqual(new Set(audit.payload.entries.map(entry => entry.reason)), new Set([
     "authenticated", "invalid_credentials", "access_code_disabled",
   ]));
-  assert.ok(audit.payload.entries.every(entry => entry.clientIp && entry.id));
+  assert.ok(audit.payload.entries.every(entry => entry.clientIp === "203.0.113.80" && entry.id));
 
   const webTokenRejected = await jsonRequest("/api/mobile-admin/v1/session", { token: setup.payload.token });
   assert.equal(webTokenRejected.response.status, 401, "网页令牌不能调用中台移动接口");

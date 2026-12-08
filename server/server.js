@@ -1,4 +1,6 @@
 import http from "node:http";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { normalizeIpAddress } from "./client-ip.js";
 import { Worker } from "node:worker_threads";
 import { createReadStream, mkdirSync, readFileSync, existsSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
@@ -609,7 +611,11 @@ const catalogShareStore = await createCatalogShareStore({ path: resolve(cacheDir
 const loginSourceThrottle = createRequestThrottle({ limit: 40, windowMs: 60_000 });
 const loginAccountThrottle = createRequestThrottle({ limit: 8, windowMs: 10 * 60_000 });
 const applicationThrottle = createRequestThrottle({ limit: 6, windowMs: 15 * 60_000 });
-const safeClientIp = req => loginAudit.requestMetadata(req).clientIp || "unknown";
+const actionLogRequest = new AsyncLocalStorage();
+const safeClientIp = req => {
+  const { clientIp, peerIp } = loginAudit.requestIp(req);
+  return clientIp || peerIp || "unknown";
+};
 const catalogShareApi = createCatalogShareApi({
   store: catalogShareStore, getAuth, listProducts: () => cachedProducts.catalog || [],
   parseBody: parseRequestBody, sendJson, logAction: appendActionLog, clientIp: safeClientIp,
@@ -901,6 +907,7 @@ const mobileAdminApi = createMobileAdminApi({
   business: mobileAdminBusiness,
   authenticateCredentials: (username, password) => authenticateLocalUser(cachedUsers.users || [], username, password, cachedUsers.roles),
   recordLogin: (req, data) => recordLoginEvent(req, "mobile_admin", data),
+  requestClientIp: safeClientIp,
   generateDispatchDocuments: (shipment) => stockupDispatchDocumentService.generate(stockupShipmentWithProductImages(shipment)),
   issueToken: (user) => createSessionToken(user, mobileAdminSessionSecret, 12 * 60 * 60 * 1000, cachedUsers.roles, { audience: "mobile-admin" }),
   resolveAuth: (req) => {
@@ -1323,6 +1330,7 @@ function normalizeActionLog(input = {}) {
         actorId: String(entry.actorId || "").trim(),
         actorName: String(entry.actorName || "").trim(),
         actorRole: String(entry.actorRole || "").trim(),
+        clientIp: normalizeIpAddress(entry.clientIp),
         details: sanitizeActionLogDetails(entry.details || {}),
       }))
       .filter((entry) => entry.action)
@@ -1342,6 +1350,7 @@ function appendActionLog(auth, action, targetType, targetName, details = {}) {
     actorId: String(actor.id || "").trim(),
     actorName: String(actor.displayName || actor.username || auth?.role || "system").trim(),
     actorRole: String(actor.roleLabel || auth?.role || actor.role || "").trim(),
+    clientIp: actionLogRequest.getStore()?.clientIp || "",
     details: sanitizeActionLogDetails(details),
   };
   cachedActionLog = normalizeActionLog({
@@ -1354,19 +1363,6 @@ function appendActionLog(auth, action, targetType, targetName, details = {}) {
 
 function publicActionLog() {
   return normalizeActionLog(cachedActionLog);
-}
-
-function requestClientIp(req) {
-  const forwardedFor = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim();
-  const candidate = forwardedFor ||
-    String(req.headers["x-real-ip"] || "").trim() ||
-    String(req.headers["cf-connecting-ip"] || "").trim() ||
-    String(req.socket?.remoteAddress || "").trim();
-  return candidate.replace(/^::ffff:/, "") || "unknown";
-}
-
-function requestUserAgent(req) {
-  return String(req.headers["user-agent"] || "").replace(/\s+/g, " ").trim().slice(0, 160);
 }
 
 function recordLoginEvent(req, channel, event) {
@@ -9986,7 +9982,16 @@ if (warehouseConnectionBindingMigration.changed) {
   console.info(`[warehouse-binding] normalized ${warehouseConnectionBindingMigration.changedCount} stored warehouse connections`);
 }
 
-const server = http.createServer(async (req, res) => {
+const server = http.createServer((req, res) => {
+  const { clientIp } = loginAudit.requestIp(req);
+  const audit = { clientIp };
+  const clearAudit = () => { audit.clientIp = ""; };
+  res.once("finish", clearAudit);
+  res.once("close", clearAudit);
+  return actionLogRequest.run(audit, () => handleRequest(req, res));
+});
+
+async function handleRequest(req, res) {
   let maintenanceRequest = null;
   try {
     res.requestAcceptEncoding = req.headers["accept-encoding"] || "";
@@ -12372,6 +12377,7 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 403, { ok: false, message: "当前账号没有操作日志权限。" });
         return;
       }
+      res.setHeader("Cache-Control", "no-store");
       sendJson(res, 200, publicActionLog());
       return;
     }
@@ -16713,7 +16719,7 @@ const server = http.createServer(async (req, res) => {
   } finally {
     maintenanceRequest?.release?.();
   }
-});
+}
 
 server.listen(port, () => {
   console.log(`Tongzhou API server listening on http://localhost:${port}`);

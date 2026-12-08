@@ -812,6 +812,7 @@ export type ActionLogEntry = {
   actorId: string;
   actorName: string;
   actorRole: string;
+  clientIp?: string;
   details?: Record<string, unknown>;
 };
 

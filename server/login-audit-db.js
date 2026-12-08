@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { isIP } from "node:net";
+import { createTrustedProxySet, normalizeIpAddress, resolveRequestIp } from "./client-ip.js";
 import { dirname } from "node:path";
 import initSqlJs from "sql.js";
 import { createPersistScheduler } from "./sqljs-persist-scheduler.js";
@@ -20,17 +20,8 @@ function text(value, max = 160) {
   return String(value ?? "").replace(/[\x00-\x1F\x7F]/g, " ").trim().slice(0, max);
 }
 
-function ipAddress(value) {
-  const candidate = text(value, 64).replace(/^::ffff:/i, "").split("%")[0];
-  return isIP(candidate) ? candidate : "";
-}
-
 export function loginRequestMetadata(req, trustedProxies) {
-  const peerIp = ipAddress(req.socket?.remoteAddress);
-  const forwarded = trustedProxies.has(peerIp)
-    ? String(req.headers["x-forwarded-for"] || "").split(",").slice(-16).map(ipAddress).filter(Boolean)
-    : [];
-  const clientIp = [...forwarded].reverse().find(address => !trustedProxies.has(address)) || peerIp;
+  const { clientIp, peerIp } = resolveRequestIp(req, trustedProxies);
   let origin = "";
   try {
     const parsed = new URL(String(req.headers.origin || req.headers.referer || ""));
@@ -60,7 +51,7 @@ function legacyEvent(entry) {
     at, channel: mobile ? "mobile_admin" : method === "setup_admin" ? "setup" : "web",
     username: entry.targetName, userId: entry.actorId, displayName: entry.actorName, role: entry.actorRole,
     outcome: "success", reason: "legacy_success", httpStatus: 200,
-    clientIp: ipAddress(entry.details.loginIp || entry.details.ipAddress),
+    clientIp: normalizeIpAddress(entry.clientIp || entry.details.loginIp || entry.details.ipAddress),
     userAgent: entry.details.userAgent,
   };
 }
@@ -71,7 +62,7 @@ export async function initLoginAuditStore(dbPath, {
   const Sql = await initSqlJs();
   mkdirSync(dirname(dbPath), { recursive: true });
   const db = existsSync(dbPath) ? new Sql.Database(readFileSync(dbPath)) : new Sql.Database();
-  const trust = new Set(["127.0.0.1", "::1", ...String(trustedProxies).split(",").map(ipAddress).filter(Boolean)]);
+  const trust = createTrustedProxySet(trustedProxies);
   const retain = Number.isInteger(retentionQuarters) ? Math.min(12, Math.max(1, retentionQuarters)) : 1;
   db.run([
     "CREATE TABLE IF NOT EXISTS login_events (",
@@ -201,7 +192,8 @@ export async function initLoginAuditStore(dbPath, {
       statement.bind([...args, QUERY_LIMIT, (currentPage - 1) * QUERY_LIMIT]);
       while (statement.step()) {
         const row = statement.getAsObject();
-        entries.push({ ...row, at: new Date(row.at).toISOString() });
+        const clientIp = normalizeIpAddress(row.clientIp);
+        entries.push({ ...row, clientIp: trust.has(clientIp) ? "" : clientIp, at: new Date(row.at).toISOString() });
       }
     } finally {
       statement.free();
@@ -218,6 +210,6 @@ export async function initLoginAuditStore(dbPath, {
   }
 
   return { record, linkCollectorNode, list, reviewEntries, importedIds, cleanQuarter, flush: disk.flush,
-    requestMetadata: req => loginRequestMetadata(req, trust),
+    requestIp: req => resolveRequestIp(req, trust),
   };
 }
