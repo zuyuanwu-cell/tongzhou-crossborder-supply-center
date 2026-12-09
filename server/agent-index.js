@@ -1756,6 +1756,10 @@ export function createAgentIndexLayer({
     };
   }
 
+  function getResource(type, id, auth) {
+    return collectType(type, auth).records.find((item) => item.id === id);
+  }
+
   async function handle(req, res, url) {
     const isDiscovery = url.pathname === "/.well-known/agent-index.json";
     const isAgentApi = url.pathname.startsWith("/api/agent/");
@@ -1826,7 +1830,7 @@ export function createAgentIndexLayer({
       if (detailMatch) {
         const type = decodeURIComponent(detailMatch[1]);
         const id = decodeURIComponent(detailMatch[2]);
-        const record = collectType(type, auth).records.find((item) => item.id === id);
+        const record = getResource(type, id, auth);
         if (!record) throw new AgentIndexError(404, "Agent 记录不存在或当前用户不可见。");
         sendJson(res, 200, {
           ok: true,
@@ -1868,6 +1872,7 @@ export function createAgentIndexLayer({
     handle,
     manifest,
     coverage,
+    getResource,
     queryResources({ types = [], q = "", limit = 50 } = {}, auth) {
       const requested = Array.isArray(types) ? types : String(types || "").split(",");
       const accessibleTypes = [...new Set(requested.map(text).filter((type) => TYPE_DEFINITIONS[type] && canAccess(TYPE_DEFINITIONS[type], auth)))];

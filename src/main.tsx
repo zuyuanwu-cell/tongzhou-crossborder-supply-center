@@ -8250,11 +8250,16 @@ function AgentApiAccessPage({ currentUser }: { currentUser: AuthUser }) {
   const [expiresInDays, setExpiresInDays] = React.useState(90);
   const [allowStockupDrafts, setAllowStockupDrafts] = React.useState(false);
   const [allowPackingDrafts, setAllowPackingDrafts] = React.useState(false);
+  const [keyType, setKeyType] = React.useState<"api" | "mcp">("api");
+  const canUseMcp = currentUser.role === "admin";
+  const creatingMcpKey = canUseMcp && keyType === "mcp";
   const canImportPacking = (["stockup_execution_update", "stockup_execution_manage", "stockup_workflow_manage", "stockup_shipment_update"] as const)
     .some((permission) => hasUserPermission(currentUser, permission));
   const [newApiKey, setNewApiKey] = React.useState("");
   const manifestUrl = new URL(resolveApiUrl("/api/agent/manifest"), window.location.href).toString();
   const openApiUrl = new URL(resolveApiUrl("/api/agent/openapi.json"), window.location.href).toString();
+  const mcpUrl = new URL(resolveApiUrl("/api/agent/mcp"), window.location.href).toString();
+  const mcpConfig = `[mcp_servers.tongzhou]\nurl = ${JSON.stringify(mcpUrl)}\nbearer_token_env_var = "TONGZHOU_MCP_TOKEN"`;
   const apiBaseUrl = manifestUrl.replace(/\/api\/agent\/manifest$/, "");
   const domesticInventoryCurlExample = `curl "${apiBaseUrl}/api/agent/search?q=<SKU>&types=domestic_inventory_balance,domestic_inventory_lot,domestic_inventory_movement" -H "Authorization: Bearer <YOUR_API_KEY>"`;
   const agentConfig = `TONGZHOU_AGENT_BASE_URL=${apiBaseUrl}\nTONGZHOU_AGENT_TOKEN=<YOUR_API_KEY>`;
@@ -8290,9 +8295,11 @@ function AgentApiAccessPage({ currentUser }: { currentUser: AuthUser }) {
     setError("");
     setNotice("");
     try {
-      const scopes = ["agent:read"];
-      if (allowStockupDrafts) scopes.push("stockup_request_draft_create");
-      if (canImportPacking && allowPackingDrafts) scopes.push("stockup_packing_draft_write");
+      const scopes = creatingMcpKey ? ["mcp:read"] : [
+        "agent:read",
+        ...(allowStockupDrafts ? ["stockup_request_draft_create"] : []),
+        ...(canImportPacking && allowPackingDrafts ? ["stockup_packing_draft_write"] : []),
+      ];
       const payload = await createAgentApiKey({ name, expiresInDays, scopes });
       setNewApiKey(payload.apiKey);
       setNotice("API Key 已创建。完整密钥只显示这一次，请立即复制到 Agent 配置中。");
@@ -8376,11 +8383,20 @@ function AgentApiAccessPage({ currentUser }: { currentUser: AuthUser }) {
                 <option value={365}>365 天</option>
               </select>
             </label>
-            {hasUserPermission(currentUser, "stockup_request_create") ? <label><span>可选写入权限</span><span><input type="checkbox" checked={allowStockupDrafts} onChange={(event) => setAllowStockupDrafts(event.target.checked)} /> 仅允许创建现货备货草稿</span></label> : null}
-            {canImportPacking ? <label><span>最终发货装箱草稿</span><span><input type="checkbox" checked={allowPackingDrafts} onChange={(event) => setAllowPackingDrafts(event.target.checked)} /> 允许 Agent 保存已有备货单的装箱草稿</span></label> : null}
+            {canUseMcp ? (
+              <label>
+                <span>密钥用途</span>
+                <select value={keyType} onChange={(event) => setKeyType(event.target.value === "mcp" ? "mcp" : "api")}>
+                  <option value="api">Agent API</option>
+                  <option value="mcp">MCP 专用 · 只读</option>
+                </select>
+              </label>
+            ) : null}
+            {!creatingMcpKey && hasUserPermission(currentUser, "stockup_request_create") ? <label><span>可选写入权限</span><span><input type="checkbox" checked={allowStockupDrafts} onChange={(event) => setAllowStockupDrafts(event.target.checked)} /> 仅允许创建现货备货草稿</span></label> : null}
+            {!creatingMcpKey && canImportPacking ? <label><span>最终发货装箱草稿</span><span><input type="checkbox" checked={allowPackingDrafts} onChange={(event) => setAllowPackingDrafts(event.target.checked)} /> 允许 Agent 保存已有备货单的装箱草稿</span></label> : null}
             <button className="sync-button" type="submit" disabled={creating || !name.trim()}>
               <KeyRound size={16} />
-              {creating ? "创建中" : "创建 API Key"}
+              {creating ? "创建中" : creatingMcpKey ? "创建 MCP 密钥" : "创建 API Key"}
             </button>
           </form>
 
@@ -8416,7 +8432,7 @@ function AgentApiAccessPage({ currentUser }: { currentUser: AuthUser }) {
                   </span>
                 </div>
                 <div className="agent-key-meta">
-                  <span>Scope：{key.scopes?.join(" · ") || key.scope}</span>
+                  <span>{key.scopes?.includes("mcp:read") ? "MCP 专用 · 只读" : `Scope：${key.scopes?.join(" · ") || key.scope}`}</span>
                   <span>创建：{formatDateTime(key.createdAt)}</span>
                   <span>到期：{formatDateTime(key.expiresAt)}</span>
                   <span>最近使用：{key.lastUsedAt ? formatDateTime(key.lastUsedAt) : "尚未使用"}</span>
@@ -8433,6 +8449,25 @@ function AgentApiAccessPage({ currentUser }: { currentUser: AuthUser }) {
         </div>
 
         <div className="agent-api-docs">
+          {canUseMcp ? (
+            <section className="panel">
+              <div className="section-title-row">
+                <h3>MCP 接入</h3>
+                <span className="agent-scope-badge">仅管理员 · 只读</span>
+              </div>
+              <p className="agent-operation-note">支持通过 Streamable HTTP 查询商品、库存、备货和海外仓月报。请在密钥用途选择「MCP 专用」，再将服务地址和密钥填入客户端。</p>
+              <pre className="agent-code-block"><code>{mcpUrl}</code></pre>
+              <div className="agent-secret-actions">
+                <button className="ghost-button compact-button" type="button" onClick={() => void handleCopy(mcpUrl, "MCP 地址已复制。")}><Copy size={15} />复制地址</button>
+                <button className="ghost-button compact-button" type="button" onClick={() => void handleCopy(mcpConfig, "Codex 配置已复制。请将密钥设为 TONGZHOU_MCP_TOKEN。")}><Copy size={15} />复制 Codex 配置</button>
+              </div>
+              <details>
+                <summary>查看 Codex 配置</summary>
+                <p className="agent-operation-note">将密钥保存到 Codex 运行环境的 TONGZHOU_MCP_TOKEN 变量，再使用以下配置。</p>
+                <pre className="agent-code-block"><code>{mcpConfig}</code></pre>
+              </details>
+            </section>
+          ) : null}
           <section className="panel">
             <p className="eyebrow">Quick Start</p>
             <h3>三步接入</h3>

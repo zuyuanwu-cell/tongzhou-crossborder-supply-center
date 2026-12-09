@@ -60,7 +60,8 @@ import { authenticateLocalUser, createLocalUser, createSessionToken, jdyUserReco
 import { hasPermission, isWithinDataScope, normalizeDataScopes, projectCatalogProduct, projectProductBase, sanitizePermissionUpdate } from "./access-control.js";
 import { BUILTIN_ROLE_IDS, createUserRole, deleteUserRole, normalizeUserRoles, projectUserRoles, replaceUserRole, resolveUserRole, updateUserRole } from "./user-roles.js";
 import { createAgentIndexLayer } from "./agent-index.js";
-import { AGENT_API_KEY_SCOPES, createAgentApiKeyStore, WAREHOUSE_LIABILITY_SETTLEMENT_SCOPE } from "./agent-api-keys.js";
+import { AGENT_API_KEY_SCOPES, createAgentApiKeyStore, MCP_READ_SCOPE, WAREHOUSE_LIABILITY_SETTLEMENT_SCOPE } from "./agent-api-keys.js";
+import { createOpenCenterMcp, MCP_PATH } from "./open-center-mcp.js";
 import { createStockupPackingDraftApi } from "./stockup-packing-drafts.js";
 import { updatePackingWmsProgress } from "./stockup-packing-progress.js";
 import { initMiaoshouAutomation } from "./miaoshou-automation.js";
@@ -9688,6 +9689,34 @@ const agentIndexLayer = createAgentIndexLayer({
   sendJson,
 });
 
+const openCenterMcp = createOpenCenterMcp({
+  authenticate(req) {
+    const key = agentApiKeyStore.authenticate(bearerToken(req));
+    if (!key || key.scopes.length !== 1 || key.scopes[0] !== MCP_READ_SCOPE) return null;
+    const account = cachedUsers.users.find((user) => user.id === key.userId);
+    if (!account || account.role !== "admin" || account.status === "disabled") return { forbidden: true };
+    const auth = { role: account.role, user: publicAccessUser(account), apiKeyId: key.id };
+    return hasPermission(auth, "api_access") ? auth : { forbidden: true };
+  },
+  allowedOrigin: corsAllowedOrigin,
+  parseBody: parseRequestBody,
+  sendJson,
+  agentIndex: agentIndexLayer,
+  monthlyReport(auth, { month, warehouseId, sku, limit = 10 }) {
+    if (!hasPermission(auth, "inventory_reconciliation")) return null;
+    const { data } = monthlyConsumptionPayload(auth, { mode: "warehouse", month, warehouseId, sku });
+    return {
+      period: data.period, generatedAt: data.generatedAt, summary: data.summary, balance: data.balance,
+      metricComplete: data.metricComplete, completeness: data.completeness, coverage: data.coverage,
+      warehouseBalances: data.warehouseBalances,
+      ...(sku ? { skuRows: data.rows.slice(0, limit), totalSkuRows: data.rows.length } : {}),
+    };
+  },
+  audit(auth, name, outcome) {
+    appendActionLog(auth, "调用 MCP 工具", "mcp_tool", name, { keyId: auth.apiKeyId, outcome });
+  },
+});
+
 function hermesStockupContext(auth, { viewAll = false } = {}) {
   const dataScopes = auth?.user?.dataScopes || {};
   return {
@@ -10039,12 +10068,12 @@ async function handleRequest(req, res) {
   let maintenanceRequest = null;
   try {
     res.requestAcceptEncoding = req.headers["accept-encoding"] || "";
-    if (req.method === "OPTIONS") {
+    const url = new URL(req.url || "/", `http://${req.headers.host}`);
+    if (req.method === "OPTIONS" && url.pathname !== MCP_PATH) {
       sendJson(res, 200, { ok: true });
       return;
     }
 
-    const url = new URL(req.url || "/", `http://${req.headers.host}`);
     if (url.pathname.startsWith("/api/")) requestTiming.begin(req, res, url.pathname);
 
     if (isInternalApiPath(url.pathname) && !isInternalApiSourceAllowed(req, internalApiAllowedCidrs)) {
@@ -10065,6 +10094,11 @@ async function handleRequest(req, res) {
 
     if (await hermesModelGateway.handle(req, res, url)) return;
     if (await hermesToolGateway(req, res, url)) return;
+
+    if (url.pathname === MCP_PATH) {
+      await openCenterMcp(req, res);
+      return;
+    }
     // The general Hermes handler deliberately owns every /api/hermes/* path and
     // returns a 404 for unknown routes. Keep the partner configuration handler
     // ahead of it so the admin-only extension remains reachable.
@@ -10525,8 +10559,11 @@ async function handleRequest(req, res) {
       sendJson(res, 200, {
         ok: true,
         scope: "agent:read",
-        availableScopes: AGENT_API_KEY_SCOPES.filter((scope) =>
-          scope !== WAREHOUSE_LIABILITY_SETTLEMENT_SCOPE || canAccessWarehouseLiabilitySettlements(auth)),
+        availableScopes: [
+          ...AGENT_API_KEY_SCOPES.filter((scope) =>
+            scope !== WAREHOUSE_LIABILITY_SETTLEMENT_SCOPE || canAccessWarehouseLiabilitySettlements(auth)),
+          ...(auth.role === "admin" ? [MCP_READ_SCOPE] : []),
+        ],
         maxActiveKeys: 5,
         keys: agentApiKeyStore.listForUser(auth.user.id),
       });
@@ -10534,12 +10571,17 @@ async function handleRequest(req, res) {
     }
 
     if (url.pathname === "/api/agent-keys" && req.method === "POST") {
+      res.setHeader("Cache-Control", "no-store, max-age=0");
       const auth = getAuth(req);
       if (auth.role === "guest" || !auth.user?.id || !hasPermission(auth, "api_access")) {
         sendJson(res, 401, { ok: false, message: "创建 Agent API Key 需要先登录。" });
         return;
       }
       const payload = await parseRequestBody(req);
+      if (Array.isArray(payload.scopes) && payload.scopes.includes(MCP_READ_SCOPE) && auth.role !== "admin") {
+        sendJson(res, 403, { ok: false, message: "只有管理员可以创建 MCP 专用密钥。" });
+        return;
+      }
       if (Array.isArray(payload.scopes) && payload.scopes.includes(WAREHOUSE_LIABILITY_SETTLEMENT_SCOPE) &&
         !canAccessWarehouseLiabilitySettlements(auth)) {
         sendJson(res, 403, { ok: false, message: "当前账号没有费用核销权限。" });

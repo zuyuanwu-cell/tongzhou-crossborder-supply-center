@@ -9,6 +9,7 @@ const MAX_EXPIRY_DAYS = 365;
 const LAST_USED_WRITE_INTERVAL_MS = 60 * 1000;
 export const STOCKUP_PACKING_DRAFT_SCOPE = "stockup_packing_draft_write";
 export const WAREHOUSE_LIABILITY_SETTLEMENT_SCOPE = "warehouse_liability_settlement_write";
+export const MCP_READ_SCOPE = "mcp:read";
 export const AGENT_API_KEY_SCOPES = ["agent:read", "stockup_request_draft_create", STOCKUP_PACKING_DRAFT_SCOPE, WAREHOUSE_LIABILITY_SETTLEMENT_SCOPE];
 const ALLOWED_SCOPES = new Set(AGENT_API_KEY_SCOPES);
 
@@ -95,7 +96,13 @@ export function createAgentApiKeyStore({
       Math.min(MAX_EXPIRY_DAYS, Math.floor(Number(expiresInDays) || DEFAULT_EXPIRY_DAYS)),
     );
     const createdAt = now();
-    const safeScopes = [...new Set(["agent:read", ...(Array.isArray(scopes) ? scopes : [])].map(String).filter((scope) => ALLOWED_SCOPES.has(scope)))];
+    const requestedScopes = Array.isArray(scopes) ? scopes : [];
+    const isMcp = requestedScopes.includes(MCP_READ_SCOPE);
+    if (isMcp && requestedScopes.some((scope) => scope !== MCP_READ_SCOPE)) {
+      throw new Error("MCP 专用密钥只能授予 mcp:read。");
+    }
+    const safeScopes = isMcp ? [MCP_READ_SCOPE]
+      : [...new Set(["agent:read", ...requestedScopes.filter((scope) => ALLOWED_SCOPES.has(scope))])];
     const secret = `${KEY_PREFIX}${randomBytes(32).toString("base64url")}`;
     const record = {
       id: `ak_${randomBytes(12).toString("base64url")}`,

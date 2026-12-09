@@ -22,6 +22,18 @@ GET /api/movement-history/compare?period=month&warehouseId=<warehouse-id>&timezo
 
 完整 Key 仅在创建时显示一次，服务端只保存哈希。默认有效期 90 天，每个用户最多保留 5 个有效 Key，可随时在页面撤销。
 
+## 管理员 MCP
+
+在「API 接入」选择「MCP 专用」并创建密钥。将页面显示的 `/api/agent/mcp` 完整地址填入支持 Streamable HTTP 和自定义请求头的客户端，并设置 `Authorization: Bearer <MCP_KEY>`。适用 MCP 协议版本为 2025-11-25、2025-06-18 和 2025-03-26。
+
+Codex 可直接复制页面上的配置模板，或运行 `codex mcp add tongzhou --url <MCP_URL> --bearer-token-env-var TONGZHOU_MCP_TOKEN`。将专用密钥设置为 Codex 运行环境的 `TONGZHOU_MCP_TOKEN`。
+
+- `list_business_resource_types` 查看可查询资源。
+- `search_business_resources` 按类型与关键词搜索。用返回的记录 ID 调用 `get_business_resource`。
+- `get_overseas_warehouse_monthly_report` 读取指定月份的库存、出库、退货和覆盖情况。可指定仓库 ID 或 SKU。
+
+MCP 专用密钥仅授予 `mcp:read`。密钥撤销、过期、账号停用或失去管理员身份后，调用立即受限。操作日志记录工具名、密钥 ID 和调用结果。
+
 ## 数据读取
 
 ```text
