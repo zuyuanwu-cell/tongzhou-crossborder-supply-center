@@ -135,6 +135,7 @@ import {
   createMiaoshouOrderAliasJob,
   createQuickNavCategory,
   createQuickNavLink,
+  accessMcpKeySecret,
   createAgentApiKey,
   createRole,
   createUser,
@@ -8239,6 +8240,73 @@ function ActionLogPage({ payload, onRefresh }: { payload: ActionLogPayload | nul
   );
 }
 
+function McpKeySecretPanel({ apiKey, onClose, onKeyUpdated }: {
+  apiKey: AgentApiKey;
+  onClose: () => void;
+  onKeyUpdated: (key: AgentApiKey) => void;
+}) {
+  const [password, setPassword] = React.useState("");
+  const [existing, setExisting] = React.useState("");
+  const [secret, setSecret] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState("");
+  const [copied, setCopied] = React.useState(false);
+  const [importing, setImporting] = React.useState(!apiKey.canReveal);
+
+  async function verify(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const result = await accessMcpKeySecret(apiKey.id, { reauthPassword: password, ...(importing ? { existingApiKey: existing.trim() } : {}) });
+      setSecret(result.apiKey);
+      onKeyUpdated(result.key);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "读取 MCP 密钥失败。");
+    } finally {
+      setPassword("");
+      setExisting("");
+      setBusy(false);
+    }
+  }
+
+  async function copySecret() {
+    setError("");
+    try {
+      await copyText(secret);
+      setCopied(true);
+    } catch {
+      setError("复制失败，可选中密钥手动复制。");
+    }
+  }
+
+  return (
+    <section className="agent-secret-card agent-key-reveal" id={`mcp-secret-${apiKey.id}`} aria-label="MCP 密钥详情">
+      {secret ? <>
+        <strong>MCP 专用密钥</strong>
+        <code>{secret}</code>
+        <div className="agent-secret-actions">
+          <button className="sync-button compact-button" type="button" onClick={() => void copySecret()}><Copy size={15} />复制 MCP 密钥</button>
+          <button className="ghost-button compact-button" type="button" onClick={onClose}>隐藏密钥</button>
+          {copied ? <span role="status">已复制</span> : null}
+        </div>
+      </> : (
+        <form className="agent-key-form agent-key-reauth" onSubmit={verify}>
+          {importing ? <p>此前创建的密钥只保存了哈希。请从已配置的客户端复制原密钥后收录。</p> : null}
+          <label><span>当前管理员密码</span><input autoComplete="current-password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} maxLength={512} required disabled={busy} /></label>
+          {importing ? <label><span>已有的 MCP 密钥</span><input autoComplete="off" type="password" autoCapitalize="none" spellCheck={false} value={existing} onChange={(event) => setExisting(event.target.value)} maxLength={80} required disabled={busy} /></label> : null}
+          <div className="agent-secret-actions">
+            <button className="sync-button compact-button" disabled={busy || !password || (importing && !existing.trim())} type="submit">{busy ? "验证中" : importing ? "验证并收录" : "验证并显示"}</button>
+            <button className="ghost-button compact-button" onClick={onClose} type="button">关闭</button>
+            {error && !importing ? <button className="ghost-button compact-button" type="button" onClick={() => { setImporting(true); setError(""); }}>收录原密钥</button> : null}
+          </div>
+        </form>
+      )}
+      {error ? <div className="notice danger" role="alert">{error}</div> : null}
+    </section>
+  );
+}
+
 function AgentApiAccessPage({ currentUser }: { currentUser: AuthUser }) {
   const confirm = useConfirm();
   const [keys, setKeys] = React.useState<AgentApiKey[]>([]);
@@ -8251,11 +8319,13 @@ function AgentApiAccessPage({ currentUser }: { currentUser: AuthUser }) {
   const [allowStockupDrafts, setAllowStockupDrafts] = React.useState(false);
   const [allowPackingDrafts, setAllowPackingDrafts] = React.useState(false);
   const [keyType, setKeyType] = React.useState<"api" | "mcp">("api");
+  const [openMcpKeyId, setOpenMcpKeyId] = React.useState("");
+  const nameInput = React.useRef<HTMLInputElement>(null);
   const canUseMcp = currentUser.role === "admin";
   const creatingMcpKey = canUseMcp && keyType === "mcp";
   const canImportPacking = (["stockup_execution_update", "stockup_execution_manage", "stockup_workflow_manage", "stockup_shipment_update"] as const)
     .some((permission) => hasUserPermission(currentUser, permission));
-  const [newApiKey, setNewApiKey] = React.useState("");
+  const [newKey, setNewKey] = React.useState<{ apiKey: string; key: AgentApiKey } | null>(null);
   const manifestUrl = new URL(resolveApiUrl("/api/agent/manifest"), window.location.href).toString();
   const openApiUrl = new URL(resolveApiUrl("/api/agent/openapi.json"), window.location.href).toString();
   const mcpUrl = new URL(resolveApiUrl("/api/agent/mcp"), window.location.href).toString();
@@ -8301,8 +8371,8 @@ function AgentApiAccessPage({ currentUser }: { currentUser: AuthUser }) {
         ...(canImportPacking && allowPackingDrafts ? ["stockup_packing_draft_write"] : []),
       ];
       const payload = await createAgentApiKey({ name, expiresInDays, scopes });
-      setNewApiKey(payload.apiKey);
-      setNotice("API Key 已创建。完整密钥只显示这一次，请立即复制到 Agent 配置中。");
+      setNewKey(payload);
+      setNotice(payload.message);
       await loadKeys();
     } catch (createError) {
       setError(createError instanceof Error ? createError.message : "创建 Agent API Key 失败。");
@@ -8323,7 +8393,8 @@ function AgentApiAccessPage({ currentUser }: { currentUser: AuthUser }) {
     setError("");
     try {
       await revokeAgentApiKey(key.id);
-      if (newApiKey.startsWith(key.keyPrefix.replace("…", ""))) setNewApiKey("");
+      if (newKey?.key.id === key.id) setNewKey(null);
+      if (openMcpKeyId === key.id) setOpenMcpKeyId("");
       setNotice(`已撤销“${key.name}”。`);
       await loadKeys();
     } catch (revokeError) {
@@ -8334,6 +8405,12 @@ function AgentApiAccessPage({ currentUser }: { currentUser: AuthUser }) {
   async function handleCopy(value: string, message: string) {
     await copyText(value);
     setNotice(message);
+  }
+
+  function startMcpKey() {
+    if (name === "我的 Agent") setName("我的 MCP");
+    setKeyType("mcp");
+    nameInput.current?.focus();
   }
 
   return (
@@ -8372,7 +8449,7 @@ function AgentApiAccessPage({ currentUser }: { currentUser: AuthUser }) {
           <form className="agent-key-form" onSubmit={handleCreate}>
             <label>
               <span>Key 名称</span>
-              <input value={name} onChange={(event) => setName(event.target.value)} maxLength={60} placeholder="例如：采购助手" />
+              <input ref={nameInput} value={name} onChange={(event) => setName(event.target.value)} maxLength={60} placeholder="例如：采购助手" />
             </label>
             <label>
               <span>有效期</span>
@@ -8400,19 +8477,19 @@ function AgentApiAccessPage({ currentUser }: { currentUser: AuthUser }) {
             </button>
           </form>
 
-          {newApiKey ? (
+          {newKey ? (
             <div className="agent-secret-card" role="status">
               <div>
-                <strong>仅显示一次</strong>
+                <strong>{newKey.key.canReveal ? "MCP 专用密钥" : "仅显示一次"}</strong>
                 <span>不要截图、不要发到群聊，也不要提交到代码仓库。</span>
               </div>
-              <code>{newApiKey}</code>
+              <code>{newKey.apiKey}</code>
               <div className="agent-secret-actions">
-                <button className="sync-button" type="button" onClick={() => void handleCopy(newApiKey, "完整 API Key 已复制。")}>
+                <button className="sync-button" type="button" onClick={() => void handleCopy(newKey.apiKey, "完整 API Key 已复制。")}>
                   <Copy size={16} />
                   复制完整 Key
                 </button>
-                <button className="ghost-button" type="button" onClick={() => setNewApiKey("")}>我已保存</button>
+                <button className="ghost-button" type="button" onClick={() => setNewKey(null)}>我已保存</button>
               </div>
             </div>
           ) : null}
@@ -8438,10 +8515,22 @@ function AgentApiAccessPage({ currentUser }: { currentUser: AuthUser }) {
                   <span>最近使用：{key.lastUsedAt ? formatDateTime(key.lastUsedAt) : "尚未使用"}</span>
                 </div>
                 {key.status === "active" ? (
-                  <button className="ghost-button danger-button compact-button" type="button" onClick={() => void handleRevoke(key)}>
-                    <Trash2 size={15} />
-                    撤销
-                  </button>
+                  <div className="agent-secret-actions">
+                    {canUseMcp && key.scopes?.includes("mcp:read") ? (
+                      <button className="ghost-button compact-button" type="button" aria-expanded={openMcpKeyId === key.id}
+                        aria-controls={openMcpKeyId === key.id ? `mcp-secret-${key.id}` : undefined}
+                        onClick={() => { setNewKey(null); setOpenMcpKeyId(openMcpKeyId === key.id ? "" : key.id); }}>
+                        {key.canReveal ? "查看 / 复制" : "收录已有密钥"}
+                      </button>
+                    ) : null}
+                    <button className="ghost-button danger-button compact-button" type="button" onClick={() => void handleRevoke(key)}>
+                      <Trash2 size={15} />撤销
+                    </button>
+                  </div>
+                ) : null}
+                {canUseMcp && key.status === "active" && key.scopes?.includes("mcp:read") && openMcpKeyId === key.id ? (
+                  <McpKeySecretPanel apiKey={key} onClose={() => setOpenMcpKeyId("")}
+                    onKeyUpdated={(next) => setKeys((current) => current.map((item) => item.id === next.id ? next : item))} />
                 ) : null}
               </article>
             ))}
@@ -8455,9 +8544,10 @@ function AgentApiAccessPage({ currentUser }: { currentUser: AuthUser }) {
                 <h3>MCP 接入</h3>
                 <span className="agent-scope-badge">仅管理员 · 只读</span>
               </div>
-              <p className="agent-operation-note">支持通过 Streamable HTTP 查询商品、库存、备货和海外仓月报。请在密钥用途选择「MCP 专用」，再将服务地址和密钥填入客户端。</p>
+              <p className="agent-operation-note">支持通过 Streamable HTTP 查询商品、库存、备货和海外仓月报。管理员创建密钥数量不限，验证密码后可在列表中查看和复制。</p>
               <pre className="agent-code-block"><code>{mcpUrl}</code></pre>
               <div className="agent-secret-actions">
+                <button className="sync-button compact-button" type="button" onClick={startMcpKey}><KeyRound size={15} />新建 MCP 密钥</button>
                 <button className="ghost-button compact-button" type="button" onClick={() => void handleCopy(mcpUrl, "MCP 地址已复制。")}><Copy size={15} />复制地址</button>
                 <button className="ghost-button compact-button" type="button" onClick={() => void handleCopy(mcpConfig, "Codex 配置已复制。请将密钥设为 TONGZHOU_MCP_TOKEN。")}><Copy size={15} />复制 Codex 配置</button>
               </div>

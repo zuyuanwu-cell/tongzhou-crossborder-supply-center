@@ -11298,6 +11298,20 @@ h3 {
   background: rgba(0, 0, 0, 0.28);
 }
 
+.agent-key-reveal {
+  grid-column: 1 / -1;
+  margin-bottom: 0;
+}
+
+.agent-key-reauth {
+  grid-template-columns: minmax(0, 1fr);
+  margin-bottom: 0;
+}
+
+.agent-key-reauth p {
+  margin: 0;
+}
+
 .agent-key-list {
   display: grid;
   gap: 10px;

@@ -20,11 +20,15 @@ GET /api/movement-history/compare?period=month&warehouseId=<warehouse-id>&timezo
 
 该操作返回动销状态变化、理论期末库存、实际期末库存和 SKU 差异，OpenAPI `operationId` 为 `compareMovementAndInventory`。非管理员 Key 返回 `401`。
 
-完整 Key 仅在创建时显示一次，服务端只保存哈希。默认有效期 90 天，每个用户最多保留 5 个有效 Key，可随时在页面撤销。
+普通 Agent API Key 的完整内容仅在创建时显示一次，服务端保存哈希。密钥默认有效期 90 天，可随时撤销。普通账号最多保留 5 个有效密钥，管理员可按需创建。
 
 ## 管理员 MCP
 
-在「API 接入」选择「MCP 专用」并创建密钥。将页面显示的 `/api/agent/mcp` 完整地址填入支持 Streamable HTTP 和自定义请求头的客户端，并设置 `Authorization: Bearer <MCP_KEY>`。适用 MCP 协议版本为 2025-11-25、2025-06-18 和 2025-03-26。
+在「API 接入 → MCP 接入」点击「新建 MCP 密钥」。将页面显示的 `/api/agent/mcp` 完整地址填入支持 Streamable HTTP 和自定义请求头的客户端，并设置 `Authorization: Bearer <MCP_KEY>`。适用 MCP 协议版本为 2025-11-25、2025-06-18 和 2025-03-26。
+
+有效 MCP 密钥可由所属管理员验证账号密码后查看和复制。旧记录仅保存哈希，持有原密钥时可选择「收录已有密钥」。撤销密钥时同时删除可恢复的密文。查看和收录都会写入操作日志。
+
+服务端使用 AES-256-GCM 加密可恢复内容。可配置独立的 `MCP_CREDENTIAL_ENCRYPTION_KEY`，默认从会话密钥派生。部署、恢复或迁移时需保留当前使用的加密配置。
 
 Codex 可直接复制页面上的配置模板，或运行 `codex mcp add tongzhou --url <MCP_URL> --bearer-token-env-var TONGZHOU_MCP_TOKEN`。将专用密钥设置为 Codex 运行环境的 `TONGZHOU_MCP_TOKEN`。
 

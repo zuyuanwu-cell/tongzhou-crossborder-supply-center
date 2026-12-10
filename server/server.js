@@ -60,7 +60,7 @@ import { authenticateLocalUser, createLocalUser, createSessionToken, jdyUserReco
 import { hasPermission, isWithinDataScope, normalizeDataScopes, projectCatalogProduct, projectProductBase, sanitizePermissionUpdate } from "./access-control.js";
 import { BUILTIN_ROLE_IDS, createUserRole, deleteUserRole, normalizeUserRoles, projectUserRoles, replaceUserRole, resolveUserRole, updateUserRole } from "./user-roles.js";
 import { createAgentIndexLayer } from "./agent-index.js";
-import { AGENT_API_KEY_SCOPES, createAgentApiKeyStore, MCP_READ_SCOPE, WAREHOUSE_LIABILITY_SETTLEMENT_SCOPE } from "./agent-api-keys.js";
+import { AGENT_API_KEY_SCOPES, createAgentApiKeyStore, MAX_ACTIVE_KEYS_PER_USER, MCP_READ_SCOPE, WAREHOUSE_LIABILITY_SETTLEMENT_SCOPE } from "./agent-api-keys.js";
 import { createOpenCenterMcp, MCP_PATH } from "./open-center-mcp.js";
 import { createStockupPackingDraftApi } from "./stockup-packing-drafts.js";
 import { updatePackingWmsProgress } from "./stockup-packing-progress.js";
@@ -869,7 +869,10 @@ const collaborationBridgeApi = createCollaborationBridgeApi({
   canPublishTasks: (auth) => hasPermission(auth, "collaboration_task_publish") || (hasPermission(auth, "operations") && hasPermission(auth, "domestic_inventory_manage")),
   appendActionLog,
 });
-const agentApiKeyStore = createAgentApiKeyStore({ cacheDir });
+const agentApiKeyStore = createAgentApiKeyStore({
+  cacheDir,
+  mcpEncryptionSecret: process.env.MCP_CREDENTIAL_ENCRYPTION_KEY || sessionSecret,
+});
 let outsourcingRefreshStartedAt = "";
 let outsourcingRefreshError = "";
 let lastAutoSyncAt = "";
@@ -4307,12 +4310,12 @@ function systemBackupAdmin(req, res) {
   return auth;
 }
 
-const systemBackupReauthFailures = new Map();
+const passwordReauthFailures = new Map();
 
-function reauthenticateSystemBackupAdmin(auth, password) {
+function reauthenticateAccountPassword(auth, password) {
   const key = String(auth?.user?.id || "");
   const now = Date.now();
-  const previous = systemBackupReauthFailures.get(key);
+  const previous = passwordReauthFailures.get(key);
   if (previous?.blockedUntil > now) {
     throw Object.assign(new Error("管理员密码连续校验失败，请 15 分钟后重试。"), { statusCode: 429 });
   }
@@ -4324,16 +4327,16 @@ function reauthenticateSystemBackupAdmin(auth, password) {
     const recent = previous && now - previous.startedAt < 15 * 60_000 ? previous : { count: 0, startedAt: now, blockedUntil: 0 };
     recent.count += 1;
     if (recent.count >= 5) recent.blockedUntil = now + 15 * 60_000;
-    systemBackupReauthFailures.set(key, recent);
+    passwordReauthFailures.set(key, recent);
     throw Object.assign(new Error("管理员密码校验失败。"), { statusCode: 401 });
   }
-  systemBackupReauthFailures.delete(key);
+  passwordReauthFailures.delete(key);
   return user;
 }
 
 function reauthenticateHermesAction(auth, password) {
   if (!auth?.user?.id || ["system", "legacy-internal"].includes(auth.user.id)) return false;
-  reauthenticateSystemBackupAdmin(auth, password);
+  reauthenticateAccountPassword(auth, password);
   return true;
 }
 
@@ -10145,7 +10148,7 @@ async function handleRequest(req, res) {
       const auth = systemBackupAdmin(req, res);
       if (!auth) return;
       const payload = await parseRequestBody(req, 32 * 1024);
-      reauthenticateSystemBackupAdmin(auth, payload.reauthPassword);
+      reauthenticateAccountPassword(auth, payload.reauthPassword);
       const password = Buffer.from(String(payload.packagePassword || ""), "utf8");
       try {
         if (password.length < 12 || password.length > 1024) {
@@ -10207,7 +10210,7 @@ async function handleRequest(req, res) {
       const auth = systemBackupAdmin(req, res);
       if (!auth) return;
       const payload = await parseRequestBody(req, 32 * 1024);
-      reauthenticateSystemBackupAdmin(auth, payload.reauthPassword);
+      reauthenticateAccountPassword(auth, payload.reauthPassword);
       const password = Buffer.from(String(payload.packagePassword || ""), "utf8");
       try {
         if (password.length < 12 || password.length > 1024) {
@@ -10247,7 +10250,7 @@ async function handleRequest(req, res) {
       const auth = systemBackupAdmin(req, res);
       if (!auth) return;
       const payload = await parseRequestBody(req, 8 * 1024);
-      reauthenticateSystemBackupAdmin(auth, payload.reauthPassword);
+      reauthenticateAccountPassword(auth, payload.reauthPassword);
       if (String(payload.confirmation || "").trim() !== "确认恢复") {
         sendJson(res, 400, { ok: false, message: "请输入“确认恢复”后再执行。" });
         return;
@@ -10551,6 +10554,7 @@ async function handleRequest(req, res) {
     }
 
     if (url.pathname === "/api/agent-keys" && req.method === "GET") {
+      res.setHeader("Cache-Control", "no-store, max-age=0");
       const auth = getAuth(req);
       if (auth.role === "guest" || !auth.user?.id || !hasPermission(auth, "api_access")) {
         sendJson(res, 401, { ok: false, message: "查看 Agent API Key 需要先登录。" });
@@ -10564,7 +10568,7 @@ async function handleRequest(req, res) {
             scope !== WAREHOUSE_LIABILITY_SETTLEMENT_SCOPE || canAccessWarehouseLiabilitySettlements(auth)),
           ...(auth.role === "admin" ? [MCP_READ_SCOPE] : []),
         ],
-        maxActiveKeys: 5,
+        maxActiveKeys: auth.role === "admin" ? null : MAX_ACTIVE_KEYS_PER_USER,
         keys: agentApiKeyStore.listForUser(auth.user.id),
       });
       return;
@@ -10592,6 +10596,7 @@ async function handleRequest(req, res) {
         created = agentApiKeyStore.create({
           userId: auth.user.id,
           name: payload.name,
+          unlimited: auth.role === "admin",
           expiresInDays: payload.expiresInDays,
           scopes: Array.isArray(payload.scopes) ? payload.scopes : ["agent:read"],
         });
@@ -10609,8 +10614,47 @@ async function handleRequest(req, res) {
         ok: true,
         apiKey: created.apiKey,
         key: created.key,
-        message: "请立即复制此 API Key；关闭后无法再次查看完整内容。",
+        message: created.key.canReveal ? "MCP 密钥已创建，可在列表中验证密码后查看。" : "请立即复制此 API Key；关闭后无法再次查看完整内容。",
       });
+      return;
+    }
+
+    const mcpKeySecretMatch = url.pathname.match(/^\/api\/agent-keys\/(ak_[A-Za-z0-9_-]+)\/secret$/);
+    if (mcpKeySecretMatch && req.method === "POST") {
+      res.setHeader("Cache-Control", "no-store, max-age=0");
+      const auth = getAuth(req);
+      if (auth.role !== "admin" || !auth.user?.id || !hasPermission(auth, "api_access")) {
+        sendJson(res, auth.role === "guest" ? 401 : 403, { ok: false, message: "请使用管理员账户登录后查看 MCP 密钥。" });
+        return;
+      }
+      let payload;
+      try {
+        payload = await parseRequestBody(req, 4096);
+      } catch (error) {
+        sendJson(res, error.statusCode === 413 ? 413 : 400, { ok: false, message: "无法读取密钥验证请求。" });
+        return;
+      }
+      if (typeof payload?.reauthPassword !== "string" || !payload.reauthPassword) {
+        sendJson(res, 400, { ok: false, message: "请输入当前管理员密码。" });
+        return;
+      }
+      const id = mcpKeySecretMatch[1];
+      reauthenticateAccountPassword(auth, payload.reauthPassword);
+      const result = agentApiKeyStore.accessMcpSecret({ userId: auth.user.id, id, existingApiKey: payload.existingApiKey });
+      const failures = {
+        not_found: [404, "MCP 密钥不存在。"],
+        inactive: [409, "密钥已过期或撤销。"],
+        legacy: [409, "此密钥仅保存了哈希。可从客户端复制原密钥后收录。"],
+        mismatch: [400, "输入的原密钥与此记录不匹配。"],
+        unavailable: [503, "暂时无法解密。若仍持有原密钥，可重新收录。"],
+      };
+      if (result.status !== "ok") {
+        const [status, message] = failures[result.status];
+        sendJson(res, status, { ok: false, message });
+        return;
+      }
+      appendActionLog(auth, payload.existingApiKey === undefined ? "查看 MCP 密钥" : "收录 MCP 密钥", "agent_api_key", result.key.name, { keyId: id });
+      sendJson(res, 200, { ok: true, apiKey: result.apiKey, key: result.key });
       return;
     }
 

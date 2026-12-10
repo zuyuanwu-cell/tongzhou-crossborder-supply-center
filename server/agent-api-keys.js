@@ -1,9 +1,9 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 const KEY_PREFIX = "tzai_";
-const MAX_ACTIVE_KEYS_PER_USER = 5;
+export const MAX_ACTIVE_KEYS_PER_USER = 5;
 const DEFAULT_EXPIRY_DAYS = 90;
 const MAX_EXPIRY_DAYS = 365;
 const LAST_USED_WRITE_INTERVAL_MS = 60 * 1000;
@@ -15,6 +15,26 @@ const ALLOWED_SCOPES = new Set(AGENT_API_KEY_SCOPES);
 
 function hashKey(value) {
   return createHash("sha256").update(String(value)).digest("hex");
+}
+
+function mcpSecretContext(record) {
+  return Buffer.from(JSON.stringify([record.id, record.userId, MCP_READ_SCOPE]));
+}
+
+function encryptMcpSecret(secret, key, record) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  cipher.setAAD(mcpSecretContext(record));
+  const data = Buffer.concat([cipher.update(secret, "utf8"), cipher.final()]);
+  return { iv: iv.toString("base64"), tag: cipher.getAuthTag().toString("base64"), data: data.toString("base64") };
+}
+
+function decryptMcpSecret(key, record) {
+  const { iv, tag, data } = record.encryptedMcpSecret;
+  const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(iv, "base64"));
+  decipher.setAAD(mcpSecretContext(record));
+  decipher.setAuthTag(Buffer.from(tag, "base64"));
+  return Buffer.concat([decipher.update(Buffer.from(data, "base64")), decipher.final()]).toString("utf8");
 }
 
 function readStore(path) {
@@ -44,15 +64,17 @@ function statusFor(record, now = Date.now()) {
   return "active";
 }
 
-function publicKey(record) {
+function publicKey(record, now = Date.now()) {
   const scopes = Array.isArray(record.scopes) ? record.scopes : String(record.scope || "agent:read").split(/[ ,]+/).filter(Boolean);
+  const status = statusFor(record, now);
   return {
     id: record.id,
     name: record.name,
     keyPrefix: record.keyPrefix,
     scope: scopes.join(" "),
     scopes,
-    status: statusFor(record),
+    status,
+    canReveal: status === "active" && scopes.length === 1 && scopes[0] === MCP_READ_SCOPE && Boolean(record.encryptedMcpSecret),
     createdAt: record.createdAt,
     expiresAt: record.expiresAt,
     lastUsedAt: record.lastUsedAt || "",
@@ -62,9 +84,12 @@ function publicKey(record) {
 
 export function createAgentApiKeyStore({
   cacheDir,
+  mcpEncryptionSecret,
   now = () => new Date(),
 } = {}) {
   const storePath = resolve(cacheDir, "agent-api-keys.json");
+  const encryptionKey = mcpEncryptionSecret
+    ? createHmac("sha256", mcpEncryptionSecret).update("tongzhou:mcp:credential:v1").digest() : null;
   let store = readStore(storePath);
 
   function save() {
@@ -76,17 +101,15 @@ export function createAgentApiKeyStore({
     return store.keys
       .filter((record) => record.userId === userId)
       .sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)))
-      .map(publicKey);
+      .map((record) => publicKey(record, now().getTime()));
   }
 
-  function create({ userId, name, expiresInDays = DEFAULT_EXPIRY_DAYS, scopes = ["agent:read"] }) {
+  function create({ userId, name, expiresInDays = DEFAULT_EXPIRY_DAYS, scopes = ["agent:read"], unlimited = false }) {
     const safeUserId = String(userId || "").trim();
     if (!safeUserId) throw new Error("创建 Agent API Key 缺少用户标识。");
-    const activeCount = store.keys
-      .filter((record) => record.userId === safeUserId)
-      .filter((record) => statusFor(record, now().getTime()) === "active")
-      .length;
-    if (activeCount >= MAX_ACTIVE_KEYS_PER_USER) {
+    const createdAt = now();
+    if (!unlimited && store.keys.filter((record) =>
+      record.userId === safeUserId && statusFor(record, createdAt.getTime()) === "active").length >= MAX_ACTIVE_KEYS_PER_USER) {
       throw new Error(`每个用户最多保留 ${MAX_ACTIVE_KEYS_PER_USER} 个有效 Agent API Key。`);
     }
 
@@ -95,7 +118,6 @@ export function createAgentApiKeyStore({
       1,
       Math.min(MAX_EXPIRY_DAYS, Math.floor(Number(expiresInDays) || DEFAULT_EXPIRY_DAYS)),
     );
-    const createdAt = now();
     const requestedScopes = Array.isArray(scopes) ? scopes : [];
     const isMcp = requestedScopes.includes(MCP_READ_SCOPE);
     if (isMcp && requestedScopes.some((scope) => scope !== MCP_READ_SCOPE)) {
@@ -117,12 +139,34 @@ export function createAgentApiKeyStore({
       lastUsedAt: "",
       revokedAt: "",
     };
+    if (isMcp && encryptionKey) record.encryptedMcpSecret = encryptMcpSecret(secret, encryptionKey, record);
     store.keys.unshift(record);
     save();
     return {
       apiKey: secret,
-      key: publicKey(record),
+      key: publicKey(record, createdAt.getTime()),
     };
+  }
+
+  function accessMcpSecret({ userId, id, existingApiKey }) {
+    const record = store.keys.find((entry) => entry.id === id && entry.userId === userId);
+    if (!record || publicKey(record).scope !== MCP_READ_SCOPE) return { status: "not_found" };
+    if (statusFor(record, now().getTime()) !== "active") return { status: "inactive" };
+    if (!encryptionKey) return { status: "unavailable" };
+    if (existingApiKey !== undefined) {
+      if (typeof existingApiKey !== "string" || !/^tzai_[A-Za-z0-9_-]{43}$/.test(existingApiKey) || hashKey(existingApiKey) !== record.keyHash) {
+        return { status: "mismatch" };
+      }
+      record.encryptedMcpSecret = encryptMcpSecret(existingApiKey, encryptionKey, record);
+      save();
+      return { status: "ok", apiKey: existingApiKey, key: publicKey(record, now().getTime()) };
+    }
+    if (!record.encryptedMcpSecret) return { status: "legacy" };
+    try {
+      return { status: "ok", apiKey: decryptMcpSecret(encryptionKey, record), key: publicKey(record, now().getTime()) };
+    } catch {
+      return { status: "unavailable" };
+    }
   }
 
   function authenticate(secret) {
@@ -150,6 +194,7 @@ export function createAgentApiKeyStore({
     if (!record) return null;
     if (!record.revokedAt) {
       record.revokedAt = now().toISOString();
+      delete record.encryptedMcpSecret;
       save();
     }
     return publicKey(record);
@@ -161,6 +206,7 @@ export function createAgentApiKeyStore({
     for (const record of store.keys) {
       if (record.userId !== userId || record.revokedAt) continue;
       record.revokedAt = revokedAt;
+      delete record.encryptedMcpSecret;
       changed = true;
     }
     if (changed) save();
@@ -168,6 +214,7 @@ export function createAgentApiKeyStore({
 
   return {
     authenticate,
+    accessMcpSecret,
     create,
     listForUser,
     revoke,

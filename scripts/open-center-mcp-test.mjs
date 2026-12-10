@@ -1,13 +1,14 @@
 import { setupTestAdmin } from "./support/setup-test-admin.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fetch as undiciFetch } from "undici";
 import { once } from "node:events";
 import { BUILTIN_ROLE_IDS } from "../server/user-roles.js";
+import { createAgentApiKeyStore, MCP_READ_SCOPE } from "../server/agent-api-keys.js";
 
 if (!globalThis.fetch) globalThis.fetch = undiciFetch;
 
@@ -104,6 +105,7 @@ async function main() {
     token, method: "POST", body: JSON.stringify({ name: "Agent API baseline" }), expectedStatus: 201,
   });
   const keyList = await request("/api/agent-keys", { token });
+  assert.equal(keyList.maxActiveKeys, null);
 
   const mcpPath = "/api/agent/mcp";
   function rpc(credential, method, params, expectedStatus = 200, headers = {}) {
@@ -124,7 +126,25 @@ async function main() {
     token, method: "POST", body: JSON.stringify({ name: "MCP integration", scopes: ["mcp:read"] }), expectedStatus: 201,
   });
   assert.deepEqual(mcpKey.key.scopes, ["mcp:read"]);
+  assert.equal(mcpKey.key.canReveal, true);
   const authKey = mcpKey.apiKey;
+  const secretPath = "/api/agent-keys/" + mcpKey.key.id + "/secret";
+  const adminPassword = "synthetic-admin-test-password";
+  const readSecret = (path, session, reauthPassword, expectedStatus = 200, existingApiKey) => request(path, {
+    token: session, method: "POST", body: JSON.stringify({ reauthPassword, existingApiKey }), expectedStatus,
+  });
+  await readSecret(secretPath, authKey, adminPassword, 401);
+  await readSecret(secretPath, token, "incorrect-admin-password", 401);
+  assert.equal((await readSecret(secretPath, token, adminPassword)).apiKey, authKey);
+  await readSecret(secretPath, token, adminPassword, 400, createdKey.apiKey);
+  await readSecret("/api/agent-keys/" + createdKey.key.id + "/secret", token, adminPassword, 404);
+  const listed = await request("/api/agent-keys", { token });
+  assert.ok(listed.keys.some((key) => key.id === mcpKey.key.id && key.canReveal));
+  assert.ok(!JSON.stringify(listed).includes(authKey));
+  assert.ok(!readFileSync(join(testCacheDir, "agent-api-keys.json"), "utf8").includes(authKey));
+  for (let i = 0; i < 5; i += 1) {
+    await request("/api/agent-keys", { token, method: "POST", body: JSON.stringify({ scopes: ["mcp:read"] }), expectedStatus: 201 });
+  }
   await request("/api/agent/resources/qualification", { token: authKey, expectedStatus: 401 });
   await rpc(authKey, "tools/list", {}, 403, { Origin: "https://untrusted.example" });
   await request(mcpPath, { token: authKey, expectedStatus: 405 });
@@ -155,9 +175,13 @@ async function main() {
   assert.equal(deniedMcpTool.error.code, -32602);
   const actionLog = await request("/api/action-log", { token });
   assert.ok(actionLog.entries.some((entry) => entry.targetType === "mcp_tool" && entry.targetName === "get_business_resource"));
+  assert.ok(actionLog.entries.some((entry) => entry.action === "查看 MCP 密钥" && entry.details.keyId === mcpKey.key.id));
   assert.ok(!JSON.stringify(actionLog).includes(authKey));
   await request("/api/agent-keys/" + mcpKey.key.id, { token, method: "DELETE" });
   await rpc(authKey, "tools/list", {}, 401);
+  await readSecret(secretPath, token, adminPassword, 409);
+  const stored = JSON.parse(readFileSync(join(testCacheDir, "agent-api-keys.json"), "utf8"));
+  assert.ok(!stored.keys.find((key) => key.id === mcpKey.key.id).encryptedMcpSecret);
   console.log("[ok] admin-only MCP connection, read-only tool calls, audit and revocation");
 
 
@@ -167,6 +191,11 @@ async function main() {
   const userLogin = await request("/api/login", { method: "POST", body: JSON.stringify({ username: "mcp-distributor", password }) });
   const nonAdminKeys = await request("/api/agent-keys", { token: userLogin.token });
   assert.ok(!nonAdminKeys.availableScopes.includes("mcp:read"));
+  assert.equal(nonAdminKeys.maxActiveKeys, 5);
+  await readSecret(secretPath, userLogin.token, password, 403);
+  for (let i = 0; i < 6; i += 1) {
+    await request("/api/agent-keys", { token: userLogin.token, method: "POST", body: JSON.stringify({}), expectedStatus: i < 5 ? 201 : 400 });
+  }
 
 
   await request("/api/agent-keys", {
@@ -178,12 +207,33 @@ async function main() {
   const demotedKey = await request("/api/agent-keys", {
     token: secondLogin.token, method: "POST", expectedStatus: 201, body: JSON.stringify({ scopes: ["mcp:read"] }),
   });
+  const otherSecret = "/api/agent-keys/" + demotedKey.key.id + "/secret";
+  await readSecret(otherSecret, token, adminPassword, 404);
+  assert.equal((await readSecret(otherSecret, secondLogin.token, password)).apiKey, demotedKey.apiKey);
   await rpc(demotedKey.apiKey, "tools/list", {});
   await request("/api/users/" + second.user.id + "/role", {
     token, method: "PATCH", body: JSON.stringify({ roleId: BUILTIN_ROLE_IDS.distributor }),
   });
   await rpc(demotedKey.apiKey, "tools/list", {}, 403);
+  await readSecret(otherSecret, secondLogin.token, password, 403);
   console.log("[ok] role demotion immediately blocks MCP");
+
+  const legacyDir = mkdtempSync(join(tmpdir(), "tongzhou-mcp-legacy-"));
+  try {
+    const legacy = createAgentApiKeyStore({ cacheDir: legacyDir }).create({ userId: "old-owner", scopes: [MCP_READ_SCOPE] });
+    const config = { cacheDir: legacyDir, mcpEncryptionSecret: "synthetic-persistent-mcp-encryption-key" };
+    const newer = createAgentApiKeyStore(config);
+    const ref = { userId: "old-owner", id: legacy.key.id };
+    assert.equal(newer.accessMcpSecret(ref).status, "legacy");
+    assert.equal(newer.accessMcpSecret({ ...ref, existingApiKey: legacy.apiKey }).status, "ok");
+    const reloaded = createAgentApiKeyStore(config);
+    assert.equal(reloaded.accessMcpSecret(ref).apiKey, legacy.apiKey);
+    assert.ok(reloaded.authenticate(legacy.apiKey));
+    assert.ok(!readFileSync(join(legacyDir, "agent-api-keys.json"), "utf8").includes(legacy.apiKey));
+  } finally {
+    rmSync(legacyDir, { recursive: true, force: true });
+  }
+  console.log("[ok] legacy key recovery, encrypted persistence and unlimited administrator keys");
 }
 try {
   await main();

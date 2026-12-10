@@ -497,6 +497,7 @@ export type AgentApiKey = {
   scope: string;
   scopes: string[];
   status: "active" | "expired" | "revoked";
+  canReveal?: boolean;
   createdAt: string;
   expiresAt: string;
   lastUsedAt: string;
@@ -507,7 +508,7 @@ export type AgentApiKeyPayload = {
   ok: boolean;
   scope: string;
   availableScopes?: string[];
-  maxActiveKeys: number;
+  maxActiveKeys: number | null;
   keys: AgentApiKey[];
 };
 
@@ -4875,6 +4876,13 @@ export function createAgentApiKey(input: { name: string; expiresInDays: number; 
 export function revokeAgentApiKey(id: string) {
   return requestJson<{ ok: boolean; key: AgentApiKey }>(`/api/agent-keys/${encodeURIComponent(id)}`, {
     method: "DELETE",
+  });
+}
+
+export function accessMcpKeySecret(id: string, input: { reauthPassword: string; existingApiKey?: string }) {
+  return requestJson<{ ok: boolean; apiKey: string; key: AgentApiKey }>(`/api/agent-keys/${encodeURIComponent(id)}/secret`, {
+    method: "POST",
+    body: JSON.stringify(input),
   });
 }
 
