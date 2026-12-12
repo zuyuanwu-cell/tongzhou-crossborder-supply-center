@@ -4220,3 +4220,38 @@
   .catalog-control-shelf *,
   .catalog-family-dialog * { scroll-behavior: auto !important; transition-duration: .01ms !important; }
 }
+
+.iv-view-tabs { justify-self: start; }
+.iv-month-toolbar, .iv-month-actions { display: flex; flex-wrap: wrap; align-items: end; }
+.iv-month-toolbar label, .iv-month-actions label { display: grid; gap: 5px; min-width: 125px; color: #526782; font-size: 11px; font-weight: 750; }
+.iv-month-toolbar label:nth-of-type(4) { flex: 1 1 195px; }
+.iv-month-toolbar input, .iv-month-actions input {
+  min-height: 42px; width: 100%; padding: 0 11px; border: 1px solid #d4dfec; border-radius: 9px;
+  background: #f8faff; color: #173d70; font: inherit; font-size: 12px;
+}
+.iv-month-toolbar button:not(.iv-primary), .iv-month-actions button:not(.iv-primary), .iv-pager button {
+  min-height: 38px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 11px;
+  border: 1px solid #d4dfec; border-radius: 8px; background: white; color: #1f4c94; font: inherit; font-size: 11px; cursor: pointer;
+}
+.iv-month-toolbar button:disabled, .iv-month-actions button:disabled, .iv-pager button:disabled { opacity: .5; cursor: default; }
+.iv-month-bars { display: flex; align-items: stretch; gap: 7px; padding: 16px; overflow-x: auto; }
+.iv-month-bars button {
+  flex: 1 0 73px; min-width: 0; display: grid; justify-items: center; gap: 5px; padding: 6px 2px;
+  color: #173d70; background: white; border: 1px solid transparent; border-radius: 8px; font: inherit; font-size: 11px; cursor: pointer;
+}
+.iv-month-bars button.active { border-color: #a7c1e7; background: #f0f5fc; }
+.iv-month-bars small { display: flex; align-items: center; gap: 3px; font-size: 9px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.iv-month-bar-track { display: flex; align-items: end; justify-content: center; width: 75%; height: 80px; border-bottom: 1px solid #dce6f3; }
+.iv-month-bar-track span { max-width: 60px; width: 100%; border-radius: 4px 4px 0 0; background: #1f4c94; }
+.iv-month-bar-track span.partial { background: #8daed7; }
+.iv-month-table { overflow-x: auto; }
+.iv-month-table table { border-collapse: collapse; width: 100%; min-width: 810px; color: #173d70; font-size: 12px; }
+.iv-month-table th, .iv-month-table td { padding: 9px 12px; text-align: left; border-bottom: 1px solid #e4eaf2; font-variant-numeric: tabular-nums; }
+.iv-month-table thead { background: #edf3fc; white-space: nowrap; }
+.iv-month-table td small, .iv-month-table th small { display: block; margin-top: 3px; color: #586e8a; font-size: 10px; font-weight: 400; }
+.iv-month-link { border: 0; padding: 2px 0; text-align: left; background: none; color: #1f4c94; font: inherit; font-weight: 700; cursor: pointer; }
+.iv-month-link:hover { text-decoration: underline; }
+.iv-month-sku-sources { display: flex; flex-wrap: wrap; gap: 16px; background: #f6f9fd; padding: 12px; }
+.iv-month-sku-sources > div { flex: 1 1 300px; }
+.iv-month-sku-sources p { margin: 4px 0; }
+.iv-pager { display: flex; align-items: center; justify-content: end; gap: 12px; padding: 9px 12px; color: #526782; font-size: 12px; }

@@ -129,7 +129,9 @@ import { buildOverseasInventoryReconciliation, resolveOverseasReconciliationRang
 import { extendMonthlyWarehouseReport, monthlyWarehouseEvidence } from "./monthly-warehouse-close.js";
 import { applyAnnualWarehouseReview, useReviewedOutbound } from "./annual-warehouse-review.js";
 import { buildOutboundOrderReconciliation } from "./outbound-order-reconciliation.js";
-import { buildActiveInventoryWarehouseOptions, buildInventoryValuePayload, createInventoryValuationResolver, normalizeInventoryValueEffectiveDate } from "./inventory-value.js";
+import { buildActiveInventoryWarehouseOptions, buildInventoryValuePayload, createInventoryValuationResolver, latestSnapshotsByPeriod, normalizeInventoryValueEffectiveDate } from "./inventory-value.js";
+import { buildMonthlyValuation, firstValuationMonth, initMonthlyValuationStore, shiftValuationMonth, valuationMonthBoundary } from "./monthly-inventory-value.js";
+import { createMonthlyValuationReport, exportMonthlyValuation } from "./monthly-inventory-value-report.js";
 import { createSlowMovingRiskApi } from "./slow-moving-risk-api.js";
 import { createWarehouseRentStore } from "./warehouse-rent-store.js";
 import { createWarehouseRentSync } from "./warehouse-rent-sync.js";
@@ -406,6 +408,8 @@ let cachedOutsourcingOrders = attachProductionMaterialProgress(
 );
 const movementHistoryStore = await initMovementHistoryStore(movementHistoryDbPath, cachedMovementHistory);
 const inventoryLedgerStore = await initInventoryLedgerStore(inventoryLedgerDbPath, cachedOrdersSync);
+const monthlyValuationStore = await initMonthlyValuationStore(resolve(cacheDir, "monthly-inventory-value.sqlite"));
+const monthlyValuationReport = createMonthlyValuationReport(monthlyValuationStore);
 const performanceAnalyticsStore = await initPerformanceAnalyticsStore(performanceAnalyticsDbPath);
 const shopDailyReportStore = await initShopDailyReportStore(shopDailyReportDbPath);
 const miaoshouReviewSync = createMiaoshouReviewSync({
@@ -5388,6 +5392,176 @@ function activeInventoryValueWarehouseOptions(auth = directAuth) {
   });
 }
 
+function monthlyValuationWarehouses(auth = directAuth, includeHistorical = false) {
+  const options = activeInventoryValueWarehouseOptions(auth).filter((option) => !["CN", "中国"].includes(normalizedCountryKey(option.country)));
+  if (!includeHistorical) return options;
+  const scopes = normalizeDataScopes(auth.user?.dataScopes);
+  const countries = new Set(scopes.countries.map(normalizedCountryKey));
+  const byId = new Map(options.map((row) => [row.value, row]));
+  for (const historical of monthlyValuationStore.warehouses()) {
+    if (byId.has(historical.warehouseId) || (countries.size && !countries.has(normalizedCountryKey(historical.country))) ||
+      (scopes.warehouseIds.length && !scopes.warehouseIds.includes(historical.warehouseId))) continue;
+    byId.set(historical.warehouseId, { value: historical.warehouseId, label: historical.warehouseName, country: historical.country });
+  }
+  return [...byId.values()];
+}
+
+function monthlyValuationDue(month, now) {
+  return Date.parse(valuationMonthBoundary(month).date + "T03:15:00+08:00") <= now.getTime();
+}
+
+function buildMonthlyValuationDraft(month, now, reason = "") {
+  const versions = monthlyValuationStore.versions(month);
+  const latest = versions[0];
+  const original = versions.find((row) => row.status === "confirmed");
+  const warehouses = original ? original.warehouses.map((row) => ({
+    id: row.warehouseId, label: row.warehouseName, country: row.country, warehouseCode: row.warehouseCode,
+  })) : monthlyValuationWarehouses().map((option) => {
+    const connection = warehouseConnections.find((item) => item.id === option.value);
+    return { id: option.value, label: option.label, country: option.country,
+      warehouseCode: connection?.warehouseCode || connection?.resolvedWarehouseId || "" };
+  });
+  if (!warehouses.length) return null;
+  const boundary = valuationMonthBoundary(month);
+  const captures = resolveDailyOpening(boundary.date, warehouses.map((row) => row.id),
+    cachedInventorySnapshots, legacyOpeningByDate[boundary.date] || []);
+  const previousRows = monthlyValuationStore.listRows(latest?.id);
+  for (const warehouse of latest?.warehouses || []) {
+    if (!warehouse.known || captures.has(warehouse.warehouseId)) continue;
+    // Repricing can outlive the source snapshot retention window.
+    captures.set(warehouse.warehouseId, { capturedAt: warehouse.capturedAt, source: warehouse.source,
+      rows: previousRows.filter((row) => row.warehouseId === warehouse.warehouseId) });
+  }
+  const ledgerRows = inventoryLedgerStore.listDailyLedger({ dates: [boundary.costDate], timezone: inventorySnapshotTimezone,
+    warehouseIds: warehouses.map((row) => row.id) });
+  const resolver = createInventoryValuationResolver(cachedProducts,
+    performanceAnalyticsStore.listSupplementalProductCosts(), performanceAnalyticsStore.listExchangeRates());
+  const costFor = (row, date) => resolver.costFor(row, date, { preferDatedCost: true });
+  const snapshot = buildMonthlyValuation({
+    month, warehouses, captures, ledgerRows, previousRows, costFor, now, refreshEstimate: Boolean(reason),
+  });
+  return monthlyValuationStore.save(snapshot, {
+    previousId: monthlyValuationStore.preferred(shiftValuationMonth(month, -1))?.id || null, reason,
+    generatedAt: now.toISOString(),
+  });
+}
+
+let lastMonthlyValuationRun = "";
+async function runScheduledMonthlyValuation() {
+  const now = new Date();
+  const today = dateKeyInTimezone(now);
+  const currentMonth = today.slice(0, 7);
+  const dueMonth = shiftValuationMonth(currentMonth, -1);
+  if (!monthlyValuationDue(dueMonth, now) || lastMonthlyValuationRun === today || !monthlyValuationWarehouses().length) return;
+  let succeeded = true;
+  for (let month = firstValuationMonth; month < currentMonth; month = shiftValuationMonth(month, 1)) {
+    // Once published, a new version can only be requested explicitly.
+    if (monthlyValuationStore.versions(month).some((row) => row.status === "confirmed")) continue;
+    await new Promise((resolveTurn) => setImmediate(resolveTurn));
+    try {
+      buildMonthlyValuationDraft(month, now);
+    } catch (error) {
+      succeeded = false;
+      console.error("[inventory-value-month-close]", month, error.message);
+    }
+  }
+  if (succeeded) lastMonthlyValuationRun = today;
+}
+
+async function handleMonthlyValuation(req, res, url) {
+  const auth = getAuth(req);
+  if (!hasPermission(auth, "inventory_value")) {
+    sendJson(res, 403, { ok: false, message: "当前账号没有仓库货值查看权限。" });
+    return;
+  }
+  const scopes = normalizeDataScopes(auth.user?.dataScopes);
+  const manage = hasPermission(auth, "inventory_value_month_close") &&
+    !scopes.skus.length && !scopes.countries.length && !scopes.warehouseIds.length;
+  const now = new Date();
+  const nowMonth = dateKeyInTimezone(now).slice(0, 7);
+  const action = url.pathname.slice("/api/inventory-value/monthly".length);
+  if (req.method === "POST" && ["/confirm", "/rebuild"].includes(action)) {
+    if (!manage) {
+      sendJson(res, 403, { ok: false, message: "需要仓库货值月结确认权限及完整仓库数据范围。" });
+      return;
+    }
+    const input = await parseRequestBody(req, 4096);
+    const month = String(input.month || "");
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || month < firstValuationMonth || !monthlyValuationDue(month, now)) {
+      sendJson(res, 400, { ok: false, message: "请选择已结月份，次月 1 日北京时间 03:15 后可生成。" });
+      return;
+    }
+    const latest = monthlyValuationStore.versions(month)[0];
+    const actor = auth.user?.displayName || auth.user?.username || auth.user?.id || "";
+    const revisionReason = String(input.reason || "").trim().slice(0, 300);
+    if ((latest?.id || "") !== String(input.versionId || "")) {
+      sendJson(res, 409, { ok: false, message: "月结已产生新版本，请刷新后核对。" });
+      return;
+    }
+    if (action === "/rebuild" && latest && !revisionReason) {
+      sendJson(res, 400, { ok: false, message: "请填写重新核算的原因。" });
+      return;
+    }
+    if (action === "/confirm") {
+      if (latest?.status === "confirmed") {
+        sendJson(res, 200, { ok: true, versionId: latest.id });
+        return;
+      }
+      const published = monthlyValuationStore.confirm(latest?.id || "", actor, now.toISOString(), auth.user?.id || "");
+      if (!published) {
+        sendJson(res, 409, { ok: false, message: "确认失败。请核对仓库快照和历史成本覆盖，并选择最新草稿。" });
+        return;
+      }
+      appendActionLog(auth, "锁定仓库货值月结", "inventory_value_month_close", month, { versionId: published.id, previousVersionId: published.previousId });
+      sendJson(res, 200, { ok: true, versionId: published.id });
+      return;
+    }
+    const built = buildMonthlyValuationDraft(month, now, revisionReason);
+    if (!built) {
+      sendJson(res, 409, { ok: false, message: "当前没有已配置的海外库存仓库。" });
+      return;
+    }
+    if (built.id !== latest?.id) appendActionLog(auth, "重算仓库货值月结", "inventory_value_month_close", month, { versionId: built.id, reason: revisionReason });
+    sendJson(res, 200, { ok: true, versionId: built.id, changed: built.id !== latest?.id });
+    return;
+  }
+  if (req.method !== "GET" || !["", "/details", "/export"].includes(action)) {
+    sendJson(res, 405, { ok: false, message: "请求方式不支持。" });
+    return;
+  }
+  const get = (name) => String(url.searchParams.get(name) || "").trim();
+  const options = monthlyValuationWarehouses(auth, true);
+  const filters = {
+    month: get("month") || shiftValuationMonth(nowMonth, -1), nowMonth, options, skus: scopes.skus,
+    warehouseId: get("warehouseId"), country: get("country"), keyword: get("keyword").toLowerCase().slice(0, 120),
+    versionId: get("versionId"), previousVersionId: url.searchParams.has("previousVersionId") ? get("previousVersionId") : undefined,
+  };
+  const report = monthlyValuationReport.read(filters);
+  if (!report) {
+    sendJson(res, 400, { ok: false, message: "月份或快照版本无效，请刷新后重试。" });
+    return;
+  }
+  const { rows, coverage, ...summary } = report;
+  if (action === "/details") {
+    const page = Math.min(Math.max(1, Number.parseInt(get("page"), 10) || 1), Math.max(1, Math.ceil(rows.length / 50)));
+    sendJson(res, 200, { ok: true, rows: rows.slice((page - 1) * 50, page * 50), page, pageSize: 50, total: rows.length });
+  } else if (action === "/export") {
+    const bytes = await exportMonthlyValuation(report);
+    res.writeHead(200, {
+      "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "Content-Length": bytes.byteLength,
+      "Cache-Control": "private, no-store, no-transform",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Disposition": "attachment; filename*=UTF-8''" + encodeURIComponent("海外仓货值_" + report.month + ".xlsx"),
+      "Access-Control-Allow-Origin": corsAllowedOrigin,
+    });
+    res.end(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+  } else {
+    sendJson(res, 200, { ok: true, ...summary, coverage, firstMonth: firstValuationMonth, nowMonth, total: rows.length,
+      permissions: { manage }, options, trend: monthlyValuationReport.trend(filters) });
+  }
+}
+
 function rentAccountWarehouseCode(connection) {
   return connection.providerId === "yunwms_ru" && !connection.warehouseCode
     && warehouseRentSyncIds.has(connection.id) ? warehouseRentCodes.get(connection.id) : "";
@@ -5527,9 +5701,17 @@ function inventoryValuePayload(filters, auth = directAuth) {
   const period = ["day", "week", "month"].includes(String(filters?.period)) ? String(filters.period) : "day";
   const ledgerLookbackDays = period === "month" ? 740 : period === "week" ? 200 : 60;
   const ledgerFrom = addBusinessDays(dateKeyInTimezone(new Date(), inventorySnapshotTimezone), -ledgerLookbackDays);
-  const ledgerRows = inventoryLedgerStore.listDailyLedger({ from: ledgerFrom, timezone: inventorySnapshotTimezone })
+  const requestedCountry = normalizedCountryKey(filters.country);
+  const selectedIds = warehouseOptions.filter((option) => (!filters.warehouseId || option.value === filters.warehouseId)
+    && (!requestedCountry || requestedCountry === normalizedCountryKey(option.country))).map((option) => option.value);
+  const archived = new Map((cachedInventorySnapshots.snapshots || []).map((snapshot) => [snapshot.date, snapshot]));
+  const ledgerDates = inventoryLedgerStore.listDailyLedgerDates({ from: ledgerFrom, timezone: inventorySnapshotTimezone, warehouseIds: selectedIds });
+  const dates = latestSnapshotsByPeriod([...new Set([...archived.keys(), ...ledgerDates])].map((date) => ({ date })), period)
+    .slice(-24).map(({ snapshot }) => snapshot.date);
+  const ledgerRows = dates.length && selectedIds.length
+    ? inventoryLedgerStore.listDailyLedger({ dates, warehouseIds: selectedIds, timezone: inventorySnapshotTimezone })
     .map((row) => ({ ...row, country: countryByWarehouseId.get(row.warehouseId) || "" }))
-    .filter((row) => activeWarehouseIds.has(String(row.warehouseId || "")) && isWithinDataScope(row, scopes));
+    .filter((row) => activeWarehouseIds.has(String(row.warehouseId || "")) && isWithinDataScope(row, scopes)) : [];
   const ledgerSnapshotsByDate = new Map();
   for (const row of ledgerRows) {
     const snapshot = ledgerSnapshotsByDate.get(row.bizDate) || { date: row.bizDate, capturedAt: row.updatedAt || "", rows: [] };
@@ -5556,7 +5738,8 @@ function inventoryValuePayload(filters, auth = directAuth) {
     if (String(row.updatedAt || "") > snapshot.capturedAt) snapshot.capturedAt = row.updatedAt;
     ledgerSnapshotsByDate.set(row.bizDate, snapshot);
   }
-  const valueSnapshotsByDate = new Map(scopedInventorySnapshots(auth, activeWarehouseIds)
+  const rawSnapshots = dates.map((date) => archived.get(date) || { date, rows: [] });
+  const valueSnapshotsByDate = new Map(scopedInventorySnapshots(auth, new Set(selectedIds), rawSnapshots)
     .map((snapshot) => [String(snapshot.date || ""), snapshot]));
   for (const [date, snapshot] of ledgerSnapshotsByDate) valueSnapshotsByDate.set(date, snapshot);
   const valueSnapshots = [...valueSnapshotsByDate.values()].sort((left, right) => String(left.date || "").localeCompare(String(right.date || "")));
@@ -9131,6 +9314,16 @@ function registerBackgroundSyncTasks() {
     intervalMs: BUSINESS_CHAIN_SYNC_INTERVAL_MS,
     initialDelayMs: 2 * minute,
     run: () => businessChainSyncService.sync({ reason: "scheduled" }),
+  });
+  syncScheduler.register({
+    id: "monthly-inventory-value",
+    label: "海外仓货值月结",
+    lane: "light",
+    priority: 83,
+    intervalMs: minute,
+    initialDelayMs: 20_000,
+    jitterMs: 0,
+    run: runScheduledMonthlyValuation,
   });
   external("openingSnapshot", {
     id: "opening-inventory-snapshot",
@@ -14242,18 +14435,36 @@ async function handleRequest(req, res) {
 
     if (url.pathname.startsWith("/api/inventory/slow-moving-risk") && await slowMovingRiskApi(req, res, url)) return;
 
+    if (url.pathname === "/api/inventory-value/monthly" || url.pathname.startsWith("/api/inventory-value/monthly/")) {
+      await handleMonthlyValuation(req, res, url);
+      return;
+    }
+
     if (url.pathname === "/api/inventory-value" && req.method === "GET") {
       const auth = getAuth(req);
       if (!hasPermission(auth, "inventory_value")) {
         sendJson(res, 403, { ok: false, message: "当前账号没有仓库货值查看权限。" });
         return;
       }
-      sendJson(res, 200, inventoryValuePayload({
+      const payload = inventoryValuePayload({
         period: url.searchParams.get("period") || "day",
         warehouseId: url.searchParams.get("warehouseId") || "",
         country: url.searchParams.get("country") || "",
         keyword: url.searchParams.get("keyword") || "",
-      }, auth));
+      }, auth);
+      const view = url.searchParams.get("view");
+      if (view === "summary") {
+        sendJson(res, 200, { ...payload, rows: [], missingCostTotal: payload.missingCosts.length, missingCosts: payload.missingCosts.slice(0, 6) });
+      } else if (view === "details") {
+        const rows = url.searchParams.get("onlyMissing") === "true" ? payload.rows.filter((row) => row.costSource === "missing") : payload.rows;
+        const ordered = url.searchParams.get("sort") === "value" ? [...rows].sort((a, b) => b.onHandValueCny - a.onHandValueCny) : rows;
+        const page = Math.min(Math.max(1, Number.parseInt(url.searchParams.get("page"), 10) || 1), Math.max(1, Math.ceil(ordered.length / 50)));
+        sendJson(res, 200, { ok: true, page, pageSize: 50, total: ordered.length, rows: ordered.slice((page - 1) * 50, page * 50) });
+      } else if (view === "missing") {
+        sendJson(res, 200, { ok: true, missingCosts: payload.missingCosts });
+      } else {
+        sendJson(res, 200, payload);
+      }
       return;
     }
 
@@ -14348,6 +14559,8 @@ async function handleRequest(req, res) {
       }
       const actor = auth.user?.displayName || auth.user?.username || auth.user?.id || "管理员";
       performanceAnalyticsStore.upsertSupplementalProductCosts(normalizedRows, actor);
+      invalidateDerivedResponses();
+      lastMonthlyValuationRun = "";
       clearPerformanceAnalyticsResponseCache();
       void warmPerformanceAnalyticsMaterialization();
       appendActionLog(auth, "导入仓库货值补录成本", "inventory_value_supplemental_cost", normalizedRows.map((row) => `${row.sku}/${row.countryKey}`).join(",").slice(0, 1000), { count: normalizedRows.length });

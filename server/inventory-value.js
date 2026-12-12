@@ -53,7 +53,7 @@ function periodBucket(snapshotDate, period) {
   return { key: value, label: value.slice(5) };
 }
 
-function latestSnapshotsByPeriod(snapshots, period) {
+export function latestSnapshotsByPeriod(snapshots, period) {
   const grouped = new Map();
   for (const snapshot of Array.isArray(snapshots) ? snapshots : []) {
     const bucket = periodBucket(snapshot?.date, period);
@@ -169,7 +169,7 @@ function productForCountry(lookup, sku, country) {
   return candidates.find((candidate) => !candidate.countryKey) || null;
 }
 
-function resolveCost({ productLookup, supplementalLookup, warehouseCostLookup, rateLookup, sku, country, snapshotDate, item }) {
+function resolveCost({ productLookup, supplementalLookup, warehouseCostLookup, rateLookup, sku, country, snapshotDate, item, preferDatedCost = false }) {
   const product = productForCountry(productLookup, sku, country);
   const warehouseCost = warehouseCostFor(warehouseCostLookup, item, sku, snapshotDate);
   if (number(warehouseCost.row?.unitCostCny) > 0) {
@@ -180,6 +180,7 @@ function resolveCost({ productLookup, supplementalLookup, warehouseCostLookup, r
       costBasis: "effective_dated_warehouse_cost",
       costEffectiveDate: warehouseCost.row.effectiveDate,
       rateEffectiveDate: snapshotDate,
+      currency: "CNY", rateToCny: 1,
       product,
       warehouseCost: warehouseCost.row,
     };
@@ -189,14 +190,16 @@ function resolveCost({ productLookup, supplementalLookup, warehouseCostLookup, r
       unitCostCny: null,
       source: "missing",
       sourceLabel: "俄罗斯2仓加权供货价缺失",
+      requiresWarehouseCost: true,
       costBasis: "missing",
       costEffectiveDate: "",
       rateEffectiveDate: "",
       product,
     };
   }
+  const supplemental = supplementalCostFor(supplementalLookup, sku, country, snapshotDate);
   const directPrice = number(product?.directCostPrice);
-  if (directPrice > 0) {
+  if (directPrice > 0 && !(preferDatedCost && number(supplemental?.unitCostCny) > 0)) {
     const currency = text(product?.directCostCurrency || "CNY").toUpperCase();
     const rate = rateFor(rateLookup, currency, snapshotDate);
     if (rate) {
@@ -207,11 +210,11 @@ function resolveCost({ productLookup, supplementalLookup, warehouseCostLookup, r
         costBasis: "current_direct_price",
         costEffectiveDate: "",
         rateEffectiveDate: rate.effectiveDate || "",
+        currency, foreignUnitCost: directPrice, rateToCny: rate.rateToCny,
         product,
       };
     }
   }
-  const supplemental = supplementalCostFor(supplementalLookup, sku, country, snapshotDate);
   if (number(supplemental?.unitCostCny) > 0) {
     return {
       unitCostCny: round(supplemental.unitCostCny, 6),
@@ -220,6 +223,7 @@ function resolveCost({ productLookup, supplementalLookup, warehouseCostLookup, r
       costBasis: "effective_dated_manual_cost",
       costEffectiveDate: supplemental.effectiveDate,
       rateEffectiveDate: snapshotDate,
+      currency: "CNY", rateToCny: 1,
       product,
       supplemental,
     };
@@ -482,8 +486,8 @@ function inventoryValuationContext(products, supplementalCosts, exchangeRates) {
 export function createInventoryValuationResolver(products, supplementalCosts, exchangeRates) {
   const context = inventoryValuationContext(products, supplementalCosts, exchangeRates);
   return {
-    costFor: (item, snapshotDate) => resolveCost({
-      ...context, item, sku: item.sku, country: item.country, snapshotDate,
+    costFor: (item, snapshotDate, options = {}) => resolveCost({
+      ...context, item, sku: item.sku, country: item.country, snapshotDate, preferDatedCost: options.preferDatedCost,
     }),
     rateFor: (currency, snapshotDate) => rateFor(context.rateLookup, currency, snapshotDate),
   };

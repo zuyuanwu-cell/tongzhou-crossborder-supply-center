@@ -1624,7 +1624,6 @@ function App() {
         // The backup page owns its job polling and credentials lifecycle.
         break;
       case "#inventory-value":
-        if (hasUserPermission(currentUser, "inventory_value")) void loadInventoryValue(inventoryValuePayload?.filters || {});
         break;
       case "#movement-analysis":
         if (hasUserPermission(currentUser, "movement_analysis")) void loadMovementHistory();
@@ -2214,7 +2213,7 @@ function App() {
             onLoad={loadInventoryValue}
             onImportCosts={async (rows) => {
               const result = await importInventoryValueCosts(rows);
-              await loadInventoryValue(inventoryValuePayload?.filters || {});
+              await loadInventoryValue({ ...inventoryValuePayload?.filters, period: inventoryValuePayload?.period });
               return result;
             }}
           /></React.Suspense>
@@ -9482,6 +9481,7 @@ function UserManagement({ userPayload, currentUserId, warehousePayload, canManag
     allow.forEach((permission) => effective.add(permission));
     const implications: Array<[string, string]> = [
       ["inventory_snapshot_manage", "inventory_snapshots"], ["inventory_value_manage", "inventory_value"],
+      ["inventory_value_month_close", "inventory_value"],
       ["order_analysis_manage", "order_analysis"], ["performance_manage", "performance_analysis"],
       ["stockup_workflow_manage", "stockup_workflow_view"], ["stockup_recommendations_manage", "stockup_recommendations_view"],
       ["stockup_execution_manage", "stockup_execution_view"], ["container_loading_manage", "container_loading_view"],

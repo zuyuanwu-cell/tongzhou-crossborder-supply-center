@@ -306,7 +306,7 @@ export async function initInventoryLedgerStore(dbPath, legacyOrderPayload = {}) 
     }
   }
 
-  function listDailyLedger({ from = "", to = "", warehouseId = "", sku = "", timezone = "" } = {}) {
+  function listDailyLedger({ from = "", to = "", warehouseId = "", sku = "", timezone = "", dates = [], warehouseIds = [] } = {}) {
     const clauses = [];
     const params = [];
     for (const [column, value] of [["biz_date >=", from], ["biz_date <=", to], ["warehouse_id =", warehouseId], ["sku =", sku ? firstText(sku).toUpperCase() : ""], ["timezone =", timezone]]) {
@@ -314,8 +314,20 @@ export async function initInventoryLedgerStore(dbPath, legacyOrderPayload = {}) 
       clauses.push(`${column} ?`);
       params.push(value);
     }
+    for (const [column, values] of [["biz_date", dates], ["warehouse_id", warehouseIds]]) {
+      if (!values.length) continue;
+      clauses.push(`${column} IN (${values.map(() => "?").join(",")})`);
+      params.push(...values);
+    }
     const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
     return all(db, `SELECT * FROM inventory_daily_ledger ${where} ORDER BY biz_date ASC, warehouse_id ASC, sku ASC`, params).map(ledgerFromDb);
+  }
+
+  function listDailyLedgerDates({ from, timezone, warehouseIds }) {
+    if (!warehouseIds.length) return [];
+    return all(db, `SELECT DISTINCT biz_date FROM inventory_daily_ledger
+      WHERE biz_date >= ? AND timezone = ? AND warehouse_id IN (${warehouseIds.map(() => "?").join(",")}) ORDER BY biz_date`,
+    [from, timezone, ...warehouseIds]).map((row) => row.biz_date);
   }
 
   function getDailyLedgerCoverage({ warehouseIds = [], skus = [], timezone = "" } = {}) {
@@ -364,6 +376,7 @@ export async function initInventoryLedgerStore(dbPath, legacyOrderPayload = {}) 
     getDailyLedgerCoverage,
     getMeta,
     listDailyLedger,
+    listDailyLedgerDates,
     listIndexes,
     listOrders,
     persist,

@@ -5,6 +5,7 @@ const permissionDefinitions = [
   ["inventory_snapshots", "库存快照", "运营分析"],
   ["inventory_snapshot_manage", "生成与删除库存快照", "运营分析操作"],
   ["inventory_value", "仓库货值", "运营分析"],
+  ["inventory_value_month_close", "仓库货值月结确认", "运营分析操作"],
   ["inventory_value_manage", "维护仓库货值成本", "运营分析操作"],
   ["inventory_reconciliation", "海外仓库存对账", "库存与履约"],
   ["domestic_inventory_view", "国内仓库进销存查看", "库存与履约"],
@@ -151,6 +152,7 @@ const INTERNAL_SYNC_PERMISSION_KEYS = Object.freeze([
 const INTERNAL_ANALYSIS_MANAGE_PERMISSION_KEYS = Object.freeze([
   "inventory_snapshot_manage",
   "inventory_value_manage",
+  "inventory_value_month_close",
   "order_analysis_manage",
   "performance_manage",
 ]);
@@ -333,6 +335,7 @@ export function effectivePermissions(user) {
   if (effective.has("stockup_workflow_manage")) {
     for (const permission of ["stockup_request_create", "stockup_request_accept", "stockup_cost_edit", "stockup_cost_review", "stockup_cost_lock", "stockup_cost_report_view", "stockup_supplier_view"]) effective.add(permission);
   }
+  if (effective.has("inventory_value_month_close")) effective.add("inventory_value");
   if (effective.has("stockup_execution_view")) effective.add("stockup_request_view_all");
   if (effective.has("product_launch_submit") || effective.has("product_launch_manage")) effective.add("product_launch_view");
   if (effective.has("stockup_execution_manage")) {
@@ -434,6 +437,7 @@ export function sanitizePermissionUpdate(role, input) {
   const permissionImplications = [
     ["inventory_snapshot_manage", "inventory_snapshots"],
     ["inventory_value_manage", "inventory_value"],
+    ["inventory_value_month_close", "inventory_value"],
     ["order_analysis_manage", "order_analysis"],
     ["performance_manage", "performance_analysis"],
     ["stockup_workflow_manage", "stockup_workflow_view"],

@@ -14,7 +14,8 @@ import type {
   InventoryValuePayload,
   InventoryValuePeriod,
 } from "./api";
-import { resolveApiUrl } from "./api";
+import { fetchInventoryValueDetails, fetchInventoryValueMissingCosts, resolveApiUrl } from "./api";
+import { MonthlyInventoryValue } from "./MonthlyInventoryValue";
 import { decodeInventoryValueCsv, parseInventoryValueCostCsv } from "./inventory-value-csv";
 import type { InventoryValueCostImportRow as CostImportRow } from "./inventory-value-csv";
 
@@ -103,8 +104,30 @@ function ValueTrend({ payload }: { payload: InventoryValuePayload }) {
   );
 }
 
-export function InventoryValuePage({ payload, loading, onLoad, onImportCosts }: Props) {
+export function InventoryValuePage(props: Props) {
+  const [mode, setMode] = React.useState<"monthly" | "trend">("monthly");
+  return <div className="iv-page">
+    <section className="iv-hero">
+      <div><h1>仓库货值</h1><p>按仓库与 SKU 核对在库货值和周期变化。</p></div>
+      <div className="iv-hero-badge"><Coins size={25} /><span><small>在库货值口径</small><strong>可售 + 锁定 · 人民币</strong></span></div>
+    </section>
+    <div className="iv-period-tabs iv-view-tabs">
+      <button className={mode === "monthly" ? "active" : ""} type="button" onClick={() => setMode("monthly")}>月度货值</button>
+      <button className={mode === "trend" ? "active" : ""} type="button" onClick={() => {
+        if (mode === "trend") return;
+        setMode("trend");
+        if (!props.payload) void props.onLoad({ period: "day" });
+      }}>日周趋势与成本补录</button>
+    </div>
+    {mode === "monthly" ? <MonthlyInventoryValue /> : <InventoryValueTrendPage {...props} />}
+  </div>;
+}
+
+function InventoryValueTrendPage({ payload, loading, onLoad, onImportCosts }: Props) {
   const [period, setPeriod] = React.useState<InventoryValuePeriod>(payload?.period || "day");
+  const [page, setPage] = React.useState(1);
+  const [details, setDetails] = React.useState<Awaited<ReturnType<typeof fetchInventoryValueDetails>> | null>(null);
+  const [detailError, setDetailError] = React.useState("");
   const [warehouseId, setWarehouseId] = React.useState(payload?.filters.warehouseId || "");
   const [country, setCountry] = React.useState(payload?.filters.country || "");
   const [keyword, setKeyword] = React.useState(payload?.filters.keyword || "");
@@ -114,26 +137,37 @@ export function InventoryValuePage({ payload, loading, onLoad, onImportCosts }: 
   const [message, setMessage] = React.useState("");
   const fileRef = React.useRef<HTMLInputElement | null>(null);
 
-  const runLoad = React.useCallback((nextPeriod = period) => onLoad({ period: nextPeriod, warehouseId, country, keyword }), [onLoad, period, warehouseId, country, keyword]);
-  const rows = React.useMemo(() => {
-    const source = onlyMissing ? (payload?.rows || []).filter((row) => row.costSource === "missing") : [...(payload?.rows || [])];
-    return source.sort((left, right) => sortMode === "value"
-      ? right.onHandValueCny - left.onHandValueCny
-      : Math.abs(right.valueChangeCny) - Math.abs(left.valueChangeCny));
-  }, [payload?.rows, onlyMissing, sortMode]);
+  function runLoad(nextPeriod = period) {
+    setPage(1);
+    return onLoad({ period: nextPeriod, warehouseId, country, keyword });
+  }
+  const rows = details?.rows || [];
+  React.useEffect(() => {
+    setDetails(null);
+    setDetailError("");
+    if (!payload || loading) return;
+    const controller = new AbortController();
+    fetchInventoryValueDetails({ ...payload.filters, period: payload.period, page, onlyMissing, sort: sortMode }, controller.signal)
+      .then((result) => { if (!controller.signal.aborted) setDetails(result); })
+      .catch((error) => { if (!controller.signal.aborted) setDetailError(error instanceof Error ? error.message : "明细读取失败"); });
+    return () => controller.abort();
+  }, [payload, loading, page, onlyMissing, sortMode]);
 
   function changePeriod(next: InventoryValuePeriod) {
     setPeriod(next);
     void runLoad(next);
   }
 
-  function downloadMissingTemplate() {
+  async function downloadMissingTemplate() {
     if (!payload?.missingCosts.length) return;
-    const effectiveDate = new Date().toISOString().slice(0, 10);
-    downloadCsv(`仓库货值待补成本-${effectiveDate}.csv`, [
-      ["SKU", "国家代码", "国家名称", "产品名称", "人民币单位成本", "生效日期", "启用", "备注"],
-      ...payload.missingCosts.map((row) => [row.sku, row.countryKey, row.country, row.productName, "", effectiveDate, "是", "仓库货值缺失成本补录"]),
-    ]);
+    try {
+      const result = await fetchInventoryValueMissingCosts({ ...payload.filters, period: payload.period });
+      const effectiveDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" }).format(new Date());
+      downloadCsv(`仓库货值待补成本-${effectiveDate}.csv`, [
+        ["SKU", "国家代码", "国家名称", "产品名称", "人民币单位成本", "生效日期", "启用", "备注"],
+        ...result.missingCosts.map((row) => [row.sku, row.countryKey, row.country, row.productName, "", effectiveDate, "是", "仓库货值缺失成本补录"]),
+      ]);
+    } catch (error) { setMessage(error instanceof Error ? error.message : "模板下载失败"); }
   }
 
   async function importFile(event: React.ChangeEvent<HTMLInputElement>) {
@@ -156,22 +190,11 @@ export function InventoryValuePage({ payload, loading, onLoad, onImportCosts }: 
   const summary = payload?.summary;
   const change = summary?.periodChangeCny || 0;
   return (
-    <div className="iv-page">
-      <section className="iv-hero">
-        <div>
-          <p className="eyebrow">INVENTORY VALUE</p>
-          <h1>仓库货值</h1>
-          <p>用日终库存快照 × 对应成本版本，查看每个周期的货值变化、缺口与具体 SKU 增减。</p>
-        </div>
-        <div className="iv-hero-badge">
-          <Coins size={25} />
-          <span><small>当前估值口径</small><strong>可售 + 锁定 · 人民币</strong></span>
-        </div>
-      </section>
+    <>
 
       <section className="iv-toolbar">
         <div className="iv-period-tabs">
-          {([ ["day", "按日"], ["week", "按周"], ["month", "按月"] ] as Array<[InventoryValuePeriod, string]>).map(([value, label]) => (
+          {([ ["day", "按日"], ["week", "按周"] ] as Array<[InventoryValuePeriod, string]>).map(([value, label]) => (
             <button key={value} className={period === value ? "active" : ""} type="button" onClick={() => changePeriod(value)}>{label}</button>
           ))}
         </div>
@@ -213,12 +236,12 @@ export function InventoryValuePage({ payload, loading, onLoad, onImportCosts }: 
         </article>
 
         <article className="iv-panel iv-cost-panel">
-          <header><div><p className="eyebrow">COST COVERAGE</p><h2>缺失成本补齐</h2></div><span>{payload?.missingCosts.length || 0} 个待补</span></header>
+          <header><div><p className="eyebrow">COST COVERAGE</p><h2>缺失成本补齐</h2></div><span>{payload?.missingCostTotal || 0} 个待补</span></header>
           {payload?.missingCosts.length ? (
             <>
               <div className="iv-cost-list">
                 {payload.missingCosts.slice(0, 6).map((row) => <div key={row.key}><span><strong>{row.sku}</strong><small>{row.productName} · {row.country}</small></span><em>{quantity(row.onHandQty)} 件</em></div>)}
-                {payload.missingCosts.length > 6 ? <small>另有 {payload.missingCosts.length - 6} 个 SKU，请下载完整模板。</small> : null}
+                {(payload.missingCostTotal || 0) > 6 ? <small>另有 {(payload.missingCostTotal || 0) - 6} 个 SKU，请下载完整模板。</small> : null}
               </div>
               {payload.permissions.manageCosts ? <div className="iv-cost-actions"><button type="button" onClick={downloadMissingTemplate}><Download size={15} />下载待补模板</button><button className="primary" type="button" disabled={importing} onClick={() => fileRef.current?.click()}><Upload size={15} />{importing ? "导入中" : "导入补齐"}</button></div> : <p className="iv-permission-note">仅管理员可导入成本，请将待补清单交给管理员维护。</p>}
             </>
@@ -229,14 +252,14 @@ export function InventoryValuePage({ payload, loading, onLoad, onImportCosts }: 
 
       <section className="iv-panel iv-table-panel">
         <header>
-          <div><p className="eyebrow">SKU MOVEMENT</p><h2>产品货值变化明细</h2><span>共 {rows.length} 个 SKU × 国家</span></div>
-          <div className="iv-table-controls"><button className={sortMode === "change" ? "active" : ""} type="button" onClick={() => setSortMode("change")}>按变化排序</button><button className={sortMode === "value" ? "active" : ""} type="button" onClick={() => setSortMode("value")}>按货值排序</button><label><input type="checkbox" checked={onlyMissing} onChange={(event) => setOnlyMissing(event.target.checked)} />只看缺成本</label><button type="button" title="重新查询" onClick={() => void runLoad()}><RefreshCw size={15} /></button></div>
+          <div><p className="eyebrow">SKU MOVEMENT</p><h2>产品货值变化明细</h2><span>共 {details?.total ?? "—"} 个 SKU × 国家</span></div>
+          <div className="iv-table-controls"><button className={sortMode === "change" ? "active" : ""} type="button" onClick={() => { setPage(1); setSortMode("change"); }}>按变化排序</button><button className={sortMode === "value" ? "active" : ""} type="button" onClick={() => { setPage(1); setSortMode("value"); }}>按货值排序</button><label><input type="checkbox" checked={onlyMissing} onChange={(event) => { setPage(1); setOnlyMissing(event.target.checked); }} />只看缺成本</label><button type="button" title="重新查询" onClick={() => void runLoad()}><RefreshCw size={15} /></button></div>
         </header>
         <div className="iv-table">
           <div className="iv-table-row head"><span>产品 / 仓库</span><span>在库数量</span><span>单位成本 / 成本版本</span><span>当前货值</span><span>上期货值</span><span>货值变化</span></div>
-          {rows.slice(0, 300).map((row) => (
+          {rows.map((row) => (
             <div className="iv-table-row" key={row.key}>
-              <span className="iv-product-cell">{row.imageUrl ? <img src={resolveApiUrl(row.imageUrl)} alt="" /> : <i><PackageSearch size={18} /></i>}<span><strong>{row.productName || row.sku}</strong><small>{row.sku} · {row.country} · {row.warehouseNames.join("、") || "未标记仓库"}</small></span></span>
+              <span className="iv-product-cell">{row.imageUrl ? <img src={resolveApiUrl(row.imageUrl)} alt="" loading="lazy" decoding="async" /> : <i><PackageSearch size={18} /></i>}<span><strong>{row.productName || row.sku}</strong><small>{row.sku} · {row.country} · {row.warehouseNames.join("、") || "未标记仓库"}</small></span></span>
               <span><strong>{quantity(row.onHandQty)}</strong><small className={row.quantityChange > 0 ? "positive" : row.quantityChange < 0 ? "negative" : ""}>{row.quantityChange > 0 ? "+" : ""}{quantity(row.quantityChange)}</small></span>
               <span>{row.unitCostCny === null ? <em className="iv-missing">待补</em> : <><strong>¥{row.unitCostCny.toFixed(2)}</strong><small>{row.costSourceLabel} · {row.costEffectiveDate || "当前价格追溯"}</small></>}</span>
               <span><strong>{row.unitCostCny === null ? "—" : money(row.onHandValueCny)}</strong></span>
@@ -244,9 +267,16 @@ export function InventoryValuePage({ payload, loading, onLoad, onImportCosts }: 
               <span className={row.valueChangeCny > 0 ? "positive" : row.valueChangeCny < 0 ? "negative" : ""}>{row.valueChangeCny > 0 ? <ArrowUpRight size={15} /> : row.valueChangeCny < 0 ? <ArrowDownRight size={15} /> : null}<strong>{row.costSource === "missing" ? "—" : `${row.valueChangeCny > 0 ? "+" : ""}${money(row.valueChangeCny)}`}</strong><small>{row.valueChangeRate === null ? "新增/无上期" : percent(row.valueChangeRate)}</small></span>
             </div>
           ))}
-          {!rows.length ? <div className="iv-empty"><PackageSearch size={28} /><strong>没有符合条件的产品</strong><span>请调整筛选条件，或先补齐缺失成本。</span></div> : null}
+          {!rows.length && <div className="iv-empty">
+            <PackageSearch size={28} /><strong>{detailError || (details ? "没有符合条件的产品" : "正在读取明细…")}</strong>
+          </div>}
         </div>
+        {details && <footer className="iv-pager">
+          <button type="button" disabled={details.page <= 1} onClick={() => setPage(details.page - 1)}>上一页</button>
+          <span>第 {details.page} / {Math.max(1, Math.ceil(details.total / details.pageSize))} 页</span>
+          <button type="button" disabled={details.page * details.pageSize >= details.total} onClick={() => setPage(details.page + 1)}>下一页</button>
+        </footer>}
       </section>
-    </div>
+    </>
   );
 }

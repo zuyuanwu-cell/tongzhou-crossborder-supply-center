@@ -1611,6 +1611,7 @@ export type InventoryValuePayload = {
   }>;
   rows: InventoryValueRow[];
   missingCosts: InventoryValueMissingCost[];
+  missingCostTotal?: number;
   supplementalCostCount: number;
 };
 
@@ -5422,8 +5423,92 @@ export function updatePerformancePackagingFeeRules(rules: PerformancePackagingFe
   });
 }
 
-export function fetchInventoryValue(input: { period?: InventoryValuePeriod; warehouseId?: string; country?: string; keyword?: string } = {}, signal?: AbortSignal) {
+export type MonthlyValueFilters = {
+  month?: string; warehouseId?: string; country?: string; keyword?: string; versionId?: string; previousVersionId?: string; page?: number;
+};
+export type MonthlyValueVersion = {
+  id: string; version: number; month: string; status: "draft" | "confirmed"; reason: string;
+  generatedAt: string; confirmedAt: string; confirmedBy: string;
+};
+export type MonthlyValueStock = {
+  onHandQty: number | null; missingCostCount: number; estimatedCostCount: number; complete: boolean;
+  valueCents: number | null; confirmedCents: number | null; estimatedCents: number | null; transitValueCents: number | null;
+  inTransitQty: number | null; waitInQty: number | null; faultyQty: number | null; temporaryQty: number | null;
+};
+type MonthlyValueWarehouse = MonthlyValueStock & {
+  warehouseId: string; warehouseName: string; country: string; known: boolean; capturedAt: string; source: string; knownQty: number;
+};
+type MonthlyValueChange = { changeCents: number | null; quantityCents: number | null; priceCents: number | null };
+type MonthlyValueSku = {
+  unitCostCny: number | null; valueCents: number | null; transitValueCents: number | null;
+  availableQty: number; lockedQty: number; inTransitQty: number | null; waitInQty: number | null;
+  faultyQty: number | null; temporaryQty: number | null; capturedAt: string; source: string;
+  costBasis: string; costEvidence: string; costRevision: string; costEffectiveDate: string; rateEffectiveDate: string;
+  currency: string; foreignUnitCost: number | null; rateToCny: number | null; reliability: "confirmed" | "estimated" | "missing";
+};
+export type MonthlyValueRow = MonthlyValueChange & {
+  warehouseId: string; warehouseName: string; country: string; sku: string; productName: string;
+  current: MonthlyValueSku | null; previous: MonthlyValueSku | null; startQty: number | null; endQty: number | null;
+  startValue: number | null; endValue: number | null;
+};
+export type MonthlyValueSummary = MonthlyValueChange & {
+  ok: boolean; month: string; previousMonth: string; inProgress: boolean; firstMonth: string; nowMonth: string; total: number;
+  boundary: { date: string; costDate: string; basis: "formal" | "earliest_retained" };
+  version: MonthlyValueVersion | null; previousVersion: MonthlyValueVersion | null; versions: MonthlyValueVersion[];
+  coverage: (MonthlyValueChange & { current: MonthlyValueWarehouse; previous: MonthlyValueWarehouse })[];
+  currentTotal: MonthlyValueStock & { warehousesKnown: number; warehousesExpected: number };
+  previousTotal: MonthlyValueStock; canConfirm: boolean; permissions: { manage: boolean };
+  options: { value: string; label: string; country: string }[];
+  trend: { month: string; valueCents: number | null; confirmedCents: number | null; status: "draft" | "confirmed" | "missing" | "in_progress" }[];
+};
+export type InventoryValuePageResult = { ok: boolean; page: number; pageSize: number; total: number };
+
+function inventoryValueQuery(input: Record<string, string | number | boolean | undefined>) {
   const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(input)) if (value !== undefined) params.set(key, String(value));
+  return params.size ? "?" + params : "";
+}
+
+export function fetchInventoryValueDetails(input: {
+  period: InventoryValuePeriod; warehouseId?: string; country?: string; keyword?: string; page: number; onlyMissing: boolean; sort: "change" | "value";
+}, signal?: AbortSignal) {
+  return requestJson<InventoryValuePageResult & { rows: InventoryValuePayload["rows"] }>(
+    "/api/inventory-value" + inventoryValueQuery({ ...input, view: "details" }), { signal });
+}
+
+export function fetchInventoryValueMissingCosts(input: { period: InventoryValuePeriod; warehouseId?: string; country?: string; keyword?: string }) {
+  return requestJson<{ ok: boolean; missingCosts: InventoryValuePayload["missingCosts"] }>(
+    "/api/inventory-value" + inventoryValueQuery({ ...input, view: "missing" }));
+}
+
+export function fetchMonthlyInventoryValue(filters: MonthlyValueFilters, signal?: AbortSignal) {
+  return requestJson<MonthlyValueSummary>("/api/inventory-value/monthly" + inventoryValueQuery(filters), { signal });
+}
+
+export function fetchMonthlyInventoryValueDetails(filters: MonthlyValueFilters, signal?: AbortSignal) {
+  return requestJson<InventoryValuePageResult & { rows: MonthlyValueRow[] }>("/api/inventory-value/monthly/details" + inventoryValueQuery(filters), { signal });
+}
+
+export function updateMonthlyInventoryValue(action: "confirm" | "rebuild", input: { month: string; versionId?: string; reason?: string }) {
+  return requestJson<{ ok: boolean; versionId: string; changed?: boolean }>("/api/inventory-value/monthly/" + action,
+    { method: "POST", body: JSON.stringify(input) });
+}
+
+export async function downloadMonthlyInventoryValue(filters: MonthlyValueFilters) {
+  const response = await fetch(`${API_BASE}/api/inventory-value/monthly/export${inventoryValueQuery(filters)}`, { headers: authHeaders() });
+  if (!response.ok) {
+    const error = await response.json().catch(() => null);
+    throw new Error(error?.message || "货值导出失败，请重试。");
+  }
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `海外仓货值_${filters.month}.xlsx`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+export function fetchInventoryValue(input: { period?: InventoryValuePeriod; warehouseId?: string; country?: string; keyword?: string } = {}, signal?: AbortSignal) {
+  const params = new URLSearchParams({ view: "summary" });
   if (input.period) params.set("period", input.period);
   if (input.warehouseId) params.set("warehouseId", input.warehouseId);
   if (input.country) params.set("country", input.country);
