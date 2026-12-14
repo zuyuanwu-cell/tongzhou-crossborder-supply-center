@@ -129,7 +129,7 @@ function omit(value, fields) {
 
 function movementCounts(items, inventoryVisible) {
   const statuses = items.reduce((result, item) => {
-    result[item.status] = (result[item.status] || 0) + 1;
+    if (!["partial", "missing"].includes(item.riskOrderCoverage)) result[item.status] = (result[item.status] || 0) + 1;
     return result;
   }, {});
   return {
@@ -177,6 +177,7 @@ export function projectMovementPayload(payload, user) {
     items,
     counts: movementCounts(items, inventoryVisible),
   };
+  if (!warehouseVisible) delete projectedPayload.warehouseCoverage;
   if (!syncVisible) {
     projectedPayload = omit(projectedPayload, ["orderSyncResults", "orderSyncJob", "warehouseFreshness", "warehouseDiagnostics", "syncState"]);
   }

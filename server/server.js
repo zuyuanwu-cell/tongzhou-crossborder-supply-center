@@ -37,6 +37,7 @@ import { buildInventoryDailyLedger, inventoryMovementsFromDailyLedger } from "./
 import { buildMovementComparison, resolveMovementComparisonRanges } from "./movement-comparison.js";
 import { addBusinessDays, dateKeyInTimezone as formatDateKeyInTimezone } from "./date-time.js";
 import { corsHeaders, encodeJsonResponseAsync } from "./http-response.js";
+import { createMovementRiskCache } from "./movement-risk-cache.js";
 import { createRequestTiming } from "./request-timing.js";
 import { initLoginAuditStore } from "./login-audit-db.js";
 import { flushAllPersistSchedulers, persistSchedulerStatus, setPersistBlockReporter } from "./sqljs-persist-scheduler.js";
@@ -354,6 +355,7 @@ const annualWarehouseReview = loadJsonCache(annualWarehouseReviewPath);
 let cachedMovementHistory = loadJsonCache(movementHistoryCachePath) || { updatedAt: "", lastSnapshotAt: "", snapshots: [] };
 const inventorySnapshotCapturesInFlight = new Set();
 const movementSnapshotCapturesInFlight = new Set();
+let movementOrderFileRevision = 0;
 let cachedOrdersSync = loadJsonCache(orderCachePath) || { syncedAt: "", orders: [], results: [] };
 const ARRAY_CONTENT_VOLATILE_KEYS = new Set(["syncedAt", "fetchedAt", "capturedAt"]);
 const arrayContentVersionCache = new WeakMap();
@@ -1122,7 +1124,11 @@ function saveOrderCache(payload) {
   // worker. Keeping this compact cuts synchronous serialization and disk I/O;
   // rebuilding the 60k+ row sql.js table in the API process used to freeze all
   // endpoints for close to a minute after each order sync.
-  saveJsonCache(orderCachePath, payload, 0);
+  mkdirSync(cacheDir, { recursive: true });
+  const temporaryOrderPath = orderCachePath + ".tmp";
+  writeFileSync(temporaryOrderPath, JSON.stringify(payload), { encoding: "utf8", mode: 0o600 });
+  renameSync(temporaryOrderPath, orderCachePath);
+  movementOrderFileRevision += 1;
   // 订单内容没有变化时（定时同步大多如此），保留经营分析缓存和物化结果，避免无谓的全量重算。
   // 每次保存都重新计算，防止数组被原地修改后沿用旧版本号。
   if (Array.isArray(payload?.orders)) arrayContentVersionCache.delete(payload.orders);
@@ -6187,6 +6193,53 @@ function scopeOrderSyncJob(job, scoped) {
   };
 }
 
+const readMovementRiskCache = createMovementRiskCache();
+
+async function movementRiskResponse(auth, diagnostics = false) {
+  const user = auth?.user || directAuth.user;
+  const dataScopes = normalizeDataScopes(user.dataScopes);
+  const excludedWarehouseIds = stockupExcludedWarehouseIds();
+  const todayKey = dateKeyInTimezone(new Date(), movementHistoryTimezone);
+  const evidenceDate = addBusinessDays(todayKey, -1);
+  const connections = warehouseConnections.map((connection) => ({
+    id: connection.id, name: connection.name, country: connection.country, providerId: connection.providerId,
+    warehouseId: connection.warehouseId, resolvedWarehouseId: connection.resolvedWarehouseId,
+    hasCredentials: hasWarehouseCredentials(connection),
+  }));
+  const { excludedIdentifiers, connections: activeConnections } = excludeMovementWarehouses({ connections }, excludedWarehouseIds);
+  const scoped = scopeMovementSources({ connections: activeConnections }, user);
+  const latestJob = scopeOrderSyncJob(latestOrderSyncJob(), scoped);
+  const snapshotFilters = { date: evidenceDate, timezone: movementHistoryTimezone };
+  const capturedAt = diagnostics ? "" : movementHistoryStore.getLatestSnapshot(snapshotFilters, { includeRows: false })?.capturedAt || "";
+  const products = cachedProducts;
+  const warehouse = cachedWarehouseSync;
+  const revision = [movementOrderFileRevision, products, warehouse, todayKey, capturedAt];
+  const key = JSON.stringify([diagnostics, dataScopes, connections, [...excludedIdentifiers].sort()]);
+  const response = await readMovementRiskCache(key, revision, () => {
+    const snapshot = capturedAt ? movementHistoryStore.getLatestSnapshot(snapshotFilters) : null;
+    return {
+      orderCachePath, products, warehouse, connections, dataScopes, excludedWarehouseIds, diagnostics,
+      options: {
+        todayKey, evidenceDate, timezone: movementHistoryTimezone,
+        yesterdaySnapshot: snapshot ? {
+          ...snapshot,
+          rows: filterMovementHistoryRows(snapshot.rows || [], {}, user, { applyStockupExclusions: true }),
+        } : null,
+      },
+    };
+  });
+  if (diagnostics) return { ok: true, warehouseDiagnostics: response.payload.map((item) => ({
+    ...item, providerName: providerName(item.providerId), latestOrderSyncJob: orderSyncJobWarehouseDigest(latestJob, item.warehouseId),
+  })) };
+  const payload = {
+    ...response.payload,
+    filters: { excludedWarehouseIds },
+    riskSnapshot: { cached: response.cached, refreshing: response.refreshing },
+  };
+  const decorated = movementSyncStatus(payload, { ...scoped, orders: { results: payload.orderSyncResults } }, latestJob, []);
+  return projectMovementPayload(decorated, user);
+}
+
 function movementResponsePayload(auth = directAuth, options = {}) {
   const applyStockupExclusions = options.applyStockupExclusions !== false;
   const cacheKey = derivedResponseKey(applyStockupExclusions ? "movement" : "movement_unfiltered", auth);
@@ -6240,6 +6293,10 @@ function movementResponsePayload(auth = directAuth, options = {}) {
     providerName: providerName(item.providerId),
     latestOrderSyncJob: orderSyncJobWarehouseDigest(latestJob, item.warehouseId),
   }));
+  return cacheDerivedResponse(cacheKey, projectMovementPayload(movementSyncStatus(payload, scoped, latestJob, warehouseDiagnostics), user));
+}
+
+function movementSyncStatus(payload, scoped, latestJob, warehouseDiagnostics) {
   const results = scoped.orders.results || [];
   const backgroundRunningWarehouses = results
     .filter((result) => result.backgroundRunning)
@@ -6287,7 +6344,7 @@ function movementResponsePayload(auth = directAuth, options = {}) {
       message: running ? (latestJob.currentWarehouseId === connection.id ? latestJob.currentChunkLabel : "Queued") : (result?.message || ""),
     };
   });
-  return cacheDerivedResponse(cacheKey, projectMovementPayload({
+  return {
     ...payload,
     orderSyncJob: publicOrderSyncJob(latestJob),
     warehouseFreshness,
@@ -6302,7 +6359,7 @@ function movementResponsePayload(auth = directAuth, options = {}) {
         && failedWarehouses.length === 0
         && !(latestJob && ["queued", "running"].includes(latestJob.status)),
     },
-  }, user));
+  };
 }
 
 function buildDashboardSummary(auth) {
@@ -16403,7 +16460,7 @@ async function handleRequest(req, res) {
         sendJson(res, 403, { ok: false, message: "当前账号没有动销同步任务权限。" });
         return;
       }
-      const scoped = scopeMovementSources({ products: cachedProducts, warehouse: cachedWarehouseSync, orders: cachedOrdersSync, connections: warehouseConnections }, auth.user || directAuth.user);
+      const scoped = scopeMovementSources({ connections: warehouseConnections }, auth.user || directAuth.user);
       sendJson(res, 200, { ok: true, job: publicOrderSyncJob(scopeOrderSyncJob(latestOrderSyncJob(), scoped)) });
       return;
     }
@@ -16857,7 +16914,12 @@ async function handleRequest(req, res) {
         sendJson(res, 403, { ok: false, message: "当前账号没有动销监控权限。" });
         return;
       }
-      sendJson(res, 200, movementResponsePayload(auth));
+      const view = url.searchParams.get("view");
+      if (view === "diagnostics" && !hasPermission(auth, "movement_sync")) {
+        sendJson(res, 403, { ok: false, message: "当前账号没有查看库存风险诊断的权限。" });
+        return;
+      }
+      sendJson(res, 200, view === "risk" || view === "diagnostics" ? await movementRiskResponse(auth, view === "diagnostics") : movementResponsePayload(auth));
       return;
     }
 
@@ -17070,6 +17132,7 @@ server.listen(port, () => {
     recoverOrphanedOrderSyncJobs("服务重启时发现上次订单同步尚未结束，已关闭旧任务并等待自动重试。");
     registerBackgroundSyncTasks();
     syncScheduler.start();
+    setTimeout(() => { void movementRiskResponse(directAuth).catch((error) => console.warn("[movement-risk] prewarm:", error.message)); }, 1000).unref();
     collaborationBridge.start();
     setImmediate(() => {
       void analyticsSummaryStore.sync();

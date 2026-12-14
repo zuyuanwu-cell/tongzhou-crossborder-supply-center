@@ -349,6 +349,7 @@ export function buildMovementPayload(productPayload, warehousePayload, ordersPay
     if (item.source === "warehouse_only") addInventory(item, inventory);
   }
 
+  const ageByDay = new Map();
   for (const order of ordersPayload.orders || []) {
     const sku = firstText(order.sku);
     const country = normalizeCountryName(order.country);
@@ -367,7 +368,8 @@ export function buildMovementPayload(productPayload, warehousePayload, ordersPay
       item.yesterdayOutboundQty += quantity;
       addYesterdayWarehouseEvidence(item, order, "yesterdayOutboundQty", quantity);
     }
-    const age = daysBetween(day, todayKey);
+    if (!ageByDay.has(day)) ageByDay.set(day, daysBetween(day, todayKey));
+    const age = ageByDay.get(day);
     if (age >= 0 && age < 90) addWarehouseSale(item, order, day);
   }
 
@@ -723,6 +725,7 @@ export function buildMovementDiagnostics(productPayload, warehousePayload, order
     recordSkuWindowRow(unmatchedSkuByWarehouse, row, order, sku, day, null);
   };
 
+  const ageByDay = new Map();
   for (const order of ordersPayload.orders || []) {
     const row = ensureRow(order.warehouseId, order);
     row.orderRows += 1;
@@ -752,7 +755,8 @@ export function buildMovementDiagnostics(productPayload, warehousePayload, order
     orderSkuByWarehouse.set(row.warehouseId, skuSet);
 
     const day = dateKey(order.shippedAt || order.createdAt);
-    const age = day ? daysBetween(day, todayKey) : Number.POSITIVE_INFINITY;
+    if (!ageByDay.has(day)) ageByDay.set(day, day ? daysBetween(day, todayKey) : Number.POSITIVE_INFINITY);
+    const age = ageByDay.get(day);
     if (!day || age < 0 || age >= 90) {
       row.outOfWindowOrderRows += 1;
       recordSkuWindowRow(outOfWindowSkuByWarehouse, row, order, sku, day, age);

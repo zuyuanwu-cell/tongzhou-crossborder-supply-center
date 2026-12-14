@@ -159,6 +159,7 @@ import {
   fetchInventorySnapshots,
   fetchInventoryValue,
   fetchMovement,
+  fetchMovementDiagnostics,
   fetchMovementComparison,
   fetchMovementHistory,
   fetchLatestOrderSyncJob,
@@ -1097,6 +1098,8 @@ function App() {
   const [inventoryValueLoading, setInventoryValueLoading] = React.useState(false);
   const inventoryValueAbortRef = React.useRef<AbortController | null>(null);
   const [movementPayload, setMovementPayload] = React.useState<MovementPayload | null>(null);
+  const movementRequestRef = React.useRef<Promise<void> | null>(null);
+  const [movementLoading, setMovementLoading] = React.useState(false);
   const [movementHistoryPayload, setMovementHistoryPayload] = React.useState<MovementHistoryPayload | null>(null);
   const inventorySnapshotIdempotencyRef = React.useRef("");
   const movementSnapshotIdempotencyRef = React.useRef<{ fingerprint: string; key: string }>({ fingerprint: "", key: "" });
@@ -1232,6 +1235,17 @@ function App() {
     return () => window.clearInterval(timer);
   }, [permissionSignature, orderSyncJob?.id, orderSyncJob?.status]);
 
+  const movementUpdating = Boolean(movementPayload && (
+    !movementPayload.orderDataAvailable || movementPayload.riskSnapshot?.cached ||
+    movementPayload.syncState?.backgroundRunningWarehouses.length ||
+    (orderSyncJob && ["queued", "running"].includes(orderSyncJob.status))
+  ));
+  React.useEffect(() => {
+    if (!movementUpdating || hashForView(activeView) !== "#movement" || !hasUserPermission(currentUser, "movement")) return;
+    const timer = window.setInterval(() => { if (!document.hidden) void loadMovement(); }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [permissionSignature, activeView, movementUpdating]);
+
   function setModuleLoadError(viewHashes: string[], message = "") {
     setModuleErrors((current) => {
       const next = { ...current };
@@ -1342,15 +1356,24 @@ function App() {
     }
   }
 
-  async function loadMovement() {
-    try {
-      const data = await fetchMovement();
+  function loadMovement() {
+    if (movementRequestRef.current) return movementRequestRef.current;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 20_000);
+    setMovementLoading(true);
+    const request = fetchMovement(controller.signal).then((data) => {
       setMovementPayload(data);
       setModuleLoadError(["#movement"]);
       if (data.orderSyncJob) setOrderSyncJob(data.orderSyncJob);
-    } catch (requestError) {
-      setModuleLoadError(["#movement"], requestError instanceof Error ? requestError.message : "动销数据读取失败");
-    }
+    }).catch((error) => {
+      setModuleLoadError(["#movement"], controller.signal.aborted ? "库存风险读取超时，请重试。" : error instanceof Error ? error.message : "库存风险读取失败");
+    }).finally(() => {
+      window.clearTimeout(timeout);
+      setMovementLoading(false);
+      movementRequestRef.current = null;
+    });
+    movementRequestRef.current = request;
+    return request;
   }
 
   async function loadMovementHistory(input: { date?: string; from?: string; to?: string; warehouseId?: string; sku?: string; timezone?: string } = {}) {
@@ -2101,7 +2124,7 @@ function App() {
         </header>
 
         {error ? <div className="notice danger">{error}</div> : null}
-        {moduleErrors[hashForView(activeView)] ? <div className="notice warning" role="status">当前显示上一次成功数据。{moduleErrors[hashForView(activeView)]}<button className="ghost-button compact-button" type="button" onClick={() => loadVisibleViewData()}>重新读取</button></div> : null}
+        {moduleErrors[hashForView(activeView)] ? <div className="notice warning" role="status">{hashForView(activeView) !== "#movement" || movementPayload ? "当前显示上一次成功数据。" : ""}{moduleErrors[hashForView(activeView)]}<button className="ghost-button compact-button" type="button" onClick={() => loadVisibleViewData()}>重新读取</button></div> : null}
         {payload?.warning ? <div className="notice warning">{payload.warning}</div> : null}
         {blockedView ? (
           <section className="blocked-view-notice" role="status" aria-live="polite">
@@ -2315,6 +2338,11 @@ function App() {
         ) : activeView === "动销监控" ? (
           <MovementBoard
             movementPayload={movementPayload}
+            loading={movementLoading}
+            loadError={moduleErrors["#movement"]}
+            onReload={loadMovement}
+            canViewInventory={hasUserPermission(currentUser, "movement_inventory")}
+            canViewDiagnostics={hasUserPermission(currentUser, "movement_sync")}
             orderSyncJob={orderSyncJob}
             initialWarehouse={movementWarehouseFilter}
             onSyncOrders={handleOrderSync}
@@ -4088,7 +4116,7 @@ function stockupPlanReviewText(plans: StockupPlanItem[]) {
 function MovementThumb({ item }: { item: { imageUrl?: string; name?: string; sku?: string } }) {
   return (
     <div className="movement-thumb">
-      {item.imageUrl ? <img src={item.imageUrl} alt={`${item.name || item.sku || "产品"}缩略图`} /> : <ShoppingBag size={18} />}
+      {item.imageUrl ? <img src={item.imageUrl} alt={`${item.name || item.sku || "产品"}缩略图`} loading="lazy" decoding="async" /> : <ShoppingBag size={18} />}
     </div>
   );
 }
@@ -4562,6 +4590,11 @@ function MovementDiagnosticsPanel({
 
 function MovementBoard({
   movementPayload,
+  loading,
+  loadError,
+  onReload,
+  canViewInventory,
+  canViewDiagnostics,
   orderSyncJob,
   initialWarehouse,
   onSyncOrders,
@@ -4571,6 +4604,11 @@ function MovementBoard({
   onCreateStockupDraft,
 }: {
   movementPayload: MovementPayload | null;
+  loading: boolean;
+  loadError?: string;
+  onReload: () => Promise<void>;
+  canViewInventory: boolean;
+  canViewDiagnostics: boolean;
   orderSyncJob: OrderSyncJob | null;
   initialWarehouse: string;
   onSyncOrders: (warehouseIds?: string[]) => void;
@@ -4590,6 +4628,30 @@ function MovementBoard({
   const [sortDirection, setSortDirection] = React.useState<SortDirection>("desc");
   const [riskCopyMessage, setRiskCopyMessage] = React.useState("");
   const [selectedRiskItem, setSelectedRiskItem] = React.useState<MovementPayload["items"][number] | null>(null);
+  const [warehouseDiagnostics, setWarehouseDiagnostics] = React.useState<MovementWarehouseDiagnostic[]>([]);
+  const [diagnosticsLoading, setDiagnosticsLoading] = React.useState(false);
+  const [diagnosticsError, setDiagnosticsError] = React.useState("");
+  const diagnosticsRequestRef = React.useRef<AbortController | null>(null);
+  React.useEffect(() => () => diagnosticsRequestRef.current?.abort(), []);
+
+  async function loadDiagnostics() {
+    if (diagnosticsRequestRef.current) return;
+    const controller = new AbortController();
+    diagnosticsRequestRef.current = controller;
+    setDiagnosticsLoading(true);
+    setDiagnosticsError("");
+    const timeout = window.setTimeout(() => controller.abort(), 20_000);
+    try {
+      const data = await fetchMovementDiagnostics(controller.signal);
+      setWarehouseDiagnostics(data.warehouseDiagnostics);
+    } catch (error) {
+      setDiagnosticsError(controller.signal.aborted ? "诊断读取超时，请重试。" : error instanceof Error ? error.message : "诊断读取失败");
+    } finally {
+      window.clearTimeout(timeout);
+      diagnosticsRequestRef.current = null;
+      setDiagnosticsLoading(false);
+    }
+  }
 
   React.useEffect(() => {
     if (initialWarehouse) setWarehouse(initialWarehouse);
@@ -4606,7 +4668,7 @@ function MovementBoard({
     }
     return Array.from(values, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
   }, [items]);
-  const statuses = ["全部", "缺货", "补货预警", "滞销", "慢销", "无动销数据", "健康"];
+  const statuses = ["全部", "缺货", "补货预警", "滞销", "慢销", "无动销数据", "健康", "待核实"];
   const backgroundWarehouses = movementPayload?.syncState?.backgroundRunningWarehouses
     || (movementPayload?.orderSyncResults || []).filter((result) => result.backgroundRunning).map((result) => ({ warehouseId: result.warehouseId, message: result.message, orderCount: result.orderCount }));
   const failedAuthorizedWarehouses = (movementPayload?.orderSyncResults || []).filter((result) => !result.ok && result.hasCredentials && !result.backgroundRunning);
@@ -4616,14 +4678,11 @@ function MovementBoard({
   const backgroundSyncRunning = Boolean(backgroundWarehouses.length || jobRunning);
   const hasUsableOrderData = Boolean(movementPayload?.orderSyncedAt)
     && (movementPayload?.orderDataAvailable ?? true);
-  const riskMetricsReady = Boolean(
-    movementPayload
-    && hasUsableOrderData
-    && !backgroundSyncRunning
-    && (movementPayload.orderDataComplete ?? true)
-    && (movementPayload.syncState?.publishReady ?? true)
-  );
-  const inventoryMetricsReady = Boolean(movementPayload?.inventorySyncedAt);
+  const riskMetricsReady = Boolean(canViewInventory && hasUsableOrderData && movementPayload?.inventorySyncedAt);
+  const inventoryMetricsReady = Boolean(canViewInventory && movementPayload?.inventorySyncedAt);
+  const riskDataPartial = Boolean(movementPayload && (
+    movementPayload.orderDataComplete === false || Object.values(movementPayload.warehouseCoverage || {}).includes("missing")
+  ));
   const orderAgeDays = daysSince(movementPayload?.orderSyncedAt);
   const orderDataStale = riskMetricsReady && orderAgeDays !== null && orderAgeDays >= 2;
   const orderStatusLabel = !movementPayload
@@ -4631,7 +4690,7 @@ function MovementBoard({
     : !movementPayload.orderSyncedAt
       ? "订单待同步"
     : backgroundSyncRunning
-      ? "订单同步中（风险指标暂不发布）"
+      ? hasUsableOrderData ? "同步中 · 展示已留存数据" : "订单同步中"
     : !hasUsableOrderData
       ? "订单数据不可用"
       : orderDataStale
@@ -4644,18 +4703,22 @@ function MovementBoard({
     : hasUsableOrderData
       ? "good"
       : "danger";
-  const warehouseDiagnostics = movementPayload?.warehouseDiagnostics || [];
   const selectedWarehouseCountry = warehouseDiagnostics.find((item) => item.warehouseId === warehouse || item.warehouseName === warehouse)?.country || "";
   const scopedItems = React.useMemo(() => (
     warehouse === "全部"
       ? items
-      : items.map((item) => movementWarehouseScopedItem(item, warehouse, selectedWarehouseCountry)).filter((item): item is MovementPayload["items"][number] => Boolean(item))
-  ), [items, selectedWarehouseCountry, warehouse]);
+      : items.map((item): MovementPayload["items"][number] | null => {
+        const scoped = movementWarehouseScopedItem(item, warehouse, selectedWarehouseCountry);
+        if (!scoped) return null;
+        return { ...scoped, riskOrderCoverage: movementPayload?.warehouseCoverage?.[warehouse] || scoped.riskOrderCoverage };
+      }).filter((item): item is MovementPayload["items"][number] => Boolean(item))
+  ), [items, selectedWarehouseCountry, warehouse, movementPayload?.warehouseCoverage]);
+  const hasRiskCoverage = (item: MovementPayload["items"][number]) => item.riskOrderCoverage !== "partial" && item.riskOrderCoverage !== "missing";
   const countries = uniqueSorted(scopedItems.map((item) => item.country));
   const filteredItems = scopedItems.filter((item) => {
     const keywordMatched = !keyword || [item.sku, item.name, item.brand, item.category, item.country].join(" ").toLowerCase().includes(keyword.toLowerCase());
     const countryMatched = country === "全部" || item.country === country;
-    const statusMatched = status === "全部" || item.status === status;
+    const statusMatched = status === "全部" || (hasRiskCoverage(item) ? item.status : "待核实") === status;
     return keywordMatched && countryMatched && statusMatched;
   });
   const sortedItems = React.useMemo(() => {
@@ -4669,7 +4732,9 @@ function MovementBoard({
       return String(aValue).localeCompare(String(bValue), "zh-CN") * direction;
     });
   }, [filteredItems, sortDirection, sortKey]);
-  const riskExecutionItems = sortedItems.filter((item) => item.status !== "健康" || item.source === "warehouse_only" || Boolean(item.dataGap));
+  const riskExecutionItems = sortedItems.filter((item) => hasRiskCoverage(item) && (item.status !== "健康" || item.source === "warehouse_only" || Boolean(item.dataGap)));
+  const [visibleLimit, setVisibleLimit] = React.useState(50);
+  React.useEffect(() => setVisibleLimit(50), [keyword, country, warehouse, status, sortKey, sortDirection]);
   const updateSort = (nextKey: MovementSortKey) => {
     if (nextKey === sortKey) {
       setSortDirection((current) => (current === "asc" ? "desc" : "asc"));
@@ -4761,6 +4826,12 @@ function MovementBoard({
         </section>
       ) : null}
 
+      {riskDataPartial || movementPayload?.riskSnapshot?.cached || backgroundSyncRunning ? (
+        <section className="notice warning" role="status">
+          {backgroundSyncRunning || movementPayload?.riskSnapshot?.cached ? "数据在后台更新，页面会自动刷新。" : ""}
+          {riskDataPartial ? "风险数量基于可用仓库。缺少订单依据的商品列为待核实。" : ""}
+        </section>
+      ) : null}
       {orderDataStale ? (
         <section className="notice warning" role="status">
           当前先展示最近一次成功订单快照计算出的库存风险；订单数据已 {orderAgeDays} 天未更新，后台会自动重新同步，完成后页面将使用新数据重算。
@@ -4847,16 +4918,15 @@ function MovementBoard({
         )}
       </section>
 
-      {backgroundWarehouses.length ? (
+      {backgroundWarehouses.length && !hasUsableOrderData ? (
         <section className="notice warning">
-          部分仓库订单正在后台继续同步：{backgroundWarehouses.map((result) => `${result.warehouseId}（${result.message || "后台同步中"}）`).join("、")}。同步完成后刷新本页即可看到补齐数据。
+          {backgroundWarehouses.length} 个仓库正在同步。可在技术诊断中查看进度。
         </section>
       ) : null}
 
       {failedAuthorizedWarehouses.length ? (
         <section className="notice warning">
-          部分已授权仓库订单未同步成功：{failedAuthorizedWarehouses.map((result) => `${result.warehouseId}（${result.message}）`).join("、")}。
-          {retainedWarehouseResults.length ? "这些仓库继续使用最近一次成功数据，本页结论为暂估。" : "当前没有可沿用的数据时，系统不会生成风险结论。"}
+          {failedAuthorizedWarehouses.length} 个仓库同步异常。已有成功快照继续展示，可展开技术诊断查看原因。
         </section>
       ) : null}
 
@@ -4880,11 +4950,11 @@ function MovementBoard({
           </div>
         </div>
         {riskCopyMessage ? <div className="notice good compact-notice">{riskCopyMessage}</div> : null}
-        {!riskMetricsReady ? (
+        {!movementPayload ? (
           <div className="stockup-empty movement-data-unavailable" role="status">
             <DatabaseZap size={24} />
-            <strong>订单数据尚不足以计算库存风险</strong>
-            <span>完成至少一个仓库的订单同步后，系统才会展示缺货、补货和滞销结论。</span>
+            <strong>{loadError ? "库存风险读取失败" : "正在读取库存风险"}</strong>
+            {loadError && <button type="button" className="ghost-button compact-button" disabled={loading} onClick={() => void onReload()}>重试</button>}
           </div>
         ) : <div className="movement-table">
           <div className="movement-row movement-head">
@@ -4903,7 +4973,7 @@ function MovementBoard({
             <SortHeader label="状态" sortKey="status" activeKey={sortKey} direction={sortDirection} onSort={updateSort} />
             <span>处理</span>
           </div>
-          {sortedItems.slice(0, 80).map((item) => (
+          {sortedItems.slice(0, visibleLimit).map((item) => (
             <article className="movement-row" key={`${item.country}-${item.sku}-${item.id}`}>
               <div className="movement-product">
                 <MovementThumb item={item} />
@@ -4914,21 +4984,17 @@ function MovementBoard({
                 </div>
               </div>
               <span>{item.country}</span>
-              <InventoryBreakdown item={item} />
-              <SalesWindowCell value={item.sales3} />
-              <SalesWindowCell value={item.sales7} />
-              <SalesWindowCell value={item.sales15} />
-              <SalesWindowCell value={item.sales30} />
-              <SalesWindowCell value={item.sales60} />
-              <SalesWindowCell value={item.sales90} />
+              {canViewInventory ? <InventoryBreakdown item={item} /> : <span>—</span>}
+              {([item.sales3, item.sales7, item.sales15, item.sales30, item.sales60, item.sales90]).map((value, index) =>
+                hasRiskCoverage(item) ? <SalesWindowCell value={value} key={index} /> : <span key={index}>—</span>)}
               <span className="movement-daily">
-                <strong>{formatDecimal(item.avgDaily7)}</strong>
-                <small>30日 {formatDecimal(item.avgDaily30)}</small>
+                <strong>{hasRiskCoverage(item) ? formatDecimal(item.avgDaily7) : "—"}</strong>
+                {hasRiskCoverage(item) && <small>30日 {formatDecimal(item.avgDaily30)}</small>}
               </span>
-              <Sparkline values={item.trend30} />
-              <DaysCoverInsight item={item} />
-              <MovementStatusInsight item={item} />
-              <button className="ghost-button compact-button" type="button" onClick={() => setSelectedRiskItem(item)}>
+              {hasRiskCoverage(item) ? <Sparkline values={item.trend30} /> : <span>—</span>}
+              {hasRiskCoverage(item) && canViewInventory ? <DaysCoverInsight item={item} /> : <span>—</span>}
+              {hasRiskCoverage(item) ? <span><MovementStatusInsight item={item} />{item.riskOrderCoverage === "cached" && <small> 沿用上次</small>}</span> : <span className="status-pill warning">待核实</span>}
+              <button className="ghost-button compact-button" type="button" disabled={!hasRiskCoverage(item) || !canViewInventory} onClick={() => setSelectedRiskItem(item)}>
                 查看依据
               </button>
             </article>
@@ -4936,18 +5002,22 @@ function MovementBoard({
         </div>}
       </section>
 
-      <details className="panel movement-diagnostics-disclosure">
+      {movementPayload && sortedItems.length > visibleLimit && <button className="ghost-button" type="button" onClick={() => setVisibleLimit((limit) => limit + 50)}>加载更多 SKU</button>}
+
+      {canViewDiagnostics && <details className="panel movement-diagnostics-disclosure" onToggle={(event) => { if (event.currentTarget.open) void loadDiagnostics(); }}>
         <summary>
           <span><strong>数据同步与技术诊断</strong><small>查看仓库连接、分页完整性、失败分片和重试入口</small></span>
           <ChevronDown size={18} />
         </summary>
-        <MovementDiagnosticsPanel
+        {diagnosticsLoading && <div className="notice" role="status">正在读取同步诊断…</div>}
+        {diagnosticsError && <div className="notice warning" role="alert">{diagnosticsError}<button type="button" className="ghost-button compact-button" onClick={() => void loadDiagnostics()}>重试</button></div>}
+        {!diagnosticsLoading && !diagnosticsError && <MovementDiagnosticsPanel
           diagnostics={warehouseDiagnostics}
           onSelectWarehouse={setWarehouse}
           onSyncWarehouseOrders={(warehouseId) => onSyncOrders([warehouseId])}
           syncing={!canSync || syncing || jobRunning}
-        />
-      </details>
+        />}
+      </details>}
 
       {selectedRiskItem ? (
         <div className="modal-layer risk-detail-layer" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedRiskItem(null); }}>
@@ -4994,7 +5064,7 @@ function MovementBoard({
             </section>
             <footer>
               <button className="ghost-button" type="button" onClick={() => setSelectedRiskItem(null)}>暂不处理</button>
-              {canCreateStockupDraft ? <button className="sync-button" type="button" onClick={() => onCreateStockupDraft(selectedRiskItem)} disabled={!riskMetricsReady || selectedRiskItem.source === "warehouse_only" || selectedRiskItem.replenishQty <= 0}>
+              {canCreateStockupDraft ? <button className="sync-button" type="button" onClick={() => onCreateStockupDraft(selectedRiskItem)} disabled={!riskMetricsReady || !hasRiskCoverage(selectedRiskItem) || selectedRiskItem.source === "warehouse_only" || selectedRiskItem.replenishQty <= 0}>
                 <PackageCheck size={16} />创建备货草稿
               </button> : null}
             </footer>

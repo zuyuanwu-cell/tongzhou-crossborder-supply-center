@@ -1747,6 +1747,7 @@ export type MovementItem = {
   status: "缺货" | "补货预警" | "慢销" | "滞销" | "无动销数据" | "健康" | string;
   suggestion: string;
   identityScope?: string;
+  riskOrderCoverage?: MovementRiskCoverage;
   dataCompleteness?: "complete" | "partial" | "waiting" | "incomplete" | string;
   estimatedStockoutDate?: string;
   calculation?: {
@@ -1845,6 +1846,8 @@ export type MovementWarehouseDiagnostic = {
   } | null;
 };
 
+export type MovementRiskCoverage = "ready" | "cached" | "partial" | "missing";
+
 export type MovementPayload = {
   ok: boolean;
   generatedAt: string;
@@ -1857,6 +1860,8 @@ export type MovementPayload = {
   };
   orderDataAvailable?: boolean;
   orderDataComplete?: boolean;
+  warehouseCoverage?: Record<string, MovementRiskCoverage>;
+  riskSnapshot?: { cached: boolean; refreshing: boolean };
   inventorySyncedAt: string;
   windows: number[];
   counts: {
@@ -5239,8 +5244,12 @@ export async function downloadInventorySnapshotCsv(date?: string, warehouseId?: 
   return response.blob();
 }
 
-export function fetchMovement() {
-  return requestJson<MovementPayload>("/api/movement");
+export function fetchMovement(signal?: AbortSignal) {
+  return requestJson<MovementPayload>("/api/movement?view=risk", { signal });
+}
+
+export function fetchMovementDiagnostics(signal?: AbortSignal) {
+  return requestJson<{ ok: boolean; warehouseDiagnostics: MovementWarehouseDiagnostic[] }>("/api/movement?view=diagnostics", { signal });
 }
 
 export function fetchMovementHistory(input: { date?: string; from?: string; to?: string; warehouseId?: string; sku?: string; timezone?: string } = {}) {

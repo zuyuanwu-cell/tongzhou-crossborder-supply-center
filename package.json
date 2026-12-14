@@ -24,6 +24,7 @@
     "test:inventory-pages-contract": "node scripts/inventory-pages-contract-test.mjs",
     "test:outbound-order-reconciliation": "node scripts/outbound-order-reconciliation-test.mjs",
     "test:movement-history-db": "node scripts/movement-history-db-test.mjs",
+    "test:movement-risk-cache": "node scripts/movement-risk-cache-test.mjs",
     "test:movement-snapshot": "node scripts/movement-snapshot-test.mjs",
     "test:stockup-workflow": "node scripts/stockup-workflow-test.mjs",
     "test:sku-coding-registry": "node scripts/sku-coding-registry-test.mjs",
