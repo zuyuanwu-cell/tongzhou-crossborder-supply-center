@@ -108,7 +108,7 @@ import { initPerformanceAnalyticsStore } from "./performance-analytics-db.js";
 import { buildPerformanceAnalyticsPayload, normalizePackagingFeeRules, normalizedCountryKey } from "./performance-analytics.js";
 import { createPerformanceAnalyticsQueryService } from "./performance-query-service.js";
 import { miaoshouBusinessDate, normalizeMiaoshouRevenueBasis, MIAOSHOU_REVENUE_BASES } from "./miaoshou-performance.js";
-import { buildShopDailyReport, normalizeShopFeeRule, parseShopDailyImport, prepareShopDailyMetrics, validateShopFeeRule, METRIC_FIELDS as SHOP_DAILY_METRIC_FIELDS } from "./shop-daily-report.js";
+import { formatDailyRow, buildShopDailyReport, normalizeShopFeeRule, parseShopDailyImport, prepareShopDailyMetrics, validateShopFeeRule, METRIC_FIELDS as SHOP_DAILY_METRIC_FIELDS } from "./shop-daily-report.js";
 import { buildShopDailyCoverage, dateTime as shopDailyDateTime, selectShopDailyRecollect } from "./shop-daily-coverage.js";
 import { initShopDailyReportStore } from "./shop-daily-report-db.js";
 import { projectShopDailyRow, projectShopDailyTikTok, projectShopReviewOrder, shopDailyPermissions } from "./shop-daily-access.js";
@@ -134,7 +134,7 @@ import { buildOverseasInventoryReconciliation, resolveOverseasReconciliationRang
 import { extendMonthlyWarehouseReport, monthlyWarehouseEvidence } from "./monthly-warehouse-close.js";
 import { applyAnnualWarehouseReview, useReviewedOutbound } from "./annual-warehouse-review.js";
 import { buildOutboundOrderReconciliation } from "./outbound-order-reconciliation.js";
-import { buildActiveInventoryWarehouseOptions, buildInventoryValuePayload, createInventoryValuationResolver, latestSnapshotsByPeriod, normalizeInventoryValueEffectiveDate } from "./inventory-value.js";
+import { buildActiveInventoryWarehouseOptions, buildStockupCapital, buildInventoryValuePayload, createInventoryValuationResolver, latestSnapshotsByPeriod, normalizeInventoryValueEffectiveDate } from "./inventory-value.js";
 import { buildMonthlyValuation, firstValuationMonth, initMonthlyValuationStore, shiftValuationMonth, valuationMonthBoundary } from "./monthly-inventory-value.js";
 import { createMonthlyValuationReport, exportMonthlyValuation } from "./monthly-inventory-value-report.js";
 import { createSlowMovingRiskApi } from "./slow-moving-risk-api.js";
@@ -1516,6 +1516,8 @@ function assertSecureRuntimeConfig() {
     throw new Error("Refusing to configure the Hermes partner profile: HERMES_PARTNER_MODEL_PROXY_KEY must be at least 32 characters and different from HERMES_MODEL_PROXY_KEY.");
   }
 }
+
+const stockupTransfers = new Set();
 
 function stockupRecommendationKey(item) {
   return [item.country, item.sku || item.countrySku || item.id].map((value) => String(value || "").trim()).filter(Boolean).join("::").toLowerCase();
@@ -6301,13 +6303,16 @@ function movementResponsePayload(auth = directAuth, options = {}) {
     orders: cachedOrdersSync,
     connections: warehouseConnections,
   }, applyStockupExclusions ? stockupExcludedWarehouseIds() : []);
-  const mergedProducts = mergeWarehouseDataIntoProducts(filteredSources.products, filteredSources.warehouse);
-  const scoped = scopeMovementSources({
-    products: mergedProducts,
-    warehouse: filteredSources.warehouse,
-    orders: filteredSources.orders,
-    connections: filteredSources.connections,
-  }, user);
+  // Filter warehouse rows before summing them into the catalog. A warehouse-scoped
+  // account must never inherit a country-wide fallback from the product cache.
+  const scoped = scopeMovementSources(filteredSources, user);
+  if (scoped.scopes.warehouseIds.length) {
+    scoped.products.catalog = scoped.products.catalog.map(product => ({
+      ...product, stockQty: 0, lockedQty: 0, inTransitQty: 0, warehouseTotalQty: 0,
+      warehouseBreakdown: [], warehouseSyncedAt: "",
+    }));
+  }
+  scoped.products = mergeWarehouseDataIntoProducts(scoped.products, scoped.warehouse);
   const todayKey = dateKeyInTimezone(new Date(), movementHistoryTimezone);
   const evidenceDate = dateKeyInTimezone(new Date(Date.now() - 24 * 60 * 60 * 1000), movementHistoryTimezone);
   const yesterdaySnapshot = movementHistoryStore.getLatestSnapshot({ date: evidenceDate, timezone: movementHistoryTimezone });
@@ -6768,21 +6773,14 @@ function performanceMaterializationContext(exchangeRates, packagingFeeRules, mia
     exchangeRates: exchangeRates.map((rate) => [rate.currency, rate.effectiveDate, rate.rateToCny, rate.source]),
     packagingFeeRules,
     supplementalProductCosts: supplementalProductCosts.map((row) => [
-      row.sku,
-      row.countryKey,
-      row.effectiveDate,
-      row.unitCostCny,
-      row.enabled,
-      row.productName,
-      row.note,
-      row.source,
+      row.sku, row.countryKey, row.countryName, row.effectiveDate, row.unitCostCny, row.enabled,
     ]),
   });
   const dataVersion = createHash("sha1").update(sourceSignature).digest("hex").slice(0, 16);
   return { dataVersion, miaoshouSyncState };
 }
 
-function runPerformanceMaterializationWorker(workerData) {
+function runPerformanceMaterializationWorker(workerData, onStage) {
   return new Promise((resolveWorker, rejectWorker) => {
     const worker = new Worker(new URL("./performance-materialization-worker.js", import.meta.url), { workerData });
     let settled = false;
@@ -6796,7 +6794,8 @@ function runPerformanceMaterializationWorker(workerData) {
       settled = true;
       rejectWorker(error);
     };
-    worker.once("message", (result) => {
+    worker.on("message", (result) => {
+      if (result?.stage) return onStage(result.stage);
       if (!result?.ok) {
         rejectOnce(new Error(result?.message || "经营分析后台物化失败"));
         return;
@@ -6821,7 +6820,9 @@ function startPerformanceMaterialization(context, exchangeRates, packagingFeeRul
     startedAt: new Date().toISOString(),
     promise: null,
   };
+  job.stage = "读取订单";
   job.promise = runPerformanceMaterializationWorker({
+    reportProgress: true,
     dbPath: performanceAnalyticsDbPath,
     orderCachePath,
     sourceSyncedAt: cachedOrdersSync.syncedAt || "",
@@ -6840,7 +6841,7 @@ function startPerformanceMaterialization(context, exchangeRates, packagingFeeRul
     enabledShopKeys: miaoshouEnabledShopKeys(settings),
     syncState: context.miaoshouSyncState,
     transactionSync: performanceMiaoshouSync.status(),
-  }).then((result) => {
+  }, stage => { job.stage = stage; }).then((result) => {
     performanceAnalyticsMaterializedCache = {
       dataVersion: context.dataVersion,
       materializedAt: result.materializedAt || new Date().toISOString(),
@@ -7029,7 +7030,7 @@ function shopDailyActor(auth) {
   return auth?.user?.displayName || auth?.user?.username || auth?.user?.id || "";
 }
 
-async function shopDailyContext(auth, { dateFrom = "", dateTo = "", reviewOrders = [], scopeOnly = false } = {}) {
+async function prepareDailyScope(auth) {
   const user = auth?.user || directAuth.user;
   const scopes = normalizeDataScopes(user.dataScopes);
   const exchangeRates = performanceAnalyticsStore.listExchangeRates();
@@ -7044,13 +7045,18 @@ async function shopDailyContext(auth, { dateFrom = "", dateTo = "", reviewOrders
     shopScopeApplied: shopScope.visibleShopKeys !== null,
     shopKeys: shopScope.visibleShopKeys === null ? [] : [...shopScope.visibleShopKeys],
   };
+  return { scopes, shopScope, scopesWithShops, materialization, exchangeRates, packagingFeeRules };
+}
+
+async function shopDailyContext(auth, { dateFrom = "", dateTo = "", reviewOrders = [], scopeOnly = false } = {}, prepared) {
+  const { scopes, shopScope, scopesWithShops, materialization, exchangeRates, packagingFeeRules } = prepared || await prepareDailyScope(auth);
   const orderNos = [...new Set(reviewOrders
     .filter((row) => row.amount === null && row.orderNo && (shopScope.visibleShopKeys === null || shopScope.visibleShopKeys.has(row.shopKey)))
     .map((row) => row.orderNo))].slice(0, 5000);
   let queryResult;
   try {
     if (scopeOnly && !scopes.countries.length && !scopes.warehouseIds.length && !scopes.skus.length) {
-      queryResult = { visibleShopKeys: shopScope.visibleShopKeys };
+      queryResult = { dataVersion: materialization.dataVersion, visibleShopKeys: shopScope.visibleShopKeys };
     } else {
       queryResult = await performanceAnalyticsQueryService.query({
         dataVersion: materialization.dataVersion,
@@ -7069,6 +7075,7 @@ async function shopDailyContext(auth, { dateFrom = "", dateTo = "", reviewOrders
     console.error("[shop-daily] query worker failed", error);
     throw new Error("店铺日报后台计算暂时不可用，请稍后重试。");
   }
+  if (queryResult.dataVersion !== materialization.dataVersion) throw new Error("订单版本已更新，请刷新日报。");
   const visibleShopKeys = queryResult.visibleShopKeys === null ? null : new Set(queryResult.visibleShopKeys || []);
   const allShops = materialization.shopDirectory?.shops || [];
   const directoryShopKeys = new Set(allShops.map((shop) => shop.key));
@@ -7089,17 +7096,90 @@ function phaseTimer(timing) {
   return timing || { time: (_name, fn) => fn(), timeAsync: (_name, fn) => fn(), mark() {} };
 }
 
+// Keep a bounded set of authorized snapshots. Paging, export and expansion reuse
+// the same calculations. Read permissions and resolve the shop scope on every request.
+const dailySnapshots = new Map();
+const dailyPending = new Map();
+const dailyEpoch = randomBytes(12).toString("hex");
+const dailySnapshotRowLimit = 30000;
+const dailySnapshotLimit = 6;
+const dailySnapshotTtlMs = 60000;
+
 async function buildShopDailyReportResponse(params = {}, auth = directAuth, timing = null) {
   const t = phaseTimer(timing);
   const permissions = shopDailyPermissions(auth);
   const range = performanceDateRange(params);
+  const prepared = await prepareDailyScope(auth);
+  const { materialization, scopesWithShops } = prepared;
+  const revision = shopDailyReportStore.revision;
+  const reportVersion = createHash("sha256").update(JSON.stringify([
+    dailyEpoch, revision, materialization.dataVersion, materialization.targetDataVersion, !!materialization.stale,
+    auth.user?.id, permissions, scopesWithShops, range, params.shopKey, params.projectGroup,
+    params.country, params.platform, params.salesChannel,
+  ])).digest("hex");
+  const now = Date.now();
+  for (const [key, entry] of dailySnapshots) {
+    if (now - entry.at > dailySnapshotTtlMs) dailySnapshots.delete(key);
+  }
+  let snapshot = dailySnapshots.get(reportVersion)?.value;
+  if (!snapshot) {
+    let pending = dailyPending.get(reportVersion);
+    if (!pending) {
+      pending = calculateDailySnapshot(params, auth, t, permissions, range, prepared)
+        .finally(() => dailyPending.delete(reportVersion));
+      dailyPending.set(reportVersion, pending);
+    }
+    snapshot = await pending;
+    if (revision !== shopDailyReportStore.revision) throw new Error("日报数据已更新，请刷新后重试。");
+    if (snapshot.rows.length <= dailySnapshotRowLimit) {
+      dailySnapshots.set(reportVersion, { at: Date.now(), value: snapshot });
+      let size = 0;
+      for (const entry of dailySnapshots.values()) size += entry.value.rows.length;
+      while (dailySnapshots.size > dailySnapshotLimit || size > dailySnapshotRowLimit) {
+        const key = dailySnapshots.keys().next().value;
+        size -= dailySnapshots.get(key).value.rows.length;
+        dailySnapshots.delete(key);
+      }
+    }
+  }
+  const { rows, summary, shopRoster } = snapshot;
+  if (params.page || params.detailShop) {
+    const page = Math.max(1, Math.trunc(Number(params.page)) || 1);
+    const pageSize = Math.min(200, Math.max(1, Math.trunc(Number(params.pageSize)) || 50));
+    const start = (page - 1) * pageSize;
+    const selected = [];
+    let total = 0;
+    for (const row of rows) {
+      if (params.detailShop && row.shopKey !== params.detailShop) continue;
+      if (params.status && row.dataStatus !== params.status) continue;
+      if (params.detailShop || (total >= start && total < start + pageSize)) selected.push(projectShopDailyRow(formatDailyRow(row), permissions));
+      total++;
+    }
+    return { ok: true, reportVersion, total, page, pageSize, rows: selected };
+  }
+  const rowsIncluded = String(params.rows ?? "1") !== "0";
+  const coverage = t.time("coverage", () => buildShopDailyCoverage({
+    report: { rows, filters: summary.filters, shopRoster },
+    directory: materialization.shopDirectory?.shops || [], storeIndex: collectorCenter.storeIndex(),
+    runsForNode: (id) => collectorCenter.getRuns(id, { limit: 200 }),
+    evidenceFor: collectorQuality.reportEvidence, failureFor: collectorQuality.reportFailure,
+    mappedShopKey: collectorQuality.mappedShopKey,
+    activeCommands: (id) => collectorCenter.activeCommands(id),
+    showNodeDetails: permissions.collectorView, includeDetails: params.coverageDetails === "1",
+    allowRecollect: permissions.view, allowReviewReceipt: permissions.edit && permissions.revenue,
+  }));
+  return { ...summary, coverage, reportVersion, rowsIncluded, rows: rowsIncluded ? rows.map(row => projectShopDailyRow(formatDailyRow(row), permissions)) : [] };
+}
+
+async function calculateDailySnapshot(params, auth, t, permissions, range, prepared) {
   const reviewOrders = shopDailyReportStore.listReviewOrders(range);
-  const context = await t.timeAsync("context", () => shopDailyContext(auth, { ...range, reviewOrders }));
+  const context = await t.timeAsync("context", () => shopDailyContext(auth, { ...range, reviewOrders }, prepared));
   // 店铺授权由后端统一强制执行；独立导入但未分配的店铺也不能绕过授权范围。
   const visible = (row) => context.visibleShopKeys === null || context.visibleShopKeys.has(row.shopKey);
   const metrics = shopDailyReportStore.listMetrics(range).filter(visible);
   const scopedReviews = reviewOrders.filter(visible);
   const report = t.time("build", () => buildShopDailyReport({
+    deferDetails: true,
     shops: context.shops,
     systemDaily: context.systemDaily,
     metrics,
@@ -7116,17 +7196,6 @@ async function buildShopDailyReportResponse(params = {}, auth = directAuth, timi
       salesChannel: String(params.salesChannel || ""),
     },
   }));
-  // 默认视图（按店铺汇总）不需要逐日明细；90 天全部店铺的明细有十几 MB，只在「按日明细」、展开店铺、导出时再取。
-  const includeRows = String(params.rows ?? "1") !== "0";
-  const coverage = t.time("coverage", () => buildShopDailyCoverage({
-    report, directory: context.materialization.shopDirectory?.shops || [], storeIndex: collectorCenter.storeIndex(),
-    runsForNode: (id) => collectorCenter.getRuns(id, { limit: 200 }),
-    evidenceFor: collectorQuality.reportEvidence, failureFor: collectorQuality.reportFailure,
-    mappedShopKey: collectorQuality.mappedShopKey,
-    activeCommands: (id) => collectorCenter.activeCommands(id),
-    showNodeDetails: permissions.collectorView, includeDetails: params.coverageDetails === "1",
-    allowRecollect: permissions.view, allowReviewReceipt: permissions.edit && permissions.revenue,
-  }));
   const shopOptions = new Map();
   for (const shop of context.shops) shopOptions.set(shop.key, { value: shop.key, label: shop.displayName || shop.rawName, country: shop.country, platform: shop.platform, projectGroup: shop.projectGroup || "" });
   for (const row of [...report.rows, ...metrics]) if (!shopOptions.has(row.shopKey)) shopOptions.set(row.shopKey, { value: row.shopKey, label: row.shopName || row.shopKey, country: row.country || "", platform: row.platform || "", projectGroup: row.projectGroup || "", standalone: true });
@@ -7137,7 +7206,7 @@ async function buildShopDailyReportResponse(params = {}, auth = directAuth, timi
       || (rule.scope === "platform" && rule.platform === shop.platform)
       || (rule.scope === "country" && normalizedCountryKey(rule.country) === normalizedCountryKey(shop.country)));
   }) : [];
-  return {
+  const summary = {
     ok: true,
     generatedAt: new Date().toISOString(),
     dataVersion: context.materialization.dataVersion,
@@ -7148,15 +7217,12 @@ async function buildShopDailyReportResponse(params = {}, auth = directAuth, timi
     incompleteTotals: projectShopDailyRow(report.incompleteTotals, permissions),
     shops: (permissions.revenue ? report.shops : [...report.shops].sort(shopOrder)).map((row) => projectShopDailyRow(row, permissions)),
     incompleteShops: report.incompleteShops.map((row) => projectShopDailyRow(row, permissions)),
-    rows: includeRows ? report.rows.map((row) => projectShopDailyRow(row, permissions)) : [],
     rowCount: report.rows.length,
     completeRowCount: report.quality.completeRows,
     incompleteRowCount: report.quality.incompleteRows,
-    rowsIncluded: includeRows,
     currencies: report.currencies,
     incompleteCurrencies: report.incompleteCurrencies,
     quality: report.quality,
-    coverage,
     tiktok: projectShopDailyTikTok(report.tiktok, permissions),
     rules,
     reviewOrders: permissions.edit ? scopedReviews.map((row) => projectShopReviewOrder(row, permissions)) : [],
@@ -7171,6 +7237,7 @@ async function buildShopDailyReportResponse(params = {}, auth = directAuth, timi
     importLog: permissions.allShops && permissions.edit ? shopDailyReportStore.listImportLog(10) : [],
     ingestConfigured: permissions.collectorManage && Boolean(shopMetricsIngestToken),
   };
+  return { summary, rows: report.rows, shopRoster: report.shopRoster };
 }
 
 async function canAccessShopDailyShops(auth, shopKeys) {
@@ -7354,6 +7421,38 @@ function normalizeShopReviewInput(row = {}) {
   };
 }
 
+// Read the last completed snapshot without starting a reconciliation on dashboard load.
+async function scopedProfitSnapshot(auth, items = null) {
+  const snapshot = ensurePerformanceMaterializationCacheLoaded();
+  if (performanceAnalyticsMaterializationJob) return { state: "updating" };
+  if (!snapshot?.dataVersion) return { state: "unavailable" };
+  const user = auth.user || directAuth.user;
+  const shopScope = resolveShopScope({ user, directory: snapshot.shopDirectory, canManageAll: hasPermission(auth, "performance_manage") });
+  const scopes = {
+    ...normalizeDataScopes(user.dataScopes),
+    shopScopeApplied: shopScope.visibleShopKeys !== null,
+    shopKeys: [...(shopScope.visibleShopKeys || [])],
+  };
+  const filters = performanceDateRange({});
+  const key = JSON.stringify(["profit-risk", snapshot.dataVersion, filters, scopes, items]);
+  const cached = cachedDerivedResponse(key);
+  if (cached) return cached;
+  const result = await performanceAnalyticsQueryService.query({
+    queryType: items ? "stockup-profit" : "profit-risk", params: { items }, filters, scopes,
+    dataVersion: snapshot.dataVersion,
+    materializedFacts: snapshot.facts || undefined,
+    cachePath: snapshot.facts ? "" : performanceMaterializationCachePath,
+    partitionDir: snapshot.partitioned ? snapshot.partitionDir || performancePartitionDir : "",
+    exchangeRates: performanceAnalyticsStore.listExchangeRates(),
+    packagingFeeRules: normalizePackagingFeeRules(performanceAnalyticsStore.getPerformanceSettings().packagingFeeRules),
+  });
+  if (performanceAnalyticsMaterializationJob || snapshot !== performanceAnalyticsMaterializedCache ||
+      result.dataVersion !== snapshot.dataVersion) return { state: "updating" };
+  return cacheDerivedResponse(key, {
+    state: "ready", filters, materializedAt: snapshot.materializedAt, ...result.payload,
+  });
+}
+
 async function buildPerformanceAnalyticsResponse(params = {}, auth = directAuth) {
   const queryStartedAt = Date.now();
   const range = performanceDateRange(params);
@@ -7384,6 +7483,8 @@ async function buildPerformanceAnalyticsResponse(params = {}, auth = directAuth)
   };
   const cacheKey = JSON.stringify({
     dataVersion: materialization.dataVersion,
+    targetDataVersion: materialization.targetDataVersion,
+    ledgerUpdatedAt: supplementalProductCosts.reduce((latest, row) => row.updatedAt > latest ? row.updatedAt : latest, ""),
     filters,
     user: user.id || user.username || auth.role || "anonymous",
     role: auth.role || user.role || "",
@@ -7403,7 +7504,7 @@ async function buildPerformanceAnalyticsResponse(params = {}, auth = directAuth)
       exchangeRates,
       packagingFeeRules,
       filters,
-      scopes,
+      scopes: scopesWithShops,
       limits: { products: 100, recentFacts: 50 },
     });
   } catch (error) {
@@ -8885,6 +8986,9 @@ function updateStockupDecision(payload, status) {
   const key = String(payload?.recommendationKey || stockupRecommendationKey(item)).trim();
   if (!key) throw new Error("缺少备货建议标识。");
   cachedStockupDecisions.decisions = cachedStockupDecisions.decisions || {};
+  if (status !== "accepted" && stockupTransfers.has(key)) {
+    throw Object.assign(new Error("该建议正在转入正式流程，请稍后再试。"), { statusCode: 409 });
+  }
   if (status === "pending") {
     delete cachedStockupDecisions.decisions[key];
     saveStockupDecisionCache();
@@ -8911,12 +9015,13 @@ async function ensureRecommendationWorkflowDemand(payload = {}) {
   const item = payload.recommendation || payload || {};
   const recommendationKey = String(payload.recommendationKey || stockupRecommendationKey(item)).trim();
   if (!recommendationKey) throw new Error("缺少备货建议标识。");
-  const decision = cachedStockupDecisions.decisions?.[recommendationKey] || {};
+  cachedStockupDecisions.decisions ||= {};
+  const decision = cachedStockupDecisions.decisions[recommendationKey] || {};
   const workflow = await loadStockupWorkflow();
   const marker = `中台动销建议:${recommendationKey}`;
   const linkedDemand = workflow.demands.find((demand) => (
     (decision.workflowDemandRecordId && demand.id === decision.workflowDemandRecordId)
-    || String(demand.reason || "").includes(marker)
+    || String(demand.reason || "").split("｜").some(part => part.trim() === marker)
   ));
   if (linkedDemand) {
     cachedStockupDecisions.decisions[recommendationKey] = {
@@ -8933,7 +9038,7 @@ async function ensureRecommendationWorkflowDemand(payload = {}) {
     String(candidate.sku || "").trim().toLowerCase() === sku.toLowerCase()
   ));
   if (!product) throw new Error(`SKU ${sku || "未填写"} 尚未在产品库找到正式档案，请先核对产品库后重试。`);
-  const requestedQty = Math.max(0, numberOrZero(item.netReplenishQty || item.replenishQty));
+  const requestedQty = Math.max(0, numberOrZero(item.netReplenishQty ?? item.replenishQty));
   const result = await createStockupDemand({
     productSourceType: "已有产品",
     productRecordId: product.id,
@@ -8974,7 +9079,7 @@ function createStockupPlan(payload = {}) {
     country: String(item.country || payload.country || "").trim(),
     name: String(item.name || payload.name || "").trim(),
     unit: String(item.unit || payload.unit || "").trim(),
-    quantity: Math.max(0, numberOrZero(payload.quantity || item.netReplenishQty || item.replenishQty)),
+    quantity: Math.max(0, numberOrZero(payload.quantity ?? item.netReplenishQty ?? item.replenishQty)),
     planType: payload.planType === "outsourcing" ? "outsourcing" : "purchase",
     owner: String(payload.owner || "").trim(),
     expectedArrivalAt: String(payload.expectedArrivalAt || "").trim(),
@@ -10763,6 +10868,18 @@ async function handleRequest(req, res) {
       return;
     }
 
+    if (url.pathname === "/api/dashboard-summary/profit-risk" && req.method === "GET") {
+      const auth = getAuth(req);
+      if (!["dashboard", "performance_analysis", "performance_revenue", "performance_cost", "performance_profit"]
+        .every(permission => hasPermission(auth, permission))) {
+        sendJson(res, 403, { ok: false, message: "当前账号没有查看利润风险的权限。" });
+        return;
+      }
+      res.setHeader("Cache-Control", "no-store");
+      sendJson(res, 200, { ok: true, ...await scopedProfitSnapshot(auth) });
+      return;
+    }
+
     if (url.pathname === "/api/dashboard-summary" && req.method === "GET") {
       const auth = getAuth(req);
       if (!hasPermission(auth, "dashboard")) {
@@ -11193,7 +11310,27 @@ async function handleRequest(req, res) {
         return;
       }
       try {
-        sendJson(res, 200, overseasReconciliationPayload(auth, Object.fromEntries(url.searchParams.entries())));
+        const { view, ...filters } = Object.fromEntries(url.searchParams.entries());
+        const result = overseasReconciliationPayload(auth, filters);
+        if (view === "quality") {
+          const warehouses = result.warehouses.filter(row => !filters.warehouseId || row.warehouseId === filters.warehouseId);
+          const items = [];
+          let count = 0;
+          for (const warehouse of warehouses) {
+            count += warehouse.anomalySkuCount;
+            // Each warehouse already sorts its SKU rows by absolute variance.
+            let included = 0;
+            for (const row of warehouse.skuRows) {
+              if (row.differenceTone === "balanced") continue;
+              const { warehouseName, sku, actualInventoryQty, theoreticalInventoryQty, varianceQty } = row;
+              items.push({ warehouseName, sku, actualInventoryQty, theoreticalInventoryQty, varianceQty });
+              if (++included === 20) break;
+            }
+          }
+          items.sort((a, b) => Math.abs(b.varianceQty) - Math.abs(a.varianceQty));
+          sendJson(res, 200, { ok: true, from: result.ranges.current.from, to: result.ranges.current.to,
+            complete: result.dataWindow.complete, count, warehouses: warehouses.length, items: items.slice(0, 20) });
+        } else sendJson(res, 200, result);
       } catch (error) {
         sendJson(res, 400, { ok: false, message: error?.message || "海外仓库存对账读取失败。" });
       }
@@ -15023,6 +15160,7 @@ async function handleRequest(req, res) {
         sendJson(res, 403, { ok: false, message: "该账号没有查看店铺日报的权限。" });
         return;
       }
+      res.setHeader("Cache-Control", "no-store");
       const payload = await buildShopDailyReportResponse({
         dateFrom: url.searchParams.get("dateFrom") || "",
         dateTo: url.searchParams.get("dateTo") || "",
@@ -15033,6 +15171,10 @@ async function handleRequest(req, res) {
         salesChannel: url.searchParams.get("salesChannel") || "",
         rows: url.searchParams.get("rows") ?? "1",
         coverageDetails: url.searchParams.get("coverageDetails") ?? "0",
+        page: url.searchParams.get("page"),
+        pageSize: url.searchParams.get("pageSize"),
+        detailShop: url.searchParams.get("detailShop"),
+        status: url.searchParams.get("status"),
       }, auth, res.timing);
       res.timing?.time("serialize", () => {});
       sendJson(res, 200, payload);
@@ -15705,6 +15847,17 @@ async function handleRequest(req, res) {
       const saved = shopDailyReportStore.setFeeRules(rules, shopDailyActor(auth));
       appendActionLog(auth, "更新店铺日报费率", "shop_daily_fee_rules", String(saved.length), { count: saved.length });
       sendJson(res, 200, { ok: true, rules: saved });
+      return;
+    }
+
+    if (url.pathname === "/api/performance-analytics/refresh-status" && req.method === "GET") {
+      if (!hasPermission(getAuth(req), "performance_analysis")) {
+        sendJson(res, 403, { ok: false, message: "当前账号没有经营贡献分析权限。" });
+        return;
+      }
+      const job = performanceAnalyticsMaterializationJob;
+      res.setHeader("Cache-Control", "no-store");
+      sendJson(res, 200, { ok: true, running: Boolean(job), stage: job?.stage || "" });
       return;
     }
 
@@ -16952,14 +17105,82 @@ async function handleRequest(req, res) {
       return;
     }
 
+    if (url.pathname === "/api/stockup/capital" && req.method === "GET") {
+      const auth = getAuth(req);
+      if (!["stockup_recommendations_view", "inventory_value", "movement", "movement_inventory", "movement_warehouse"]
+        .every(permission => hasPermission(auth, permission))) {
+        sendJson(res, 403, { ok: false, message: "当前账号缺少库存货值或动销仓库权限。" });
+        return;
+      }
+      res.setHeader("Cache-Control", "no-store");
+      const movement = await readMovement(auth);
+      const capital = buildStockupCapital({
+        overview: url.searchParams.get("view") === "overview",
+        movement, products: cachedProducts, date: dateKeyInTimezone(new Date(), inventorySnapshotTimezone),
+        supplementalCosts: performanceAnalyticsStore.listSupplementalProductCosts(),
+        exchangeRates: performanceAnalyticsStore.listExchangeRates(),
+        warehouseCodes: new Map(warehouseConnections.map(wh => [wh.id, wh.resolvedWarehouseId || wh.warehouseCode])),
+      });
+      sendJson(res, 200, { ok: true, ...capital });
+      return;
+    }
+
+    if (url.pathname === "/api/stockup/recommendations/check" && req.method === "POST") {
+      const auth = getAuth(req);
+      if (!hasPermission(auth, "stockup_recommendations_view")) {
+        sendJson(res, 403, { ok: false, message: "当前账号没有备货建议查看权限。" });
+        return;
+      }
+      const body = await parseRequestBody(req);
+      if (!Array.isArray(body.items) || !body.items.length || body.items.length > 40 ||
+          body.items.some(item => typeof item?.sku !== "string" || !item.sku.trim() || item.sku.length > 150 ||
+            typeof item.country !== "string" || !item.country.trim() || item.country.length > 80)) {
+        sendJson(res, 400, { ok: false, message: "每次核对 1 至 40 个有效的 SKU 和国家组合。" });
+        return;
+      }
+      const items = body.items.map(item => ({ sku: item.sku.trim().toUpperCase(), country: normalizedCountryKey(item.country) }));
+      const canPurchase = ["stockup_execution_view", "stockup_execution_update", "stockup_execution_manage", "stockup_workflow_manage"]
+        .some(permission => hasPermission(auth, permission));
+      const canProfit = ["performance_analysis", "performance_revenue", "performance_cost", "performance_profit"]
+        .every(permission => hasPermission(auth, permission));
+      const purchases = canPurchase ? stockupCollaborationService.pendingPurchases(items, normalizeDataScopes(auth.user?.dataScopes)) : null;
+      const profit = canProfit ? await scopedProfitSnapshot(auth, items).catch(error => {
+        console.error("[stockup] profit snapshot unavailable", error);
+        return { state: "unavailable" };
+      }) : null;
+      res.setHeader("Cache-Control", "no-store");
+      sendJson(res, 200, { ok: true, purchases, profit });
+      return;
+    }
+
     if (url.pathname === "/api/stockup/recommendations/accept" && req.method === "POST") {
       if (!hasPermission(getAuth(req), "stockup_recommendations_manage")) {
         sendJson(res, 403, { ok: false, message: "当前账号没有备货建议处理权限。" });
         return;
       }
       const payload = await parseRequestBody(req);
-      updateStockupDecision(payload, "accepted");
-      const transfer = await ensureRecommendationWorkflowDemand(payload);
+      const submitted = payload?.recommendation || payload || {};
+      const current = buildCurrentStockupPayload().recommendations.find(row =>
+        row.recommendationKey === (payload?.recommendationKey || stockupRecommendationKey(submitted)));
+      if (!current || !(current.netReplenishQty > 0) ||
+          Number(submitted.netReplenishQty ?? submitted.replenishQty) !== current.netReplenishQty) {
+        sendJson(res, 409, { ok: false, message: "备货建议已变化或净需求为零，请刷新后重新核对。" });
+        return;
+      }
+      const key = current.recommendationKey;
+      if (current.workflowDemandRecordId || stockupTransfers.has(key)) {
+        sendJson(res, 409, { ok: false, message: "该建议已转入或正在转入正式流程，请刷新后查看。" });
+        return;
+      }
+      payload.recommendation = current;
+      let transfer;
+      stockupTransfers.add(key);
+      try {
+        transfer = await ensureRecommendationWorkflowDemand(payload);
+        updateStockupDecision(payload, "accepted");
+      } finally {
+        stockupTransfers.delete(key);
+      }
       const item = payload?.recommendation || payload || {};
       appendActionLog(getAuth(req), "采纳备货建议", "stockup_recommendation", String(item.sku || item.countrySku || payload?.recommendationKey || "").trim(), {
         recommendationKey: payload?.recommendationKey || stockupRecommendationKey(item),

@@ -14,6 +14,10 @@ import { createReviewStore, reviewTeam, reviewScope } from "../server/review-tas
 import { attachReview, reviewPage, reviewIndex } from "../server/movement-review.js";
 import { projectMovementPayload } from "../server/movement-access.js";
 
+const duplicateAliases = buildStockupPayload({ items: [{ sku: "ABC", countrySku: "abc", id: "ABC", replenishQty: 10 }] },
+  {}, { orders: [{ tongzhouSku: "ABC", inProductionQty: 3 }] });
+assert.equal(duplicateAliases.recommendations[0].netReplenishQty, 7, "同一委外单只能扣一次");
+
 const options = { todayKey: "2026-06-10", timezone: "Asia/Shanghai" };
 const product = { id: "a", country: "俄罗斯", sku: "TZKJ-1234", stockQty: 0 };
 const products = { catalog: [product] };

@@ -857,9 +857,16 @@ export async function initPerformanceAnalyticsStore(dbPath) {
     };
   }
 
+  // The ledger is read multiple times per analytics request. Share an immutable
+  // snapshot until the next successful transaction in this store.
+  let costSnapshot;
   function listSupplementalProductCosts() {
-    return all(db, `SELECT * FROM performance_supplemental_costs
-      ORDER BY sku ASC, country_key ASC, effective_date DESC`).map(supplementalCost);
+    if (!costSnapshot) {
+      const rows = all(db, `SELECT * FROM performance_supplemental_costs
+        ORDER BY sku ASC, country_key ASC, effective_date DESC`);
+      costSnapshot = Object.freeze(rows.map(row => Object.freeze(supplementalCost(row))));
+    }
+    return costSnapshot;
   }
 
   function lookupSupplementalCosts(rows) {
@@ -909,6 +916,7 @@ export async function initPerformanceAnalyticsStore(dbPath) {
         ]);
       }
       db.run("COMMIT");
+      costSnapshot = undefined;
     } catch (error) {
       db.run("ROLLBACK");
       throw error;

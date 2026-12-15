@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { transform } from "esbuild";
-import { buildActiveInventoryWarehouseOptions, buildInventoryValuePayload, normalizeInventoryValueEffectiveDate } from "../server/inventory-value.js";
+import { buildStockupCapital, buildActiveInventoryWarehouseOptions, buildInventoryValuePayload, normalizeInventoryValueEffectiveDate } from "../server/inventory-value.js";
 import { normalizeSeaInventory, normalizeYunInventory } from "../server/wms-adapters.js";
 
 const products = {
@@ -36,6 +36,46 @@ const snapshots = [
     ],
   },
 ];
+
+const slowStock = { sku: "SKU-A", country: "印尼", availableQty: 10, status: "慢销", sales30: 1, sales90: 3, dataCompleteness: "complete" };
+const capitalInput = {
+  date: "2026-09-08", warehouseCodes: new Map([["W1", "WH-A"], ["W2", "WH-B"]]),
+  products: { ...products, warehouseCosts: [{ warehouseCode: "WH-B", sku: "SKU-A", unitCostCny: 12 }] },
+  movement: { orderDataComplete: true, inventorySyncedAt: "2026-09-08", items: [
+    { ...slowStock, replenishQty: 5, warehouseBreakdown: [{ warehouseId: "W1", availableQty: 4 }, { warehouseId: "W2", availableQty: 6 }] },
+    { ...slowStock, sku: "SKU-B", status: "补货预警" },
+    { ...slowStock, sku: "SKU-C", status: "滞销" },
+    { ...slowStock, sku: "SKU-D", dataCompleteness: "partial" },
+  ] },
+  supplementalCosts: [{ sku: "SKU-B", countryKey: "ID", unitCostCny: 3, effectiveDate: "2026-09-08" },
+    { sku: "SKU-C", countryKey: "ID", unitCostCny: 3, effectiveDate: "2026-09-09" }],
+};
+const capital = buildStockupCapital(capitalInput);
+const summaryInput = { ...capitalInput, overview: true, movement: { ...capitalInput.movement, items: [
+  ...capitalInput.movement.items,
+  ...[4, 3, 1, 2].map(daysCover => ({ ...slowStock, sku: "R"+daysCover, status: "补货预警", daysCover })),
+  { ...slowStock, sku: "X", status: "缺货", availableQty: 0 },
+  { ...slowStock, sku: "Y", status: "缺货", dataCompleteness: "partial" },
+  ...[1, 2, 3, 4].map(availableQty => ({ ...slowStock, availableQty })),
+] } };
+const overview = buildStockupCapital(summaryInput);
+assert.equal(overview.quotes, undefined);
+assert.equal(overview.urgentCount, 6);
+assert.deepEqual(overview.urgent.map(x => x.sku), ["X", "R1", "R2"]);
+assert.equal(overview.slowCount, 6);
+assert.equal(overview.slowMissing, 1);
+assert.equal(overview.slow.length, 3);
+assert.equal(overview.slowValue, buildStockupCapital({ ...summaryInput, overview: false }).slowValue);
+assert.equal(buildStockupCapital({ ...summaryInput, movement: { ...summaryInput.movement, orderDataComplete: false } }).urgentCount, 0);
+assert.equal(capital.knownValue, 212);
+assert.equal(capital.slowValue, 112);
+assert.equal(capital.slow.length, 2);
+assert.equal(capital.slow[1].value, null);
+assert.equal(capital.missing, 1);
+assert.equal(capital.uncertain, 1);
+assert.equal(capital.quotes[0].unitCost, null);
+assert.equal(capital.quotes[1].unitCost, 3);
+assert.equal(buildStockupCapital({ ...capitalInput, movement: { ...capitalInput.movement, orderDataComplete: false } }).slow.length, 0);
 
 const payload = buildInventoryValuePayload({
   snapshots,

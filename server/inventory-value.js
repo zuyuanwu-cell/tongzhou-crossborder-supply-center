@@ -493,6 +493,75 @@ export function createInventoryValuationResolver(products, supplementalCosts, ex
   };
 }
 
+// Current sellable units only. Locked stock and inbound orders are excluded.
+export function buildStockupCapital({ movement, products, supplementalCosts, exchangeRates, date, warehouseCodes, overview = false }) {
+  const urgent = [];
+  let urgentCount = 0, slowCount = 0, slowMissing = 0;
+  const prioritize = (a, b) => Number(b.status === "缺货") - Number(a.status === "缺货")
+    || (a.daysCover ?? Infinity) - (b.daysCover ?? Infinity) || b.sales30 - a.sales30;
+  const byValue = (a, b) => (b.value ?? -1) - (a.value ?? -1);
+  function keepFirstThree(list, item, compare) {
+    if (list.length === 3 && compare(item, list[2]) >= 0) return;
+    list.push(item);
+    list.sort(compare);
+    if (list.length > 3) list.pop();
+  }
+  const context = inventoryValuationContext(products, supplementalCosts, exchangeRates);
+  const slow = [];
+  const quotes = [];
+  let knownCents = 0, slowCents = 0, missing = 0, uncertain = 0, evaluated = 0;
+  for (const row of movement.items) {
+    const { sku, country, availableQty, status } = row;
+    const price = item => resolveCost({ ...context, sku, country, snapshotDate: date, item });
+    const warehouses = row.warehouseBreakdown || [];
+    const parts = warehouses.length ? warehouses.map(wh => ({
+      quantity: wh.availableQty,
+      cost: price({ providerWarehouseCode: warehouseCodes.get(wh.warehouseId) || wh.providerWarehouseCode }),
+    })) : [{ quantity: availableQty, cost: price({}) }];
+    const costs = new Set(parts.map(part => part.cost.unitCostCny));
+    const valid = Boolean(text(sku) && text(country) && !row.dataGap);
+    const uniform = valid && costs.size === 1 && parts[0].cost.unitCostCny > 0;
+    const reliable = valid && row.dataCompleteness === "complete" && movement.orderDataComplete && movement.inventorySyncedAt;
+    if (overview && reliable && ["缺货", "补货预警"].includes(status)) {
+      urgentCount++;
+      keepFirstThree(urgent, { sku, country, status, daysCover: row.daysCover, sales30: row.sales30, unit: row.unit }, prioritize);
+    }
+    if (!overview && (row.replenishQty > 0 || ["缺货", "补货预警"].includes(status))) {
+      quotes.push({
+        sku, country, unit: row.unit || "", unitCost: uniform ? parts[0].cost.unitCostCny : null,
+        source: uniform ? [...new Set(parts.map(part => part.cost.sourceLabel))].join(" / ")
+          : costs.size > 1 ? "仓间价格不一致" : "待核价",
+      });
+    }
+    if (!(availableQty > 0)) continue;
+    const balanced = Math.abs(parts.reduce((sum, part) => sum + part.quantity, 0) - availableQty) < 0.0001;
+    const priced = valid && balanced && parts.every(part => part.quantity >= 0 && (!part.quantity || part.cost.unitCostCny > 0));
+    const cents = priced ? Math.round(parts.reduce((sum, part) => sum + part.quantity * part.cost.unitCostCny, 0) * 100) : null;
+    if (cents === null) missing++;
+    else knownCents += cents;
+    if (!reliable) {
+      uncertain++;
+      continue;
+    }
+    evaluated++;
+    if (!["滞销", "慢销"].includes(status)) continue;
+    if (cents !== null) slowCents += cents;
+    else slowMissing++;
+    slowCount++;
+    const entry = { sku, country, status, unit: row.unit || "", availableQty, sales30: row.sales30,
+      sales90: row.sales90, daysCover: row.daysCover, value: cents === null ? null : cents / 100 };
+    if (overview) keepFirstThree(slow, entry, byValue);
+    else slow.push(entry);
+  }
+  if (!overview) slow.sort(byValue);
+  return {
+    date, inventorySyncedAt: movement.inventorySyncedAt, orderSyncedAt: movement.orderSyncedAt,
+    complete: Boolean(movement.orderDataComplete && movement.inventorySyncedAt),
+    knownValue: knownCents / 100, slowValue: slowCents / 100, missing, evaluated, uncertain, slow,
+    ...(overview ? { slowCount, slowMissing, urgentCount, urgent } : { quotes }),
+  };
+}
+
 export function buildInventoryValuePayload({
   snapshots = [],
   products = {},

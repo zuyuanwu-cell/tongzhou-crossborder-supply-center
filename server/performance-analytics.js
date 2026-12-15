@@ -203,12 +203,34 @@ function buildSupplementalCostLookup(rows = []) {
 function supplementalCostFor(lookup, sku, country, orderDate) {
   const countryKey = normalizedCountryKey(country);
   if (!countryKey) return null;
-  const versions = normalizedSkuKeys(sku).flatMap((skuKey) => lookup.get(`${skuKey}|${countryKey}`) || []);
   let matched = null;
-  for (const row of versions) {
-    if ((!orderDate || row.effectiveDate <= orderDate) && (!matched || row.effectiveDate > matched.effectiveDate)) matched = row;
+  for (const key of normalizedSkuKeys(sku)) {
+    const versions = lookup.get(`${key}|${countryKey}`);
+    if (!versions) continue;
+    // Find the first applicable version for each alias, retaining tie precedence.
+    let low = 0, high = versions.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (!orderDate || versions[mid].effectiveDate <= orderDate) low = mid + 1;
+      else high = mid;
+    }
+    if (!low) continue;
+    let i = low - 1;
+    while (i && versions[i - 1].effectiveDate === versions[i].effectiveDate) i--;
+    if (!matched || versions[i].effectiveDate > matched.effectiveDate) matched = versions[i];
   }
   return matched?.enabled ? matched : null;
+}
+
+// Reuse the calculation's alias, date and disabled-version semantics for cache invalidation.
+export function supplementalDependency(rows = []) {
+  if (!rows.length) return null;
+  const lookup = buildSupplementalCostLookup(rows);
+  return fact => {
+    const date = dateKey(fact.orderDate || fact.shippedAt || fact.createdAt);
+    const cost = supplementalCostFor(lookup, fact.sku, fact.country, date);
+    return cost && [cost.sku, cost.countryKey, cost.countryName, cost.effectiveDate, cost.unitCostCny];
+  };
 }
 
 function buildRateLookup(exchangeRates = []) {
@@ -366,9 +388,46 @@ function resultLimit(value, fallback) {
   return Number.isFinite(numeric) && numeric > 0 ? Math.floor(numeric) : fallback;
 }
 
+// Both the dashboard and detail report use contribution only for allocated orders.
+function reviewedProfit(row) {
+  if (row.salesAmountScope === "miaoshou_order_allocated") {
+    return row.contributionCovered ? row.contributionProfitCny : null;
+  }
+  return row.profitCovered ? row.estimatedProfitCny : null;
+}
+
+export function summarizeProfitRisk(rows) {
+  const losses = new Map();
+  let missing = 0, missingCost = 0, negative = 0, grossLoss = 0, contributionLoss = 0;
+  for (const row of rows) {
+    const value = reviewedProfit(row);
+    if (!Number.isFinite(value)) {
+      missing++;
+      if (!row.productCostCovered) missingCost++;
+    } else if (value < 0) {
+      negative++;
+      if (row.salesAmountScope === "miaoshou_order_allocated") contributionLoss++;
+      else grossLoss++;
+      const sku = text(row.sku).toUpperCase();
+      const country = normalizedCountryKey(row.country);
+      if (!sku || !country) continue;
+      const metric = row.salesAmountScope === "miaoshou_order_allocated" ? "贡献亏损" : "毛利亏损";
+      const key = JSON.stringify([sku, country, metric]);
+      const group = losses.get(key) || { sku, country, metric, lines: 0, loss: 0 };
+      group.lines++;
+      group.loss -= value;
+      losses.set(key, group);
+    }
+  }
+  const topLosses = [...losses.values()].sort((a, b) => b.loss - a.loss).slice(0, 3);
+  for (const row of topLosses) row.loss = Math.round(row.loss * 100) / 100;
+  return { total: rows.length, missing, missingCost, negative, grossLoss, contributionLoss, topLosses };
+}
+
 // One order line can need several corrections. Count it once in the headline.
 function createProfitReview() {
   const buckets = new Map();
+  const missingCurrencies = new Set();
   let affected = 0;
   function record(reason, row, loss = 0) {
     let bucket = buckets.get(reason);
@@ -379,10 +438,13 @@ function createProfitReview() {
     bucket.lines++;
     const sku = text(row.sku);
     const country = text(row.country);
-    const key = country + "\0" + sku;
+    const currency = reason === "缺成本汇率" ? text(row.costCurrency).toUpperCase()
+      : reason === "缺币种或汇率" ? text(row.currency).toUpperCase() : "";
+    if (/^[A-Z]{3}$/.test(currency)) missingCurrencies.add(currency);
+    const key = country + "\0" + sku + "\0" + currency;
     let group = bucket.groups.get(key);
     if (!group) {
-      group = { sku, country, lines: 0, quantity: 0, first: row.orderDate, last: row.orderDate, loss: 0 };
+      group = { sku, country, currency, lines: 0, quantity: 0, first: row.orderDate, last: row.orderDate, loss: 0 };
       bucket.groups.set(key, group);
     }
     group.lines++;
@@ -393,13 +455,22 @@ function createProfitReview() {
   }
   return {
     add(row) {
+      if (row.productMatched === false) record("SKU 未匹配", row);
       const allocated = row.salesAmountScope === "miaoshou_order_allocated";
-      if (allocated ? row.contributionCovered : row.profitCovered) {
-        const value = allocated ? row.contributionProfitCny : row.estimatedProfitCny;
+      const value = reviewedProfit(row);
+      if (Number.isFinite(value)) {
         if (value >= 0) return;
         record(allocated ? "贡献亏损" : "毛利亏损", row, -value);
       } else {
-        if (!row.productCostCovered) record("缺产品成本", row);
+        const incomplete = !row.productCostCovered || !row.packagingCostCovered || !row.salesAmountValid ||
+          row.salesAmount <= 0 || !row.currency || !row.rateToCny || (allocated && !row.transactionCostCovered);
+        if (!incomplete) record("利润待核算", row);
+        if (!row.productCostCovered) {
+          if (!(row.quantity > 0)) record("数量异常", row);
+          else if (row.unitCostOriginal > 0 && !row.costRateToCny) record("缺成本汇率", row);
+          else if (row.unitCostOriginal > 0) record("成本金额异常", row);
+          else record("缺产品成本", row);
+        }
         if (!row.packagingCostCovered) record("缺包装规则", row);
         if (!row.salesAmountValid || row.salesAmount <= 0) record("销售额异常", row);
         if (!row.currency || !row.rateToCny) record("缺币种或汇率", row);
@@ -408,16 +479,19 @@ function createProfitReview() {
       affected++;
     },
     result() {
-      return { affected, reasons: Array.from(buckets.values(), ({ reason, lines, groups }) => ({
+      const groupsByReason = Array.from(buckets.values(), ({ reason, lines, groups }) => ({
         reason, lines, count: groups.size,
         items: Array.from(groups.values()).sort((a, b) => b.lines - a.lines || b.loss - a.loss || a.sku.localeCompare(b.sku))
           .slice(0, 30).map(item => ({ ...item, loss: round(item.loss) })),
-      })).sort((a, b) => b.lines - a.lines) };
+      })).sort((a, b) => b.lines - a.lines);
+      // An unmatched SKU may already have valid supplemental costs.
+      return { affected, missingCurrencies: [...missingCurrencies].sort(), reasons: groupsByReason.filter(item => item.reason !== "SKU 未匹配"),
+        unmatched: groupsByReason.find(item => item.reason === "SKU 未匹配") };
     },
   };
 }
 
-function buildPerformanceAnalyticsPayloadLegacy({ facts = [], products = {}, exchangeRates = [], packagingFeeRules = DEFAULT_PACKAGING_FEE_RULES, supplementalProductCosts = [], filters = {}, limits = {}, onMaterializedFact = null } = {}) {
+function buildPerformanceAnalyticsPayloadLegacy({ facts = [], products = {}, exchangeRates = [], packagingFeeRules = DEFAULT_PACKAGING_FEE_RULES, supplementalProductCosts = [], filters = {}, limits = {}, onMaterializedFact = null } = {}, rowsOnly = false) {
   const productLookup = buildPerformanceProductLookup(products);
   const supplementalCostLookup = buildSupplementalCostLookup(supplementalProductCosts);
   const rateLookup = buildRateLookup(exchangeRates);
@@ -587,6 +661,7 @@ function buildPerformanceAnalyticsPayloadLegacy({ facts = [], products = {}, exc
       contributionProfitCny,
     };
     if (typeof onMaterializedFact === "function") onMaterializedFact(row);
+    if (rowsOnly) continue;
     quality.totalLines += 1;
     if (!text(source.sku)) quality.missingSkuLines += 1;
     if (!product) quality.unmatchedProductLines += 1;
@@ -602,7 +677,7 @@ function buildPerformanceAnalyticsPayloadLegacy({ facts = [], products = {}, exc
     if (futureCostFallback) quality.futureCostFallbackLines += 1;
     if (source.salesAmountScope === "legacy_order_allocated") quality.legacyAllocatedLines += 1;
     addFact(total, row);
-    if (!onMaterializedFact) review.add(row);
+    review.add(row);
     const productKey = row.sku || row.productName;
     const productRow = productMap.get(productKey) || aggregateTemplate(productKey, {
       sku: row.sku || "",
@@ -654,6 +729,7 @@ function buildPerformanceAnalyticsPayloadLegacy({ facts = [], products = {}, exc
       contributionCovered: row.contributionCovered,
     });
   }
+  if (rowsOnly) return;
   const totalPublic = publicAggregate(total, total.salesCny);
   const productsResult = [...productMap.values()].map((row) => publicAggregate(row, total.salesCny))
     .sort((a, b) => b.salesCny - a.salesCny || b.quantity - a.quantity);
@@ -726,7 +802,7 @@ export function materializePerformanceFacts({ facts = [], products = {}, exchang
     supplementalProductCosts,
     filters: {},
     onMaterializedFact: (row) => rows.push(row),
-  });
+  }, true);
   return rows;
 }
 

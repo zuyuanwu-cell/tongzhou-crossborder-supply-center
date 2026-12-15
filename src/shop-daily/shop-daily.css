@@ -1611,3 +1611,12 @@
     grid-template-columns: 130px minmax(0, 1fr);
   }
 }
+
+.daily-pager { display:flex; align-items:center; gap:8px; font-size:13px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.daily-pager button { display:grid; place-items:center; width:32px; height:32px; border-radius:8px; color:inherit; border:1px solid var(--line); background:transparent; cursor:pointer; }
+.daily-pager button:hover:enabled { color:#175ab4; background:#edf5ff; }
+.daily-pager button:disabled { opacity:.4; cursor:default; }
+.daily-pager form { display:flex; gap:4px; }
+.daily-pager input { width:72px; padding:4px 7px; background:transparent; color:inherit; border:1px solid var(--line); border-radius:7px; }
+.daily-pager form button { width:auto; padding:0 9px; }
+.shop-daily-table-shell.is-fullscreen:has(> .shop-daily-error) { grid-template-rows:auto auto minmax(0,1fr); }

@@ -92,3 +92,57 @@
   .review-record details { width: 100%; }
 }
 .review-content .review-jump { width: 100%; margin: 8px 0; background: #e7f1fb; border-color: #c1d7ee; font-weight: 600; }
+
+/* Keep the original fourteen risk columns visible together on desktop. */
+.risk-full .movement-row {
+  min-width: 1060px;
+  grid-template-columns: minmax(170px, 1fr) 76px 68px repeat(6,minmax(48px,.25fr)) 84px minmax(94px,.55fr) 76px 86px 84px;
+  gap: 6px;
+  padding: 11px 10px;
+  font-variant-numeric: tabular-nums;
+}
+.risk-full .movement-product { grid-template-columns: 42px minmax(0,1fr); gap: 8px; overflow-wrap: anywhere; }
+.risk-full .movement-thumb { width: 42px; height: 42px; }
+.risk-full .movement-sales-window small { display: none; }
+.risk-full .movement-sales-window, .risk-full .movement-stock { overflow-wrap: anywhere; max-width: 100%; }
+.risk-full .movement-stock, .risk-full .movement-insight { padding-inline: 5px; }
+.risk-full .movement-daily { justify-items: start; }
+.risk-full .movement-daily strong { font-size: 13px; }
+.risk-full .sparkline { gap: 1px; }
+.risk-full .movement-insight .insight-tooltip { left: auto; right: 0; }
+.risk-full .movement-head .sort-header { gap: 1px; }
+.risk-full .movement-row > button.compact-button { padding-inline: 6px; }
+
+@container (max-width: 720px) {
+  .risk-full .movement-head { display: none; }
+  .risk-full article.movement-row {
+    min-width: 0;
+    grid-template-columns: repeat(3, minmax(0,1fr));
+    gap: 12px 6px;
+    padding: 14px;
+  }
+  .risk-full .movement-product { grid-column: 1 / -1; }
+  .risk-full .movement-stock { grid-column: span 2; justify-self: end; }
+  .risk-full .movement-stock::before { content: "库存 "; margin-right: 5px; }
+  .risk-full .movement-sales-window { display: grid; gap: 4px; color: var(--text); font-size: 14px; }
+  .risk-full .movement-sales-window small, .risk-full .movement-daily::before {
+    display: block; color: #52647d; font-size: 11px; font-weight: 500;
+  }
+  .risk-full .movement-daily::before { content: "日均销量"; }
+  .risk-full .sparkline { grid-column: span 2; gap: 2px; }
+  .risk-full .movement-insight { display: grid; padding: 0; }
+  .risk-full .movement-insight::before { content: "可售天数"; font-size: 11px; }
+  .risk-full .movement-row > button { min-height: 38px; }
+}
+.risk-full .movement-row .status-pill { padding-inline: 6px; font-size: 12px; }
+@container (max-width: 720px) {
+  .risk-full article.movement-row { position: relative; }
+  .risk-full .movement-row :is(.movement-stock, .movement-insight, .movement-status-wrap) { position: static; }
+  .risk-full .movement-row .movement-tooltip {
+    left: 8px;
+    right: 8px;
+    bottom: 54px;
+    width: auto;
+    min-width: 0;
+  }
+}

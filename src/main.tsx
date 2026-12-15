@@ -1,4 +1,7 @@
-import { CostPreview, ProfitReview } from "./ProfitReview";
+import { DecisionBoard } from "./DecisionBoard";
+import { InventoryReview, ReviewDelta } from "./QualityReview";
+import { CostPreview, ProfitReview, RiskStrip, useDashboardRisk } from "./ProfitReview";
+import { StockupChecksPanel } from "./stockup/StockupChecksPanel";
 import { MovementReview } from "./MovementReview";
 import { useMovementPage } from "./useMovementPage";
 import type { RiskExportItem } from "../shared/movement-page.js";
@@ -217,6 +220,7 @@ import {
   updateOrderShopAlias,
   updatePerformanceExchangeRates,
   updatePerformancePackagingFeeRules,
+  getPerformanceRefreshStatus,
   previewSupplementalCosts,
   importPerformanceSupplementalProductCosts,
   importInventoryValueCosts,
@@ -1106,6 +1110,10 @@ function createBrowserIdempotencyKey(prefix: string) {
 
 function App() {
   const [activeView, setActiveView] = React.useState(getInitialView);
+  const [dashboardReason, setDashboardReason] = React.useState("");
+  React.useEffect(() => {
+    if (activeView !== "经营贡献") setDashboardReason("");
+  }, [activeView]);
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(getStoredSidebarCollapsed);
   const [payload, setPayload] = React.useState<ProductPayload | null>(null);
@@ -1785,8 +1793,10 @@ function App() {
           : await abandonStockupRecommendation(input);
       setStockupPayload(data);
       if (action === "accept") await loadStockupWorkflow();
+      return true;
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "更新备货建议状态失败");
+      return false;
     } finally {
       setSyncing(false);
     }
@@ -2252,6 +2262,9 @@ function App() {
         ) : activeView === "经营贡献" ? (
           <PerformanceAnalysisPage
             canViewDaily={canViewShopDaily(currentUser)}
+            canReconcile={hasUserPermission(currentUser, "inventory_reconciliation")}
+            canViewProducts={hasUserPermission(currentUser, "product_view")}
+            initialReason={dashboardReason}
             payload={performanceAnalyticsPayload}
             loading={performanceAnalyticsLoading}
             orderSyncJob={orderSyncJob}
@@ -2382,6 +2395,8 @@ function App() {
           <StockupCollaborationCenter user={currentUser} products={catalog} warehouses={warehousePayload?.warehouses || []} initialSection="requests" />
         ) : activeView === "备货建议" ? (
           <StockupCenter
+            canViewCapital={["inventory_value", "movement", "movement_inventory", "movement_warehouse"]
+              .every(permission => hasUserPermission(currentUser, permission))}
             pageMode="recommendations"
             stockupPayload={stockupPayload}
             workflowPayload={stockupWorkflowPayload}
@@ -2447,6 +2462,12 @@ function App() {
             salesAmount={salesAmount}
             riskCount={riskCount}
             summary={dashboardSummary}
+            onOpenBudget={() => handleViewChange("备货建议")}
+            onOpenRisk={reason => {
+              setDashboardReason(reason);
+              setPerformanceAnalyticsPayload(null);
+              handleViewChange("经营贡献");
+            }}
             onOpenMovement={() => handleViewChange("动销监控")}
             onOpenStockup={() => handleViewChange("备货中心")}
             onOpenWecom={() => handleViewChange("企业微信通知")}
@@ -2994,6 +3015,8 @@ function Sidebar({
 }
 
 function Dashboard({
+  onOpenBudget,
+  onOpenRisk,
   currentUser,
   products,
   payload,
@@ -3024,6 +3047,8 @@ function Dashboard({
   totalOrders: number;
   salesAmount: number;
   riskCount: number;
+  onOpenBudget: () => void;
+  onOpenRisk: (reason: string) => void;
   summary: DashboardSummaryPayload | null;
   onOpenMovement: () => void;
   onOpenStockup: () => void;
@@ -3169,7 +3194,30 @@ function Dashboard({
     .filter((item) => item.reason !== "ok" && item.reason !== "ok_with_sku_fallback")
     .sort((a, b) => Number(b.failed) - Number(a.failed) || Number(!b.hasCredentials) - Number(!a.hasCredentials) || b.unmatchedOrderRows - a.unmatchedOrderRows);
   const staleDetail = staleSources.map((item) => `${item.label} ${syncAgeText(item.value)}`).join("、");
+  const showRisk = ["dashboard", "performance_analysis", "performance_revenue", "performance_cost", "performance_profit"]
+    .every(permission => hasUserPermission(currentUser, permission));
+  const { risk, retry } = useDashboardRisk(showRisk, summary);
+  const [expanded, setExpanded] = React.useState(false);
+  const [urgentOnly, setUrgentOnly] = React.useState(false);
   const attentionItems = [
+    ...(showRisk && risk.state === "ready" && risk.missing > 0 ? [{
+      id: "missing-profit",
+      tone: "danger" as const,
+      title: "利润计算缺少资料",
+      metric: `${formatNumber(risk.missing)} 行`,
+      detail: `近 90 天有 ${formatNumber(risk.missingCost)} 行缺产品成本。请核对成本、汇率和费用后再判断盈亏。`,
+      actionLabel: "校对资料",
+      onAction: () => onOpenRisk(risk.missingCost ? "缺产品成本" : "待补资料"),
+    }] : []),
+    ...(showRisk && risk.state === "ready" && risk.negative > 0 ? [{
+      id: "negative-profit",
+      tone: "warning" as const,
+      title: "亏损订单行待复核",
+      metric: `${formatNumber(risk.negative)} 行`,
+      detail: `近 90 天贡献亏损 ${formatNumber(risk.contributionLoss)} 行，毛利亏损 ${formatNumber(risk.grossLoss)} 行。仅统计资料齐全的明细。`,
+      actionLabel: "复核亏损",
+      onAction: () => onOpenRisk(risk.contributionLoss ? "贡献亏损" : "毛利亏损"),
+    }] : []),
     ...(summary?.activity?.invalidDates ? [{
       id: "invalid-dates",
       tone: "warning" as const,
@@ -3197,7 +3245,7 @@ function Dashboard({
       actionLabel: "查仓库",
       onAction: onOpenWarehouses,
     }] : []),
-    ...diagnosticIssues.slice(0, 2).map((item) => ({
+    ...diagnosticIssues.map((item) => ({
       id: `movement-${item.warehouseId}`,
       tone: item.failed || !item.hasCredentials ? "danger" as const : "warning" as const,
       title: `${item.warehouseName} 动销诊断`,
@@ -3224,7 +3272,7 @@ function Dashboard({
       actionLabel: "建计划",
       onAction: onOpenStockup,
     }] : []),
-    ...(wecomHealthTone === "warning" ? [{
+    ...(hasUserPermission(currentUser, "notifications") && wecomNotificationPayload && wecomHealthTone === "warning" ? [{
       id: "wecom-health",
       tone: "warning" as const,
       title: "企业微信通知需配置",
@@ -3242,7 +3290,14 @@ function Dashboard({
       actionLabel: "看明细",
       onAction: onOpenMovement,
     }] : []),
-  ].slice(0, 6);
+  ].sort((a, b) => Number(b.tone === "danger") - Number(a.tone === "danger"));
+  const urgent = attentionItems.filter(item => item.tone === "danger");
+  const selectedItems = urgentOnly ? urgent : attentionItems;
+  const shownItems = expanded ? selectedItems : selectedItems.slice(0, 6);
+  const riskPending = showRisk && risk.state !== "ready";
+  const emptyQueueText = resourceState.phase === "loading" ? "正在读取待办"
+    : resourceState.phase === "error" ? "待办数据可能不完整"
+    : riskPending ? "利润风险待确认" : "当前可见范围内暂无待办";
 
   function attentionQueueText() {
     if (!attentionItems.length) return "今日需要处理：暂无阻断项，继续巡检备货建议、同步健康度和动销风险。";
@@ -3275,7 +3330,7 @@ function Dashboard({
         item.actionLabel,
       ]),
     ];
-    downloadTextFile(`tongzhou-dashboard-action-queue-${new Date().toISOString().slice(0, 10)}.csv`, rows.map((row) => row.map(csvCell).join(",")).join("\n"), "text/csv;charset=utf-8");
+    downloadTextFile(`tongzhou-dashboard-action-queue-${new Date().toISOString().slice(0, 10)}.csv`, rows.map((row) => row.map(value => csvCell(/^\s*[=+@-]/.test(value) ? "'" + value : value)).join(",")).join("\n"), "text/csv;charset=utf-8");
     setAttentionCopyMessage("已下载首页待办 CSV");
     window.setTimeout(() => setAttentionCopyMessage(""), 1800);
   }
@@ -3307,7 +3362,7 @@ function Dashboard({
               <time>{summary?.generatedAt ? formatDateTime(summary.generatedAt) : "等待数据同步"}</time>
             </p>
             <h2 id="dashboard-command-title">欢迎回来，{currentUser.displayName || currentUser.username || currentUser.roleLabel}。</h2>
-            <p>{attentionItems.length ? `有 ${attentionItems.length} 项提醒，优先核对数据完整性。` : "暂无优先处理项"}</p>
+            <p>{attentionItems.length ? `有 ${attentionItems.length} 项提醒，优先核对数据完整性。` : emptyQueueText}</p>
           </div>
           <div className="dashboard-command-actions">
             <button
@@ -3348,6 +3403,11 @@ function Dashboard({
         </section>
       </section>
 
+      {showRisk && summary && <RiskStrip risk={risk} retry={retry} open={onOpenRisk} />}
+      {summary && ["stockup_recommendations_view", "inventory_value", "movement", "movement_inventory", "movement_warehouse"]
+        .every(permission => hasUserPermission(currentUser, permission)) &&
+        <DecisionBoard key={JSON.stringify([currentUser.username, summary.generatedAt, summary.dataContext?.scopeKey])}
+          openBudget={onOpenBudget} openRisk={onOpenRisk} risk={showRisk ? risk : null} />}
       {summary?.activity && <OutboundTrend activity={summary.activity} synced={Boolean(summary.sync.orderSyncedAt)} complete={dashboardDataComplete} />}
       <GlobalMarketClock snapshot={summary?.marketSnapshot} />
 
@@ -3367,22 +3427,25 @@ function Dashboard({
             <span>{formatNumber(attentionItems.length)}</span>
           </div>
           <div className="attention-toolbar">
+            <button className="dashboard-text-action" type="button" aria-pressed={urgentOnly} onClick={() => { setUrgentOnly(!urgentOnly); setExpanded(false); }}>
+              {urgentOnly ? "显示全部" : `只看高优先级 · ${urgent.length}`}
+            </button>
             <button className="dashboard-text-action" type="button" onClick={() => void copyAttentionQueue()} disabled={!attentionItems.length}>
-              <Copy size={14} />复制待办
+              <Copy size={14} />复制全部待办
             </button>
             <button className="dashboard-text-action" type="button" onClick={downloadAttentionQueueCsv} disabled={!attentionItems.length}>
-              <Download size={14} />下载 CSV
+              <Download size={14} />下载全部 CSV
             </button>
           </div>
         </div>
         {attentionCopyMessage ? <div className="notice good compact-notice">{attentionCopyMessage}</div> : null}
-        {attentionItems.length ? (
+        {selectedItems.length ? (
           <div className="attention-list">
-            {attentionItems.map((item) => (
+            {shownItems.map((item) => (
               <article className={`attention-item ${item.tone}`} key={item.id}>
                 <div className="attention-marker" />
                 <div className="attention-copy">
-                  <div><strong>{item.title}</strong><em>{item.metric}</em></div>
+                  <div><strong>{item.tone === "danger" ? "优先 · " : ""}{item.title}</strong><em>{item.metric}</em></div>
                   <span>{item.detail}</span>
                 </div>
                 <button className="attention-link" type="button" onClick={item.onAction}>
@@ -3394,9 +3457,12 @@ function Dashboard({
         ) : (
           <div className="attention-empty">
             <Check size={18} />
-            <span>同步、动销诊断和备货建议当前没有需要优先处理的阻断项。</span>
+            <span>{urgentOnly && attentionItems.length ? "当前没有高优先级待办。" : emptyQueueText}</span>
           </div>
         )}
+        {selectedItems.length > 6 && <button type="button" className="dashboard-text-action" onClick={() => setExpanded(!expanded)}>
+          {expanded ? "收起" : `展开剩余 ${selectedItems.length - 6} 项`}
+        </button>}
       </section>
 
       <section className="dashboard-insight-grid" aria-label="经营洞察">
@@ -3765,8 +3831,8 @@ function SalesBreakdown({ item }: { item: MovementPayload["items"][number] }) {
   );
 }
 
-function SalesWindowCell({ value }: { value: number }) {
-  return <span className="movement-sales-window">{formatNumber(value)}</span>;
+function SalesWindowCell({ days, value }: { days: number; value: number }) {
+  return <span className="movement-sales-window"><small>{days}天销量</small>{formatNumber(value)}</span>;
 }
 
 function DaysCoverInsight({ item }: { item: Pick<MovementPayload["items"][number], "availableQty" | "avgDaily7" | "avgDaily30" | "avgDaily90" | "daysCover" | "leadDays" | "targetCoverDays" | "inTransitQty" | "replenishQty"> }) {
@@ -4529,7 +4595,7 @@ function MovementBoard({
   }, [initialWarehouse]);
 
   const [page, setPage] = React.useState(1);
-  const [expanded, setExpanded] = React.useState(false);
+  const [compactColumns, setCompactColumns] = React.useState(false);
   const [riskOnly, setRiskOnly] = React.useState(false);
   const [exporting, setExporting] = React.useState(false);
   const list = useMovementPage({
@@ -4828,7 +4894,7 @@ function MovementBoard({
           <div className="movement-risk-toolbar">
             <span className="status-pill muted">{formatNumber(pagination?.filtered ?? 0)} 个 SKU</span>
             <button className="ghost-button compact-button" type="button" aria-pressed={riskOnly} onClick={() => setRiskOnly(!riskOnly)}>仅风险 · {formatNumber(riskCount)}</button>
-            <button className="ghost-button compact-button" type="button" aria-pressed={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "精简列" : "全部列"}</button>
+            <button className="ghost-button compact-button" type="button" onClick={() => setCompactColumns(value => !value)}>{compactColumns ? "全部列" : "精简列"}</button>
             {canExport && <>
             <button className="ghost-button compact-button" type="button" onClick={() => void exportList(true)} disabled={disableExport}>
               <Copy size={14} />
@@ -4842,7 +4908,7 @@ function MovementBoard({
           </div>
         </div>
         {riskCopyMessage && <div className="notice compact-notice" role="status">{riskCopyMessage}</div>}
-        {!expanded && <div className="risk-mobile-sort">
+        <div className="risk-mobile-sort">
           <label htmlFor="risk-sort">排序</label>
           <select id="risk-sort" value={sortKey} onChange={(event) => updateSort(event.target.value as MovementSortKey)}>
             <option value="sku">SKU</option>
@@ -4854,7 +4920,7 @@ function MovementBoard({
             <option value="avgDaily7">7 天日均销量</option>
           </select>
           <button type="button" onClick={() => updateSort(sortKey)}>{sortDirection === "asc" ? "升序 ↑" : "降序 ↓"}</button>
-        </div>}
+        </div>
         {list.snapshotNotice && !list.pending && !list.error && <div className="notice compact-notice" role="status">
           数据已更新，已返回第一页。<button type="button" onClick={list.dismissNotice}>知道了</button>
         </div>}
@@ -4870,12 +4936,12 @@ function MovementBoard({
             </select>
             <button type="button" disabled={currentPage >= pages} onClick={() => setPage(currentPage + 1)}>下一页</button>
           </nav>
-          <div className={expanded ? "movement-table" : "movement-table risk-compact"}>
+          <div className={compactColumns ? "movement-table risk-compact" : "movement-table risk-full"}>
           <div className="movement-row movement-head">
             <SortHeader label="SKU / 产品" sortKey="sku" activeKey={sortKey} direction={sortDirection} onSort={updateSort} />
             <SortHeader label="国家" sortKey="country" activeKey={sortKey} direction={sortDirection} onSort={updateSort} />
             <SortHeader label="库存" sortKey="availableQty" activeKey={sortKey} direction={sortDirection} onSort={updateSort} />
-            {expanded && <>
+            {!compactColumns && <>
             <SortHeader label="3天" sortKey="sales3" activeKey={sortKey} direction={sortDirection} onSort={updateSort} />
             <SortHeader label="7天" sortKey="sales7" activeKey={sortKey} direction={sortDirection} onSort={updateSort} />
             <SortHeader label="15天" sortKey="sales15" activeKey={sortKey} direction={sortDirection} onSort={updateSort} />
@@ -4901,11 +4967,17 @@ function MovementBoard({
               </div>
               <span>{item.country}</span>
               <InventoryBreakdown item={item} />
-              {expanded && <>
-              {[item.sales3, item.sales7, item.sales15, item.sales30, item.sales60, item.sales90].map((value, index) =>
-                hasRiskCoverage(item) ? <SalesWindowCell key={index} value={value} /> : <span key={index}>—</span>)}
+              {!compactColumns && <>
+              {hasRiskCoverage(item) ? <>
+                <SalesWindowCell days={3} value={item.sales3} />
+                <SalesWindowCell days={7} value={item.sales7} />
+                <SalesWindowCell days={15} value={item.sales15} />
+                <SalesWindowCell days={30} value={item.sales30} />
+                <SalesWindowCell days={60} value={item.sales60} />
+                <SalesWindowCell days={90} value={item.sales90} />
+              </> : [3, 7, 15, 30, 60, 90].map(days => <span key={days}>—</span>)}
               <span className="movement-daily">
-                <strong>{hasRiskCoverage(item) ? formatDecimal(item.avgDaily7) : "—"}</strong>
+                <strong>{hasRiskCoverage(item) ? "7日 " + formatDecimal(item.avgDaily7) : "—"}</strong>
                 {hasRiskCoverage(item) && <small>30日 {formatDecimal(item.avgDaily30)}</small>}
               </span>
               {hasRiskCoverage(item) ? <Sparkline values={item.trend30} /> : <span>—</span>}
@@ -4994,6 +5066,7 @@ function MovementBoard({
 }
 
 function StockupCenter({
+  canViewCapital,
   pageMode = "workflow",
   stockupPayload,
   workflowPayload,
@@ -5009,12 +5082,13 @@ function StockupCenter({
   draftSeed = null,
   onDraftSeedConsumed,
 }: {
+  canViewCapital: boolean;
   pageMode?: "workflow" | "recommendations";
   stockupPayload: StockupPayload | null;
   workflowPayload: StockupWorkflowPayload | null;
   onRefreshWorkflow: () => Promise<StockupWorkflowPayload>;
   onSyncStockup: () => void;
-  onDecision: (item: StockupPayload["recommendations"][number], action: "accept" | "abandon" | "restore") => void;
+  onDecision: (item: StockupPayload["recommendations"][number], action: "accept" | "abandon" | "restore") => Promise<boolean>;
   onCreatePlan: (item: StockupPayload["recommendations"][number], input: { quantity: number; planType: "purchase" | "outsourcing"; owner: string; expectedArrivalAt: string; note: string }) => Promise<void>;
   onUpdatePlanStatus: (id: string, status: "draft" | "ordered" | "in_production" | "arrived" | "cancelled") => Promise<void>;
   onOpenExecution: () => void;
@@ -5040,21 +5114,9 @@ function StockupCenter({
   const [workflowTab, setWorkflowTab] = React.useState<"overview" | "demands" | "execution" | "costs" | "ledger" | "coding">("overview");
   const [inboundLimit, setInboundLimit] = React.useState(100);
   const [inboundLoading, setInboundLoading] = React.useState(false);
-  const [batchAccepting, setBatchAccepting] = React.useState(false);
+
   const isRecommendationPage = pageMode === "recommendations";
   const inboundTotal = stockupPayload?.pagination?.inbound?.total ?? inboundOrders.length;
-  const pendingRecommendations = recommendations.filter((item) => item.decisionStatus !== "accepted");
-
-  async function acceptPendingRecommendations() {
-    if (!pendingRecommendations.length || batchAccepting) return;
-    setBatchAccepting(true);
-    try {
-      for (const item of pendingRecommendations) await onDecision(item, "accept");
-    } finally {
-      setBatchAccepting(false);
-    }
-  }
-
   async function loadMoreInbound() {
     if (!onLoadMoreInbound || inboundLoading || inboundOrders.length >= inboundTotal) return;
     const nextLimit = Math.min(inboundTotal, Math.max(inboundOrders.length, inboundLimit) + 100);
@@ -5094,7 +5156,7 @@ function StockupCenter({
     const key = item.recommendationKey || `${item.country}-${item.sku}`;
     return planDrafts[key] || {
       open: false,
-      quantity: Math.max(0, item.netReplenishQty || item.replenishQty || 0),
+      quantity: Math.max(0, item.netReplenishQty ?? item.replenishQty ?? 0),
       planType: item.outsourcingInProductionQty > 0 ? "purchase" : "purchase",
       owner: "",
       expectedArrivalAt: new Date(Date.now() + Math.max(1, Number(item.leadDays) || 30) * 86400000).toISOString().slice(0, 10),
@@ -5170,7 +5232,7 @@ function StockupCenter({
           <div className="stockup-command-actions">
             <span className="status-pill good">建议 SKU {formatNumber(stockupPayload?.counts.recommendations ?? 0)}</span>
             <span className="status-pill muted">净建议 {formatNumber(stockupPayload?.counts.netRecommendedQty ?? 0)}</span>
-            {canManage ? <><button className="sync-button" type="button" onClick={() => void acceptPendingRecommendations()} disabled={syncing || batchAccepting || !pendingRecommendations.length}><Check size={15} />{batchAccepting ? "批量采纳中" : `批量采纳 ${pendingRecommendations.length} 项`}</button><button className="ghost-button compact-button" type="button" onClick={onSyncStockup} disabled={syncing}><RefreshCw size={15} className={syncing ? "spinning" : ""} />{syncing ? "同步中" : "同步 WMS"}</button></> : <span className="status-pill muted">只读查看</span>}
+            {canManage ? <><button className="ghost-button compact-button" type="button" onClick={onSyncStockup} disabled={syncing}><RefreshCw size={15} className={syncing ? "spinning" : ""} />{syncing ? "同步中" : "同步 WMS"}</button></> : <span className="status-pill muted">只读查看</span>}
           </div>
         </section>
       ) : <>
@@ -5281,13 +5343,13 @@ function StockupCenter({
                       <textarea value={draftFor(item).note} onChange={(event) => updatePlanDraft(item, { note: event.target.value })} placeholder="供应商、批次、审批或异常说明" />
                     </label>
                     <div className="stockup-plan-actions">
-                      <button className="sync-button compact-button" type="button" disabled={syncing || !draftFor(item).quantity} onClick={() => void submitPlan(item)}>创建计划</button>
+                      <button className="sync-button compact-button" type="button" disabled={syncing || !(draftFor(item).quantity > 0)} onClick={() => void submitPlan(item)}>创建计划</button>
                       <button className="ghost-button compact-button" type="button" disabled={syncing} onClick={() => updatePlanDraft(item, { open: false })}>取消</button>
                     </div>
                   </div>
                 ) : null}
                 {canManage ? <div className="accepted-task-actions">
-                  <button className="sync-button compact-button" type="button" disabled={syncing} onClick={() => onDecision(item, "accept")}>送入正式采购 / 生产流程</button>
+                  <button className="sync-button compact-button" type="button" disabled={syncing || !(item.netReplenishQty > 0)} onClick={() => onDecision(item, "accept")}>送入正式采购 / 生产流程</button>
                   {planFor(item) ? (
                     <div className="stockup-plan-actions">
                       <button className="ghost-button compact-button" type="button" disabled={syncing} onClick={() => void onUpdatePlanStatus(planFor(item)!.id, "ordered")}>已下单</button>
@@ -5440,60 +5502,17 @@ function StockupCenter({
         </section>
       ) : null}
 
-      {isRecommendationPage ? <section className="panel stockup-panel recommendation-queue-panel">
-        <div className="panel-heading">
-          <div>
-            <p className="eyebrow">Replenishment Queue</p>
-            <h2>建议备货清单</h2>
-          </div>
-          <span className="status-pill muted">{formatNumber(recommendations.length)} 个 SKU</span>
-        </div>
-        <div className="stockup-table">
-          <div className="stockup-row stockup-head">
-            <span>SKU / 产品</span>
-            <span>国家</span>
-            <span>可售 / 在途</span>
-            <span>近 7 / 30 天销量</span>
-            <span>可售天数</span>
-            <span>建议备货</span>
-            <span>委外在产</span>
-            <span>净建议</span>
-            <span>计算口径</span>
-            <span>状态</span>
-            <span>操作</span>
-          </div>
-          {recommendations.length ? recommendations.slice(0, 80).map((item) => (
-            <article className="stockup-row" key={`${item.country}-${item.sku}-${item.id}`}>
-              <div className="movement-product">
-                <MovementThumb item={item} />
-                <div>
-                  <strong>{item.sku}</strong>
-                  <span>{item.name}</span>
-                </div>
-              </div>
-              <span>{item.country}</span>
-              <span>{formatNumber(item.availableQty)} / {formatNumber(item.inTransitQty)}</span>
-              <span>{formatNumber(item.sales7)} / {formatNumber(item.sales30)}</span>
-              <DaysCoverInsight item={item} />
-              <strong>{formatNumber(item.replenishQty)} {item.unit}</strong>
-              <OutsourcingInsight item={item} />
-              <strong>{formatNumber(item.netReplenishQty)} {item.unit}</strong>
-              <StockupFormulaInsight item={item} />
-              <MovementStatusInsight item={item} />
-              <div className="stockup-actions">
-                {!canManage ? <span className="status-pill muted">只读</span> : item.decisionStatus === "accepted" ? (
-                  <span className="status-pill good">已采纳 · 待创建计划</span>
-                ) : (
-                  <button className="ghost-button compact-button" type="button" disabled={syncing} onClick={() => onDecision(item, "accept")}>采纳</button>
-                )}
-                {canManage ? <button className="ghost-button compact-button danger-button" type="button" disabled={syncing} onClick={() => onDecision(item, "abandon")}>放弃</button> : null}
-              </div>
-            </article>
-          )) : (
-            <div className="stockup-empty">当前没有需要备货的 SKU。先同步仓库库存和近 90 天订单后，动销分析会自动生成建议。</div>
-          )}
-        </div>
-      </section> : null}
+      {isRecommendationPage && <StockupChecksPanel canViewCapital={canViewCapital}
+        rows={recommendations} canManage={canManage} busy={syncing}
+        decide={onDecision}
+        renderProduct={item => <MovementThumb item={item} />}
+        renderDetails={item => <>
+          <DaysCoverInsight item={item} />
+          <OutsourcingInsight item={item} />
+          <StockupFormulaInsight item={item} />
+          <MovementStatusInsight item={item} />
+        </>}
+      />}
 
       {isRecommendationPage ? <section className="panel stockup-panel stockup-wms-panel">
         <div className="panel-heading">
@@ -10643,6 +10662,8 @@ function performanceDefaultRange() {
 
 function PerformanceAnalysisPage({
   canViewDaily,
+  canReconcile, canViewProducts,
+  initialReason,
   payload,
   loading,
   orderSyncJob,
@@ -10659,6 +10680,8 @@ function PerformanceAnalysisPage({
   canSync,
 }: {
   canViewDaily: boolean;
+  canReconcile: boolean; canViewProducts: boolean;
+  initialReason?: string;
   payload: PerformanceAnalyticsPayload | null;
   loading: boolean;
   orderSyncJob: OrderSyncJob | null;
@@ -10675,7 +10698,7 @@ function PerformanceAnalysisPage({
   canSync: boolean;
 }) {
   const defaults = performanceDefaultRange();
-  const [tab, setTab] = React.useState<"products" | "brands" | "quality" | "sources" | "costs" | "shops" | "daily">("products");
+  const [tab, setTab] = React.useState<"products" | "brands" | "quality" | "sources" | "costs" | "shops" | "daily">(initialReason ? "quality" : "products");
   const [busy, setBusy] = React.useState(false);
   const [dateFrom, setDateFrom] = React.useState(payload?.filters.dateFrom || defaults.dateFrom);
   const [dateTo, setDateTo] = React.useState(payload?.filters.dateTo || defaults.dateTo);
@@ -10686,6 +10709,8 @@ function PerformanceAnalysisPage({
   const [projectGroup, setProjectGroup] = React.useState(payload?.filters.projectGroup || "");
   const [brand, setBrand] = React.useState(payload?.filters.brand || "");
   const [keyword, setKeyword] = React.useState(payload?.filters.keyword || "");
+  const [before, setBefore] = React.useState<PerformanceAnalyticsPayload | null>(null);
+  const [rateDate, setRateDate] = React.useState("");
   const [rateDrafts, setRateDrafts] = React.useState<Record<string, string>>({});
   const [rateMessage, setRateMessage] = React.useState("");
   const [packagingRuleDrafts, setPackagingRuleDrafts] = React.useState<PerformancePackagingFeeRule[]>(payload?.packagingFeeRules || []);
@@ -10693,6 +10718,9 @@ function PerformanceAnalysisPage({
   const [costPreview, setCostPreview] = React.useState<(Awaited<ReturnType<typeof previewSupplementalCosts>> & { rows: PerformanceSupplementalProductCost[] }) | null>(null);
   const [supplementalCostMessage, setSupplementalCostMessage] = React.useState("");
   const [supplementalCostSearch, setSupplementalCostSearch] = React.useState("");
+  const [costPage, setCostPage] = React.useState(0);
+  const costTableRef = React.useRef<HTMLDivElement>(null);
+  const costSearch = React.useDeferredValue(supplementalCostSearch);
   const supplementalCostFileRef = React.useRef<HTMLInputElement | null>(null);
   const [selectedShopKeys, setSelectedShopKeys] = React.useState<Set<string>>(new Set());
   const [projectGroupDraft, setProjectGroupDraft] = React.useState("");
@@ -10716,15 +10744,24 @@ function PerformanceAnalysisPage({
   }, [payload?.exchangeRates]);
   const relevantCurrencies = React.useMemo(() => Array.from(new Set([
     ...(payload?.currencySummary || []).map((item) => item.currency),
+    ...(payload?.profitReview?.missingCurrencies || []),
     ...Array.from(latestRates.keys()),
-  ])).filter((currencyCode) => currencyCode && !["CNY", "RMB"].includes(currencyCode)).sort(), [payload?.currencySummary, latestRates]);
+  ])).filter((currencyCode) => currencyCode && !["CNY", "RMB"].includes(currencyCode)).sort(), [payload?.currencySummary, payload?.profitReview, latestRates]);
   const supplementalCosts = payload?.supplementalProductCosts || [];
   const filteredSupplementalCosts = React.useMemo(() => {
-    const term = supplementalCostSearch.trim().toLowerCase();
+    const term = costSearch.trim().toLowerCase();
     if (!term) return supplementalCosts;
     return supplementalCosts.filter((row) => [row.sku, row.productName, row.countryName, row.countryKey, row.note]
       .some((value) => String(value || "").toLowerCase().includes(term)));
-  }, [supplementalCosts, supplementalCostSearch]);
+  }, [supplementalCosts, costSearch]);
+  const costPageSize = 40;
+  const costPages = Math.max(1, Math.ceil(filteredSupplementalCosts.length / costPageSize));
+  const activeCostPage = Math.min(costPage, costPages - 1);
+  const costOffset = activeCostPage * costPageSize;
+  React.useEffect(() => { setCostPage(0); }, [costSearch]);
+  React.useEffect(() => {
+    if (costTableRef.current) costTableRef.current.scrollTop = 0;
+  }, [activeCostPage, costSearch]);
   const shopDirectory = payload?.shopDirectory;
   const shopRows = shopDirectory?.shops || [];
   const canEditShops = Boolean(shopDirectory?.canManage || shopDirectory?.canManageOwnGroup);
@@ -10767,9 +10804,8 @@ function PerformanceAnalysisPage({
   }, [payload?.generatedAt]);
 
   React.useEffect(() => {
-    const next: Record<string, string> = {};
-    for (const currencyCode of relevantCurrencies) next[currencyCode] = latestRates.get(currencyCode)?.toString() || "";
-    setRateDrafts(next);
+    setRateDrafts({});
+    setRateDate(payload?.filters.dateTo || "");
   }, [relevantCurrencies.join("|"), payload?.exchangeRates]);
 
   React.useEffect(() => {
@@ -10827,21 +10863,22 @@ function PerformanceAnalysisPage({
     }
   }
 
+  const rateChanges = Object.entries(rateDrafts).map(([currency, value]) => ({
+    currency, rateToCny: Number(value), effectiveDate: rateDate,
+    previous: payload?.exchangeRates.find(row => row.currency === currency && row.effectiveDate === rateDate)?.rateToCny,
+  })).filter(row => row.previous !== row.rateToCny);
+  const validRates = !!rateDate && rateChanges.length > 0 && rateChanges.every(row =>
+    /^[A-Z]{3}$/.test(row.currency) && Number.isFinite(row.rateToCny) && row.rateToCny > 0);
   async function saveRates() {
-    const rates = relevantCurrencies.map((currencyCode) => ({
-      currency: currencyCode,
-      rateToCny: Number(rateDrafts[currencyCode]),
-      effectiveDate: dateTo || new Date().toISOString().slice(0, 10),
-    })).filter((item) => Number.isFinite(item.rateToCny) && item.rateToCny > 0);
-    if (!rates.length) {
-      setRateMessage("请至少填写一个有效汇率。");
-      return;
-    }
+    if (!validRates || busy) return;
+    const rates = rateChanges.map(({ currency, rateToCny, effectiveDate }) => ({ currency, rateToCny, effectiveDate }));
     setBusy(true);
     setRateMessage("");
     try {
       await onSaveRates(rates);
-      setRateMessage(`已保存 ${rates.length} 个币种汇率，并重新计算人民币金额。`);
+      setBefore(payload);
+      setRateDrafts({});
+      setRateMessage(`已保存 ${rates.length} 个币种汇率，等待重算结果。`);
     } catch (requestError) {
       setRateMessage(requestError instanceof Error ? requestError.message : "汇率保存失败");
     } finally {
@@ -10942,6 +10979,7 @@ function PerformanceAnalysisPage({
     setBusy(true);
     try {
       const result = await onImportSupplementalCosts(costPreview.rows, costPreview.previewToken);
+      setBefore(payload);
       setSupplementalCostMessage(`导入成功：${result.importedCount} 条成本已写入，经营贡献正在按新成本版本重算。`);
     } catch (requestError) {
       setSupplementalCostMessage(requestError instanceof Error ? requestError.message : "无法确认导入结果，请刷新台账核对。");
@@ -11131,19 +11169,39 @@ function PerformanceAnalysisPage({
   const transactionSource = payload?.transactionSource;
   const transactionSyncing = transactionSource?.sync.running || transactionSource?.sync.status === "running";
   React.useEffect(() => {
-    if (tab !== "sources" || !transactionSyncing) return undefined;
+    if (tab !== "sources" || !transactionSyncing || payload?.materializationStale) return undefined;
     const timer = window.setInterval(() => {
       void onLoad({ dateFrom, dateTo, country, warehouseId, platform, shopName, projectGroup, brand, keyword });
     }, 5_000);
     return () => window.clearInterval(timer);
-  }, [tab, transactionSyncing, dateFrom, dateTo, country, warehouseId, platform, shopName, projectGroup, brand, keyword]);
+  }, [tab, transactionSyncing, payload?.materializationStale, dateFrom, dateTo, country, warehouseId, platform, shopName, projectGroup, brand, keyword]);
+  const [refreshStage, setRefreshStage] = React.useState("");
   React.useEffect(() => {
-    if (!payload?.materializationStale || loading) return undefined;
-    const timer = window.setTimeout(() => {
-      void onLoad({ dateFrom, dateTo, country, warehouseId, platform, shopName, projectGroup, brand, keyword });
-    }, 3_000);
-    return () => window.clearTimeout(timer);
-  }, [payload?.materializationStale, payload?.targetDataVersion, payload?.generatedAt, loading, dateFrom, dateTo, country, warehouseId, platform, shopName, projectGroup, brand, keyword]);
+    if (!payload?.materializationStale || loading) {
+      setRefreshStage("");
+      return;
+    }
+    const controller = new AbortController();
+    let timer: number;
+    async function poll() {
+      try {
+        const status = await getPerformanceRefreshStatus(controller.signal);
+        if (controller.signal.aborted) return;
+        if (!status.running) {
+          void onLoad(payload?.filters || {});
+          return;
+        }
+        setRefreshStage(status.stage);
+        timer = window.setTimeout(poll, 1500);
+      } catch {
+        if (controller.signal.aborted) return;
+        setRefreshStage("状态暂不可用，稍后重试");
+        timer = window.setTimeout(() => void onLoad(payload?.filters || {}), 8000);
+      }
+    }
+    timer = window.setTimeout(poll, 600);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [payload, loading]);
 
   const useRevenueMetric = permissions.revenue && revenueReady;
   const trendRows = (payload?.daily || []).slice(-30);
@@ -11176,11 +11234,11 @@ function PerformanceAnalysisPage({
           <h2>货盘经营贡献</h2>
           <p>默认查看近 90 天 WMS 已出库订单；外币按汇率折算人民币，销售成本包含对应国家直营成本和订单打包费。</p>
           <div className="source-row">
-            <span className={`status-pill ${officialData && !loading ? "good" : "warning"}`}>{loading ? "正在读取汇总" : orderJobRunning ? "WMS 订单同步中" : officialData ? "正式数据" : payload?.syncedAt ? "暂估数据" : "等待订单同步"}</span>
+            <span className={`status-pill ${officialData && !loading && !payload?.materializationStale ? "good" : "warning"}`}>{loading ? "正在读取汇总" : payload?.materializationStale ? "更新中" : orderJobRunning ? "WMS 订单同步中" : officialData ? "正式数据" : payload?.syncedAt ? "暂估数据" : "等待订单同步"}</span>
             <span>{loading ? "正在读取订单事实与国家成本，请稍候" : orderJobRunning ? "同步完成后会自动刷新分析" : payload?.syncedAt ? `数据截至 ${formatDateTime(payload.syncedAt)}` : "同步订单后开始分析"}</span>
             <span>{formatNumber(payload?.metadata.rowCount || 0)} 条订单行</span>
             {permissions.revenue && transactionSource ? <span>收入：{transactionSource.effective === "miaoshou" ? "妙手净销售额" : transactionSource.effective === "mixed" ? `按店铺切换 · ${transactionSource.reconciliation.effectiveShopCount || 0} 家用妙手` : transactionSource.requested === "shadow" ? "WMS 正式 · 妙手影子" : "WMS"}</span> : null}
-            {payload?.materializationStale ? <span className="status-pill warning">后台更新中 · 当前展示上一版快照</span> : null}
+            {payload?.materializationStale ? <span className="status-pill warning" role="status">{refreshStage || "后台更新中"} · 当前展示上一版快照</span> : null}
             {payload?.queryDurationMs !== undefined ? <span>筛选 {formatNumber(payload.queryDurationMs)} ms · 版本 {payload.dataVersion || "—"}</span> : null}
           </div>
         </div>
@@ -11286,7 +11344,7 @@ function PerformanceAnalysisPage({
           {canViewDaily ? <button className={tab === "daily" ? "active" : ""} type="button" onClick={() => setTab("daily")}><Store size={15} />店铺日报</button> : null}
           <button className={tab === "products" ? "active" : ""} type="button" onClick={() => setTab("products")}>产品贡献 <span>{formatNumber(payload?.resultCounts?.products ?? payload?.products.length ?? 0)}</span></button>
           <button className={tab === "brands" ? "active" : ""} type="button" onClick={() => setTab("brands")}>品牌贡献 <span>{formatNumber(payload?.resultCounts?.brands ?? payload?.brands.length ?? 0)}</span></button>
-          <button className={tab === "quality" ? "active" : ""} type="button" onClick={() => setTab("quality")}>数据质量 <span>{formatNumber(qualityIssueTypeCount)} 项</span></button>
+          <button className={tab === "quality" ? "active" : ""} type="button" onClick={() => setTab("quality")}>数据校对中心 <span>{formatNumber(qualityIssueTypeCount)} 项</span></button>
           {permissions.revenue ? <button className={tab === "sources" ? "active" : ""} type="button" onClick={() => setTab("sources")}><DatabaseZap size={15} />交易对账 <span>{formatPercentValue(transactionSource?.reconciliation.orderMatchRate)}</span></button> : null}
           {permissions.cost ? <button className={tab === "costs" ? "active" : ""} type="button" onClick={() => setTab("costs")}><Settings size={15} />成本维护 <span>{formatNumber((payload?.packagingFeeRules.length || 0) + (payload?.metadata.enabledSupplementalCostCount || 0))}</span></button> : null}
           <button className={tab === "shops" ? "active" : ""} type="button" onClick={() => setTab("shops")}>店铺归属 <span>{formatNumber(payload?.shopDirectory.shops.length || 0)}</span></button>
@@ -11334,12 +11392,26 @@ function PerformanceAnalysisPage({
           </div>
         ) : tab === "quality" ? (
           <div className="performance-quality-layout">
-            {permissions.profit && payload?.profitReview && <ProfitReview data={payload.profitReview} openCosts={sku => { setSupplementalCostSearch(sku); setTab("costs"); }} />}
+            {before && payload && permissions.profit && <ReviewDelta before={before} after={payload} clear={() => setBefore(null)} />}
+            {permissions.profit && payload?.profitReview && <ProfitReview key={JSON.stringify(payload.filters)} initialReason={initialReason}
+              data={payload.profitReview} canManage={permissions.manageCosts} canRates={permissions.manageRates}
+              canViewProducts={canViewProducts} busy={busy || loading || !!payload.materializationStale || !!costPreview}
+              openCosts={sku => { setSupplementalCostSearch(sku); setTab("costs"); }}
+              openSources={() => setTab("sources")}
+              save={async (rows, token) => {
+                setBusy(true);
+                try {
+                  const result = await onImportSupplementalCosts(rows, token);
+                  setBefore(payload);
+                  return result.importedCount;
+                } finally { setBusy(false); }
+              }} />}
+            {canReconcile && payload && <InventoryReview key={"warehouse:" + JSON.stringify(payload.filters)} filters={payload.filters} />}
             <div className="performance-quality-grid">
               {qualityRows.map((item) => <article key={item.label} className={item.tone}><span>{item.label}</span><strong>{formatNumber(item.value)}</strong><small>{item.note}</small></article>)}
             </div>
             {permissions.manageRates ? (
-              <section className="performance-rate-panel">
+              <section id="quality-rates" className="performance-rate-panel">
                 <div><p className="eyebrow">Exchange Rates</p><h3>人民币汇率维护</h3><p>系统每天自动同步并保存历史日汇率；订单使用销售日期当天或之前最近一个工作日汇率。手工录入可覆盖同日自动值，CNY/RMB 固定为 1。</p></div>
                 <div className={`performance-rate-sync-status ${payload?.exchangeRateSync?.lastError ? "warning" : "good"}`}>
                   <span className={`status-pill ${payload?.exchangeRateSync?.enabled ? "good" : "warning"}`}>{payload?.exchangeRateSync?.enabled ? "自动同步已开启" : "自动同步已关闭"}</span>
@@ -11348,10 +11420,19 @@ function PerformanceAnalysisPage({
                   <a href={payload?.exchangeRateSync?.providerUrl || "https://frankfurter.dev/"} target="_blank" rel="noreferrer">来源：{payload?.exchangeRateSync?.provider || "Frankfurter"} <ExternalLink size={13} /></a>
                   <button className="ghost-button" type="button" onClick={syncRatesNow} disabled={busy}>{busy ? "同步中" : "立即同步"}</button>
                 </div>
+                <label>手工汇率生效日 <input type="date" disabled={busy} value={rateDate} onChange={event => { setRateDate(event.target.value); setRateMessage(""); }} /></label>
                 <div className="performance-rate-grid">
-                  {relevantCurrencies.length ? relevantCurrencies.map((currencyCode) => <label key={currencyCode}><span>{currencyCode} → CNY</span><input type="number" min="0" step="0.00000001" value={rateDrafts[currencyCode] || ""} onChange={(event) => setRateDrafts((current) => ({ ...current, [currencyCode]: event.target.value }))} placeholder="请输入 1 单位外币对应人民币" /></label>) : <div className="notice">当前筛选范围没有需要配置的外币。</div>}
+                  {relevantCurrencies.length ? relevantCurrencies.map((currencyCode) => <label key={currencyCode}><span>{currencyCode} → CNY</span><input type="number" min="0" step="0.00000001" disabled={busy} value={rateDrafts[currencyCode] ?? ""} onChange={(event) => {
+                    const next = { ...rateDrafts };
+                    if (event.target.value) next[currencyCode] = event.target.value;
+                    else delete next[currencyCode];
+                    setRateDrafts(next);
+                    setRateMessage("");
+                  }} placeholder={latestRates.has(currencyCode) ? "最新 " + latestRates.get(currencyCode) : "请输入人民币汇率"} /></label>) : <div className="notice">当前筛选范围没有需要配置的外币。</div>}
                 </div>
-                <div className="performance-rate-actions"><span>{rateMessage}</span><button className="sync-button" type="button" onClick={saveRates} disabled={busy || !relevantCurrencies.length}>保存手工覆盖并重算</button></div>
+                <p>仅保存已填写且发生变化的币种，清空输入可取消该项。灰色提示为最新汇率。</p>
+                {rateChanges.map(row => <p key={row.currency}>{rateDate} · {row.currency} 同日记录　{row.previous ?? "暂无"} → {row.rateToCny > 0 ? row.rateToCny : "请输入正数"}</p>)}
+                <div className="performance-rate-actions"><span role="status">{rateMessage}</span><button className="sync-button" type="button" onClick={saveRates} disabled={busy || loading || !!payload?.materializationStale || !validRates}>确认保存 {rateChanges.length} 项并重算</button></div>
               </section>
             ) : null}
           </div>
@@ -11416,10 +11497,18 @@ function PerformanceAnalysisPage({
               <span>{supplementalCostMessage || (permissions.manageCosts ? "选择 CSV 后先预览差异，确认后整批写入。任意一行有误，整份文件都不会写入。" : "当前账号仅可查看；导入维护需要经营分析维护及经营成本权限。")}</span>
             </div>
             {permissions.manageCosts && costPreview && <CostPreview data={costPreview} busy={busy} cancel={() => setCostPreview(null)} confirm={confirmCostFile} />}
-            <div className="performance-supplemental-cost-table-wrap">
+            {costPages > 1 && <nav className="cost-ledger-pages" aria-label="成本台账分页">
+              <span>第 {costOffset + 1}–{Math.min(costOffset + costPageSize, filteredSupplementalCosts.length)} 条，共 {formatNumber(filteredSupplementalCosts.length)} 条</span>
+              <button className="ghost-button" disabled={!activeCostPage} onClick={() => setCostPage(activeCostPage - 1)}>上一页</button>
+              <select aria-label="跳转至成本台账页" value={activeCostPage} onChange={e => setCostPage(Number(e.target.value))}>
+                {Array.from({ length: costPages }, (_, i) => <option key={i} value={i}>第 {i + 1} 页</option>)}
+              </select>
+              <button className="ghost-button" disabled={activeCostPage >= costPages - 1} onClick={() => setCostPage(activeCostPage + 1)}>下一页</button>
+            </nav>}
+            <div ref={costTableRef} className="performance-supplemental-cost-table-wrap">
               <div className="performance-supplemental-cost-table">
                 <div className="performance-supplemental-cost-row head"><span>SKU / 产品</span><span>国家</span><span>人民币单位成本</span><span>生效日期</span><span>状态</span><span>更新记录</span></div>
-                {filteredSupplementalCosts.slice(0, 500).map((row) => (
+                {filteredSupplementalCosts.slice(costOffset, costOffset + costPageSize).map((row) => (
                   <article className={`performance-supplemental-cost-row ${row.enabled ? "" : "disabled"}`} key={`${row.sku}|${row.countryKey}|${row.effectiveDate}`}>
                     <span><strong>{row.sku}</strong><small>{row.productName || "产品库未建档 / 未填写名称"}</small></span>
                     <span><strong>{row.countryName || row.countryKey}</strong><small>{row.countryKey}</small></span>
@@ -11432,7 +11521,6 @@ function PerformanceAnalysisPage({
                 {!filteredSupplementalCosts.length ? <div className="performance-supplemental-cost-empty"><DatabaseZap size={25} /><strong>{supplementalCosts.length ? "没有符合搜索条件的成本" : "尚未补录产品成本"}</strong><span>{supplementalCosts.length ? "清空搜索后查看全部记录。" : "先下载模板，填写后导入；系统只会用于产品库成本缺失的订单行。"}</span></div> : null}
               </div>
             </div>
-            {filteredSupplementalCosts.length > 500 ? <small className="performance-supplemental-cost-limit">当前仅展示前 500 条，请通过搜索定位或导出完整台账。</small> : null}
           </section>
           <section className="performance-cost-rule-panel">
             <div className="performance-cost-rule-heading">

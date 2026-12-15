@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { summarizeProfitRisk } from "../server/performance-analytics.js";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -146,6 +147,12 @@ assert.equal(payload.products.find((row) => row.sku === "A")?.brand, "品牌甲"
 assert.equal(payload.products.find((row) => row.sku === "A")?.unitCostCny, 14.2);
 assert.equal(payload.recentFacts.find((row) => row.sku === "A")?.costCovered, true);
 
+// A missing fee cannot count as zero profit or as a gross loss on allocated orders.
+const allocatedLoss = { salesAmountScope: "miaoshou_order_allocated", productCostCovered: true,
+  profitCovered: true, estimatedProfitCny: 12, contributionCovered: true, contributionProfitCny: -2 };
+assert.deepEqual(summarizeProfitRisk([allocatedLoss, { ...allocatedLoss, contributionCovered: false }]),
+  { total: 2, missing: 1, missingCost: 0, negative: 1, grossLoss: 0, contributionLoss: 1, topLosses: [] });
+
 const queryService = createPerformanceAnalyticsQueryService();
 try {
   const workerResult = await queryService.query({
@@ -187,6 +194,33 @@ try {
   });
   assert.equal(unrestrictedWorkerResult.visibleShopKeys, null);
   assert.equal(unrestrictedWorkerResult.scannedFactCount, 3);
+
+  const risk = async (scopes, filters = {}) => (await queryService.query({
+    queryType: "profit-risk", dataVersion: "test-v1", scopes, filters,
+  })).payload;
+  const allRisk = await risk({});
+  assert.equal(allRisk.topLosses[0].sku, "A");
+  assert.equal(allRisk.topLosses[0].loss, 25.8);
+  assert.deepEqual((await risk({ shopScopeApplied: true, shopKeys: [] })).topLosses, []);
+  const { topLosses, ...riskCounts } = allRisk;
+  assert.deepEqual(riskCounts, { total: 3, missing: 2, missingCost: 2, negative: 1, grossLoss: 1, contributionLoss: 0 });
+  assert.equal(allRisk.missing + allRisk.negative, unrestrictedWorkerResult.payload.profitReview.affected);
+  assert.equal((await risk({ shopScopeApplied: true, shopKeys: [] })).total, 0);
+  assert.equal((await risk({ warehouseIds: ["id"], skus: ["A"] })).total, 1);
+  assert.equal((await risk({}, { dateFrom: "2026-08-02" })).total, 0);
+
+  const stockupRisk = async scopes => (await queryService.query({
+    queryType: "stockup-profit", dataVersion: "test-v1", scopes,
+    params: { items: [{ sku: "A", country: "ID" }, { sku: "A", country: "MY" }, { sku: "B", country: "RU" }] },
+  })).payload.items;
+  const [loss, mismatch, unknown] = await stockupRisk({});
+  assert.deepEqual(loss.gross, { amount: -25.8, lines: 1, margin: -25.8 / 4.5 });
+  assert.equal(loss.negative, 1);
+  assert.equal(loss.contribution, null);
+  assert.equal(mismatch.total, 0);
+  assert.equal(unknown.missing, 1);
+  assert.equal(unknown.gross, null);
+  assert.ok((await stockupRisk({ shopScopeApplied: true, shopKeys: [] })).every(item => !item.total));
 
   const orderAnalysisWorkerResult = await queryService.query({
     queryType: "order-analysis",
@@ -243,6 +277,10 @@ assert.equal(supplementalCostFacts.find((row) => row.id === "catalog-wins")?.uni
 assert.equal(supplementalCostFacts.find((row) => row.id === "catalog-wins")?.costSource, "product_catalog_direct");
 assert.equal(supplementalCostFacts.find((row) => row.id === "supplement-unknown")?.unitCostCny, 8, "supplemental cost must cover SKUs missing from the product catalog");
 assert.equal(supplementalCostFacts.find((row) => row.id === "supplement-unknown")?.productMatched, false, "cost supplementation must not pretend that a product master record exists");
+const correctedReview = buildPerformanceAnalyticsPayload({ materializedFacts: supplementalCostFacts }).profitReview;
+assert.equal(correctedReview.unmatched.lines, 1);
+assert.equal(correctedReview.unmatched.items[0].sku, "UNKNOWN");
+assert.ok(!correctedReview.reasons.some(row => row.reason === "缺产品成本"));
 const disabledSupplementalFact = materializePerformanceFacts({
   facts: [{ ...facts[1], id: "disabled-supplement", sku: "B", orderDate: "2026-08-01" }],
   products,
@@ -251,6 +289,12 @@ const disabledSupplementalFact = materializePerformanceFacts({
 })[0];
 assert.equal(disabledSupplementalFact.unitCostCny, 0, "a disabled latest supplemental version must stop applying that manual cost");
 
+const missingCostFx = buildPerformanceAnalyticsPayload({
+  facts: [{ ...facts[0], currency: "CNY" }], products, exchangeRates: [],
+});
+assert.equal(missingCostFx.profitReview.reasons.find(item => item.reason === "缺成本汇率").items[0].currency, "USD");
+assert.ok(!missingCostFx.profitReview.reasons.some(item => item.reason === "缺产品成本"));
+assert.ok(missingCostFx.profitReview.missingCurrencies.includes("USD"));
 const missingRevenueCostPayload = buildPerformanceAnalyticsPayload({
   facts: [{ ...facts[0], id: "cost-only", salesAmount: 0, currency: "", salesAmountValid: false }],
   products,
@@ -328,12 +372,16 @@ try {
   store.upsertSupplementalProductCosts([
     { sku: "SKU-MISSING", countryKey: "ID", countryName: "印度尼西亚", productName: "未建档产品", unitCostCny: 6.25, effectiveDate: "2026-08-01", enabled: true, note: "首次导入" },
   ], "test-admin");
-  assert.equal(store.listSupplementalProductCosts().length, 1);
+  const savedLedger = store.listSupplementalProductCosts();
+  assert.equal(savedLedger.length, 1);
+  assert.equal(store.listSupplementalProductCosts(), savedLedger);
+  assert.ok(Object.isFrozen(savedLedger) && Object.isFrozen(savedLedger[0]));
   assert.equal(store.getMetadata().enabledSupplementalCostCount, 1);
   store.upsertSupplementalProductCosts([
     { sku: "SKU-MISSING", countryKey: "ID", countryName: "印度尼西亚", productName: "未建档产品", unitCostCny: 6.5, effectiveDate: "2026-08-01", enabled: false, note: "停用版本" },
   ], "test-reviewer");
   assert.equal(store.listSupplementalProductCosts().length, 1, "same SKU, country and effective date must update instead of duplicate");
+  assert.notEqual(store.listSupplementalProductCosts(), savedLedger);
   assert.equal(store.listSupplementalProductCosts()[0].unitCostCny, 6.5);
   assert.equal(store.listSupplementalProductCosts()[0].enabled, false);
   store.upsertMiaoshouPerformance({

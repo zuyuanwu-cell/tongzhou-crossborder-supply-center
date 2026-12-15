@@ -7,6 +7,7 @@ import {
   fetchShopDailyOrders,
   fetchShopDailyReport,
   fillShopReviewReceipt,
+  fetchDailyRows,
   importShopDailyReport,
   saveShopReviewOrders,
   updateShopFeeRules,
@@ -28,7 +29,7 @@ type Section = "report" | "import" | "reviews" | "rules";
 type ReviewFocus = { shopKey: string; date: string };
 type View = "shops" | "days";
 type DataStatus = "complete" | "incomplete";
-const DAY_PAGE_SIZE = 200;
+const DAY_PAGE_SIZE = 50;
 type OrderDrilldownTarget = { shopKey: string; shopName: string; platform: string; dateFrom: string; dateTo: string; label: string };
 
 const cnyFormatter = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY", maximumFractionDigits: 2 });
@@ -522,7 +523,7 @@ function MetricValue({ metric, row, currency, children }: { metric: MetricDefini
   return <MetricExplain metric={metric} detail={metricDetail(metric, row, currency)}>{children}</MetricExplain>;
 }
 
-function MetricCells({ row, permissions, currency }: { row: ShopDailyMetrics; permissions: ShopDailyReportPayload["permissions"]; currency: string }) {
+const MetricCells = React.memo(function MetricCells({ row, permissions, currency }: { row: ShopDailyMetrics; permissions: ShopDailyReportPayload["permissions"]; currency: string }) {
   return (
     <>
       {permissions.revenue ? <td className="num"><MetricValue metric="payAmount" row={row} currency={currency}><strong>{fmtCny(row.payCny)}</strong><small>{fmtLocal(row.payLocal, currency)}</small></MetricValue></td> : null}
@@ -558,7 +559,7 @@ function MetricCells({ row, permissions, currency }: { row: ShopDailyMetrics; pe
       </> : null}
     </>
   );
-}
+});
 
 export function ShopDailyReport({ filters }: { filters: Filters }) {
   const initialRange = React.useMemo(() => shopDailyDateRange("yesterday"), []);
@@ -569,7 +570,6 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
   const [dateDraft, setDateDraft] = React.useState(initialRange);
   const [payload, setPayload] = React.useState<ShopDailyReportPayload | null>(null);
   const [loading, setLoading] = React.useState(false);
-  const [csvExporting, setCsvExporting] = React.useState(false);
   const [error, setError] = React.useState("");
   const [section, setSection] = React.useState<Section>("report");
   const [reviewFocus, setReviewFocus] = React.useState<ReviewFocus | null>(null);
@@ -580,12 +580,13 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
   const [tableFullscreen, setTableFullscreen] = React.useState(false);
   const [expandedShop, setExpandedShop] = React.useState("");
   const requestRef = React.useRef<AbortController | null>(null);
-  // 逐日明细按需加载：按日明细 / 下载 CSV 取全部；展开某个店铺只取该店铺。
+  const [loadedKey, setLoadedKey] = React.useState("");
   const [detail, setDetail] = React.useState<{ key: string; rows: ShopDailyRow[] } | null>(null);
-  const [shopDetail, setShopDetail] = React.useState<Record<string, ShopDailyRow[]>>({});
-  const [detailLoading, setDetailLoading] = React.useState("");
-  const [dayLimit, setDayLimit] = React.useState(DAY_PAGE_SIZE);
-  const detailRequestRef = React.useRef<AbortController | null>(null);
+  const [page, setPage] = React.useState(1);
+  const [detailLoading, setDetailLoading] = React.useState(false);
+  const [exporting, setExporting] = React.useState(false);
+  const exportRef = React.useRef<AbortController | null>(null);
+  const tableRef = React.useRef<HTMLDivElement>(null);
   const [orderTarget, setOrderTarget] = React.useState<OrderDrilldownTarget | null>(null);
   const [orderPayload, setOrderPayload] = React.useState<ShopDailyOrderDrilldownPayload | null>(null);
   const [orderSearch, setOrderSearch] = React.useState("");
@@ -610,87 +611,46 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
   }, [tableFullscreen]);
 
   React.useEffect(() => {
-    setReportFilters((current) => ({
-      ...current,
-      shopKey: filters.shopKey || "",
-      projectGroup: filters.projectGroup || "",
-      country: filters.country || "",
-    }));
-  }, [filters.shopKey, filters.projectGroup, filters.country]);
-
-  React.useEffect(() => {
-    setReportFilters((current) => ({ ...current, platform: filters.platform || "", salesChannel: filters.salesChannel || "" }));
-  }, [filters.platform, filters.salesChannel]);
+    setReportFilters(current => ({ ...current, shopKey: filters.shopKey, projectGroup: filters.projectGroup,
+      country: filters.country, platform: filters.platform, salesChannel: filters.salesChannel }));
+  }, [filters.shopKey, filters.projectGroup, filters.country, filters.platform, filters.salesChannel]);
 
   const filterKey = JSON.stringify(reportFilters);
   const load = React.useCallback(async () => {
     requestRef.current?.abort();
+    exportRef.current?.abort();
+    setExpandedShop("");
+    setDetail(null);
+    setLoadedKey("");
+    setPage(1);
     const controller = new AbortController();
     requestRef.current = controller;
     setLoading(true);
     setError("");
     try {
       const next = await fetchShopDailyReport(reportFilters, controller.signal, { rows: false });
+      if (controller.signal.aborted) return;
       setPayload(next);
-      setDetail(null);
-      setShopDetail({});
-      setDayLimit(DAY_PAGE_SIZE);
+      setLoadedKey(filterKey);
     } catch (requestError) {
-      if (requestError instanceof DOMException && requestError.name === "AbortError") return;
-      setError(requestError instanceof Error ? requestError.message : "店铺日报读取失败");
+      if (!controller.signal.aborted) setError(requestError instanceof Error ? requestError.message : "店铺日报读取失败");
     } finally {
       if (requestRef.current === controller) setLoading(false);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filterKey]);
 
   React.useEffect(() => {
     void load();
-    return () => requestRef.current?.abort();
+    return () => {
+      requestRef.current?.abort();
+      exportRef.current?.abort();
+    };
   }, [load]);
 
-  const loadDetail = React.useCallback(async (): Promise<ShopDailyRow[] | null> => {
-    if (detail?.key === filterKey) return detail.rows;
-    detailRequestRef.current?.abort();
-    const controller = new AbortController();
-    detailRequestRef.current = controller;
-    setDetailLoading("all");
-    try {
-      const next = await fetchShopDailyReport(reportFilters, controller.signal);
-      setDetail({ key: filterKey, rows: next.rows || [] });
-      return next.rows || [];
-    } catch (requestError) {
-      if (requestError instanceof DOMException && requestError.name === "AbortError") return null;
-      setError(requestError instanceof Error ? requestError.message : "逐日明细读取失败");
-      return null;
-    } finally {
-      if (detailRequestRef.current === controller) setDetailLoading("");
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filterKey, detail]);
-
   const showPendingReasons = dataStatus === "incomplete" && !showPendingMetrics && Boolean(payload?.coverage);
-  React.useEffect(() => {
-    if (view === "days" && section === "report" && !showPendingReasons && payload && payload.rowCount !== undefined && !payload.rowsIncluded && detail?.key !== filterKey) void loadDetail();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, section, showPendingReasons, payload, filterKey, detail?.key]);
 
-  async function toggleShop(shopKey: string) {
-    if (expandedShop === shopKey) {
-      setExpandedShop("");
-      return;
-    }
-    setExpandedShop(shopKey);
-    if (detail?.key === filterKey || inlineRows || shopDetail[shopKey]) return;
-    setDetailLoading(shopKey);
-    try {
-      const next = await fetchShopDailyReport({ ...reportFilters, shopKey });
-      setShopDetail((current) => ({ ...current, [shopKey]: next.rows || [] }));
-    } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "店铺明细读取失败");
-    } finally {
-      setDetailLoading((current) => (current === shopKey ? "" : current));
-    }
+  function toggleShop(shopKey: string) {
+    setExpandedShop(current => current === shopKey ? "" : shopKey);
   }
 
   React.useEffect(() => {
@@ -712,14 +672,14 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
         search: orderSearch,
         page: orderPage,
         pageSize: 30,
-      }, controller.signal).then(setOrderPayload).catch((requestError) => {
+      }, controller.signal).then(next => { if (!controller.signal.aborted) setOrderPayload(next); }).catch((requestError) => {
         if (requestError instanceof DOMException && requestError.name === "AbortError") return;
         setOrderError(requestError instanceof Error ? requestError.message : "订单明细读取失败");
       }).finally(() => {
         if (orderRequestRef.current === controller) setOrderLoading(false);
       });
     }, orderSearch ? 250 : 0);
-    return () => window.clearTimeout(timer);
+    return () => { window.clearTimeout(timer); orderRequestRef.current?.abort(); };
   }, [orderTarget, orderSearch, orderPage]);
 
   const permissions = payload?.permissions || { view: false, edit: false, revenue: false, cost: false, profit: false, manageRules: false, allShops: false, collectorManage: false };
@@ -733,13 +693,61 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
   const completeShopRows = payload?.shops || [];
   const incompleteShopRows = payload?.incompleteShops || [];
   const shopRows = dataStatus === "complete" ? completeShopRows : incompleteShopRows;
-  // 兼容旧后端：若主请求已带明细（rowsIncluded 或没有 rowCount 字段），直接用。
-  const inlineRows = payload && (payload.rowsIncluded || payload.rowCount === undefined) ? payload.rows || [] : null;
-  const allDayRows = detail?.key === filterKey ? detail.rows : inlineRows || [];
-  const dayRows = allDayRows.filter((row) => (row.dataStatus || "complete") === dataStatus);
-  const dayRowCount = dataStatus === "complete"
-    ? payload?.completeRowCount ?? quality?.completeRows ?? dayRows.length
-    : payload?.incompleteRowCount ?? quality?.incompleteRows ?? dayRows.length;
+  const ready = loadedKey === filterKey && !!payload;
+  const inlineRows = payload && (payload.rowsIncluded || payload.rowCount === undefined) ? payload.rows : null;
+  const dayRowCount = (dataStatus === "complete"
+    ? payload?.completeRowCount ?? quality?.completeRows
+    : payload?.incompleteRowCount ?? quality?.incompleteRows)
+    ?? inlineRows?.filter(row => (row.dataStatus || "complete") === dataStatus).length ?? 0;
+  const pageCount = Math.max(1, Math.ceil((view === "days" ? dayRowCount : shopRows.length) / DAY_PAGE_SIZE));
+  const offset = (page - 1) * DAY_PAGE_SIZE;
+  const detailKey = JSON.stringify([filterKey, payload?.reportVersion, view, page, dataStatus, expandedShop]);
+  const dayRows = detail?.key === detailKey ? detail.rows : [];
+  React.useEffect(() => {
+    if (tableRef.current) tableRef.current.scrollTop = 0;
+  }, [page, view, dataStatus, filterKey]);
+  React.useEffect(() => {
+    setDetail(null);
+    setDetailLoading(false);
+    if (!ready || section !== "report" || showPendingReasons || !dayRowCount || (view === "shops" && !expandedShop)) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setDetailLoading(true);
+    async function readRows() {
+      try {
+        const result = inlineRows ? { rows: inlineRows, reportVersion: undefined } :
+          await fetchDailyRows(reportFilters, view === "days"
+            ? { page, pageSize: DAY_PAGE_SIZE, status: dataStatus }
+            : { detailShop: expandedShop, status: dataStatus }, signal);
+        if (signal.aborted) return;
+        if (result.reportVersion && result.reportVersion !== payload?.reportVersion) {
+          setError("日报已更新，请刷新汇总后查看明细。");
+          return;
+        }
+        let rows = result.rows;
+        // Support servers still returning the entire report during a split deployment.
+        if (!result.reportVersion) {
+          rows = rows.filter(row => (row.dataStatus || "complete") === dataStatus);
+          rows = view === "days" ? rows.slice(offset, offset + DAY_PAGE_SIZE) : rows.filter(row => row.shopKey === expandedShop);
+        }
+        setDetail({ key: detailKey, rows });
+      } catch (error) {
+        if (!signal.aborted) setError(error instanceof Error ? error.message : "读取明细失败，请刷新重试");
+      } finally {
+        if (!signal.aborted) setDetailLoading(false);
+      }
+    }
+    void readRows();
+    return () => controller.abort();
+  }, [detailKey, ready, section, payload, dayRowCount, showPendingReasons]);
+
+  function changePage(next: number) {
+    setExpandedShop("");
+    setPage(Math.max(1, Math.min(pageCount, next)));
+  }
+  function changeView(next: View) {
+    if (view !== next) { changePage(1); setView(next); }
+  }
   const activeDatePreset = matchingShopDailyPreset(reportFilters.dateFrom || "", reportFilters.dateTo || "");
   const activePlatformKey = reportFilters.platform ? normalizedPlatformKey(reportFilters.platform) : "all";
   const tiktok = payload?.tiktok;
@@ -775,23 +783,20 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
     if (reportFilters.country && shop.country !== reportFilters.country) return false;
     return true;
   }), [payload?.generatedAt, reportFilters.projectGroup, reportFilters.platform, reportFilters.country, activePlatformKey]);
-  const rowsByShop = React.useMemo(() => {
-    const map = new Map<string, ShopDailyRow[]>();
-    for (const [shopKey, rows] of Object.entries(shopDetail)) map.set(shopKey, rows);
-    for (const row of dayRows) {
-      const list = map.get(row.shopKey) || [];
-      if (!shopDetail[row.shopKey]) list.push(row);
-      map.set(row.shopKey, list);
-    }
-    return map;
-  }, [dayRows, shopDetail]);
-
   async function exportCsv() {
-    if (csvExporting) return;
-    setCsvExporting(true);
+    if (!ready || exporting) return;
+    const controller = new AbortController();
+    exportRef.current = controller;
+    setExporting(true);
     setError("");
     try {
-      const { rows, permissions, filters } = await fetchShopDailyReport(reportFilters);
+      const result = inlineRows ? payload : await fetchShopDailyReport(reportFilters, controller.signal);
+      if (controller.signal.aborted) return;
+      if (result.reportVersion !== payload.reportVersion) {
+        setError("日报已更新，请刷新后重新导出。");
+        return;
+      }
+      const { rows, permissions, filters } = result;
       const selectedRows = (rows || []).filter((row) => (row.dataStatus || "complete") === dataStatus);
       if (!selectedRows.length) {
         setError("当前范围没有可导出的店铺日报。");
@@ -878,9 +883,9 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
       const lines = selectedRows.map((row) => columns.map(([, read]) => read(row)));
       downloadCsv(`店铺日报-${dataStatus === "complete" ? "完整数据" : "待补数据"}-${filters.dateFrom || ""}-${filters.dateTo || ""}.csv`, header, lines);
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "店铺日报导出失败。");
+      if (!controller.signal.aborted) setError(requestError instanceof Error ? requestError.message : "店铺日报导出失败。");
     } finally {
-      setCsvExporting(false);
+      if (exportRef.current === controller) setExporting(false);
     }
   }
 
@@ -1007,7 +1012,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
     setShowPendingMetrics(false);
     setPendingShop("");
     setExpandedShop("");
-    setDayLimit(DAY_PAGE_SIZE);
+    setPage(1);
   }
 
   const headCells = (
@@ -1034,7 +1039,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
         </div>
         <div className="shop-daily-actions">
           <button className="ghost-button" type="button" onClick={() => void load()} disabled={loading}><RefreshCw size={15} />{loading ? "计算中" : "刷新"}</button>
-          <button className="ghost-button" type="button" onClick={() => void exportCsv()} disabled={!dayRowCount || detailLoading === "all" || csvExporting}><Download size={15} />{csvExporting || detailLoading === "all" ? "准备中…" : "下载 CSV"}</button>
+          <button className="ghost-button" type="button" onClick={() => void exportCsv()} disabled={!ready || !dayRowCount || exporting}><Download size={15} />{exporting ? "准备中…" : "下载 CSV"}</button>
         </div>
       </div>
 
@@ -1189,33 +1194,49 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
           <div className={`shop-daily-table-shell ${tableFullscreen ? "is-fullscreen" : ""}`}>
             <div className="shop-daily-table-toolbar">
               <div className="shop-daily-view-toggle">
-                <button className={view === "shops" ? "active" : ""} type="button" onClick={() => setView("shops")}>按店铺汇总 <span>{showPendingReasons ? coverage?.shops.filter((shop) => shop.incompleteDays || shop.missingDays).length : shopRows.length}</span></button>
-                <button className={view === "days" ? "active" : ""} type="button" onClick={() => setView("days")}>按日明细 <span>{showPendingReasons ? pendingCount : dayRowCount}</span></button>
+                <button className={view === "shops" ? "active" : ""} type="button" onClick={() => changeView("shops")}>按店铺汇总 <span>{showPendingReasons ? coverage?.shops.filter((shop) => shop.incompleteDays || shop.missingDays).length : shopRows.length}</span></button>
+                <button className={view === "days" ? "active" : ""} type="button" onClick={() => changeView("days")}>按日明细 <span>{showPendingReasons ? pendingCount : dayRowCount}</span></button>
               </div>
               <div className="shop-daily-data-toggle" role="group" aria-label="数据完整性筛选">
                 <button className={dataStatus === "complete" ? "active complete" : ""} type="button" onClick={() => selectDataStatus("complete")}>完整日报 <span>{quality?.completeRows || 0}</span></button>
                 <button className={dataStatus === "incomplete" ? "active incomplete" : ""} type="button" onClick={() => selectDataStatus("incomplete")}>待补数据 <span>{pendingCount}</span></button>
               </div>
               {dataStatus === "incomplete" && coverage ? <button className="shop-daily-fullscreen-button" type="button" onClick={() => setShowPendingMetrics((value) => !value)}>{showPendingReasons ? "查看指标" : "查看待补原因"}</button> : null}
-              <small className="shop-daily-table-range">{payload ? `${payload.filters.dateFrom} 至 ${payload.filters.dateTo}` : `${reportFilters.dateFrom || ""} 至 ${reportFilters.dateTo || ""}`}{payload?.materializationStale ? " · 中台订单正在后台更新" : ""}</small>
+              {!showPendingReasons && pageCount > 1 && <nav className="daily-pager" aria-label="日报翻页">
+                <button type="button" aria-label="上一页" disabled={!ready || page <= 1} onClick={() => changePage(page - 1)}><ChevronLeft size={16}/></button>
+                <span aria-live="polite">第 {page} / {pageCount} 页</span>
+                {pageCount > 5 && <form onSubmit={event => {
+                  event.preventDefault();
+                  const input = event.currentTarget.elements.namedItem("page") as HTMLInputElement;
+                  changePage(input.valueAsNumber);
+                  input.value = "";
+                }}>
+                  <input name="page" type="number" required min={1} max={pageCount} aria-label="跳至页码" placeholder="页码" disabled={!ready} />
+                  <button type="submit" disabled={!ready}>跳转</button>
+                </form>}
+                <button type="button" aria-label="下一页" disabled={!ready || page >= pageCount} onClick={() => changePage(page + 1)}><ChevronRight size={16}/></button>
+              </nav>}
+              <small className="shop-daily-table-range">{!ready && payload ? "上次结果 · " : ""}{payload ? `${payload.filters.dateFrom} 至 ${payload.filters.dateTo}` : `${reportFilters.dateFrom || ""} 至 ${reportFilters.dateTo || ""}`}{payload?.materializationStale ? " · 中台订单正在后台更新" : ""}</small>
               <button className="shop-daily-fullscreen-button" type="button" onClick={() => setTableFullscreen((current) => !current)} aria-label={tableFullscreen ? "退出全屏" : "全屏查看数据表"} title={tableFullscreen ? "退出全屏（Esc）" : "全屏查看数据表"}>
                 {tableFullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}{tableFullscreen ? "退出全屏" : "全屏"}
               </button>
             </div>
 
+            {tableFullscreen && error && <div className="notice shop-daily-error" role="alert">{error}
+              <button type="button" onClick={() => void load()} disabled={loading}>刷新</button></div>}
             {showPendingReasons && coverage ? <ShopDailyPending
               key={`${filterKey}-${payload?.generatedAt}-${pendingShop}`}
               coverage={coverage} filters={reportFilters} view={view} initialShop={pendingShop}
               onFillReviewReceipt={(focus) => { setReviewFocus(focus); setTableFullscreen(false); setSection("reviews"); }}
-            /> : <div className="shop-daily-table-wrap">
+            /> : <div className="shop-daily-table-wrap" ref={tableRef} aria-busy={loading || detailLoading}>
             <table className="shop-daily-table">
               <thead><tr><th className="sticky">{view === "shops" ? "店铺" : "日期 / 店铺"}</th>{headCells}{view === "days" && permissions.edit ? <th /> : null}</tr></thead>
               <tbody>
-                {view === "shops" ? shopRows.map((shop: ShopDailyShopSummary) => {
+                {view === "shops" ? shopRows.slice(offset, offset + DAY_PAGE_SIZE).map((shop: ShopDailyShopSummary) => {
                   const coverageShop = coverageByShop.get(shop.shopKey);
                   return (
                   <React.Fragment key={shop.shopKey}>
-                    <tr className={`shop-row ${dataStatus === "incomplete" ? "is-incomplete" : ""}`} onClick={() => void toggleShop(shop.shopKey)}>
+                    <tr className={`shop-row ${dataStatus === "incomplete" ? "is-incomplete" : ""}`} onClick={() => ready && toggleShop(shop.shopKey)}>
                       <td className="sticky">
                         <strong>{shop.shopName}</strong>
                         <small>{[shop.platform, shop.country, shop.projectGroup].filter(Boolean).join(" · ")} · {dataStatus === "complete" ? (coverageShop ? `完整 ${coverageShop.completeDays}/${coverageShop.days} 天` : `完整 ${shop.days} 天${shop.incompleteDays ? ` · 待补 ${shop.incompleteDays} 天` : ""}`) : `待补 ${shop.days} 天 · 已排除出合计${shop.completeDays ? ` · 另有完整 ${shop.completeDays} 天` : ""}`}{shop.standaloneShop ? " · 未匹配中台" : ""}</small>
@@ -1240,10 +1261,10 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
                       </td>
                       <MetricCells row={shop} permissions={permissions} currency={shop.currency} />
                     </tr>
-                    {expandedShop === shop.shopKey && detailLoading === shop.shopKey ? (
+                    {expandedShop === shop.shopKey && detailLoading ? (
                       <tr className="day-row"><td className="sticky"><small>正在读取逐日明细…</small></td></tr>
                     ) : null}
-                    {expandedShop === shop.shopKey ? (rowsByShop.get(shop.shopKey) || []).filter((row) => (row.dataStatus || "complete") === dataStatus).map((row) => (
+                    {expandedShop === shop.shopKey ? dayRows.map((row) => (
                       <tr className={`day-row ${row.dataStatus === "incomplete" ? "is-incomplete" : ""}`} key={`${row.shopKey}-${row.date}`}>
                         <td className="sticky"><span>{row.date}</span><small>收入来源：{SOURCE_LABEL[row.sources.revenue] || row.sources.revenue}</small>
                           {permissions.revenue ? <button className="shop-daily-order-link compact" type="button" onClick={() => openOrderDrilldown({ shopKey: row.shopKey, shopName: row.shopName, platform: row.platform, dateFrom: row.date, dateTo: row.date, label: row.date })}><PackageSearch size={13} />订单 {fmtNum(row.systemOrderCount)}</button> : null}
@@ -1253,7 +1274,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
                     )) : null}
                   </React.Fragment>
                   );
-                }) : dayRows.slice(0, dayLimit).map((row) => (
+                }) : dayRows.map((row) => (
                   <tr className={row.dataStatus === "incomplete" ? "is-incomplete" : ""} key={`${row.shopKey}-${row.date}`}>
                     <td className="sticky">
                       <strong>{row.date} · {row.shopName}</strong>
@@ -1270,13 +1291,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
                 <tfoot><tr><td className="sticky"><strong>合计</strong><small>比率按合计重新计算</small></td><MetricCells row={totals} permissions={permissions} currency={singleCurrency} />{view === "days" && permissions.edit ? <td /> : null}</tr></tfoot>
               ) : null}
             </table>
-            {view === "days" && detailLoading === "all" ? <div className="shop-daily-empty"><p>正在读取逐日明细…</p></div> : null}
-            {view === "days" && dayRows.length > dayLimit ? (
-              <div className="shop-daily-empty">
-                <p>已显示 {dayLimit} / {dayRows.length} 行</p>
-                <button className="ghost-button" type="button" onClick={() => setDayLimit((current) => current + DAY_PAGE_SIZE * 5)}>再显示 {Math.min(DAY_PAGE_SIZE * 5, dayRows.length - dayLimit)} 行</button>
-              </div>
-            ) : null}
+            {view === "days" && detailLoading ? <div className="shop-daily-empty" role="status"><p>正在读取本页明细…</p></div> : null}
             {!loading && !dayRowCount ? (
               <div className="shop-daily-empty">
                 <Store size={30} />

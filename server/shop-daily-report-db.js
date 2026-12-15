@@ -228,7 +228,9 @@ export async function initShopDailyReportStore(dbPath) {
   if (!reviewColumns.has("miaoshou_shopee_sku")) db.run("ALTER TABLE shop_review_orders ADD COLUMN miaoshou_shopee_sku INTEGER NOT NULL DEFAULT 0");
   db.run("PRAGMA user_version = 2");
 
+  let revision = 0;
   function persist() {
+    revision++;
     const temporaryPath = `${dbPath}.tmp`;
     writeFileSync(temporaryPath, Buffer.from(db.export()));
     renameSync(temporaryPath, dbPath);
@@ -603,6 +605,7 @@ export async function initShopDailyReportStore(dbPath) {
   }
 
   return {
+    get revision() { return revision; },
     getFeeRules,
     setFeeRules,
     listMetrics,
