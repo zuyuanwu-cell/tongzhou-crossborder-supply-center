@@ -714,6 +714,26 @@ async function main() {
     throw new Error(`invalid supplemental product cost import was not rejected atomically: ${invalidSupplementalCostImport.status}`);
   }
   console.log("[ok] performance supplemental cost ledger and atomic validation");
+  const costRequest = (rows, previewToken) => ({
+    method: "POST", headers: { ...authHeaders, "Content-Type": "application/json" },
+    body: JSON.stringify({ rows, previewToken }),
+  });
+  const costPath = "/api/performance-analytics/supplemental-costs";
+  const preview = rows => expectJson(costPath + "/preview", costRequest(rows));
+  const batch = [{ sku: "PREVIEW-TEST", country: "ID", unitCostCny: 12, effectiveDate: "2026-01-01" }];
+  const competing = [{ ...batch[0], unitCostCny: 15 }, { ...batch[0], sku: "PREVIEW-OTHER" }];
+  const initial = await preview(batch);
+  const pending = await preview(competing);
+  if (pending.previous.some(Boolean)) throw new Error("preview mutated ledger");
+  const applied = await expectJson(costPath + "/confirm", costRequest(batch, initial.previewToken));
+  if (applied.importedCount !== 1) throw new Error("confirmed cost not saved");
+  const stale = await fetch(baseUrl + costPath + "/confirm", costRequest(competing, pending.previewToken));
+  const after = await preview(competing);
+  if (stale.status !== 409 || after.previous[0]?.unitCostCny !== 12 || after.previous[1]) throw new Error("stale cost batch not rejected atomically");
+  const repeat = await preview(batch);
+  const skipped = await expectJson(costPath + "/confirm", costRequest(batch, repeat.previewToken));
+  if (skipped.importedCount !== 0 || repeat.actions[0] !== "不变") throw new Error("unchanged cost rewritten");
+  console.log("[ok] cost preview, confirm, concurrent conflict and unchanged rows");
   if (performance.totals?.profitCoverageRate > 0) {
     const reconciledProfit = Number(performance.totals.profitSalesCny || 0) - Number(performance.totals.profitCogsCny || 0);
     if (Math.abs(reconciledProfit - Number(performance.totals.estimatedProfitCny || 0)) > 0.01) {
@@ -1206,8 +1226,13 @@ async function main() {
 try {
   await main();
 } finally {
+  // The API flushes its local stores on SIGTERM. Wait before removing the test directories.
+  if (child.exitCode === null && child.signalCode === null) {
+    const exited = new Promise(resolve => child.once("exit", resolve));
+    child.kill();
+    await exited;
+  }
   clearTimeout(timer);
-  child.kill();
   webhookServer.close();
   rmSync(smokeCacheDir, { recursive: true, force: true });
   rmSync(smokeBackupDir, { recursive: true, force: true });

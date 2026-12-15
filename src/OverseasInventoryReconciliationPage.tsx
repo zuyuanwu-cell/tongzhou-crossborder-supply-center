@@ -137,7 +137,7 @@ function MetricCard({
   detail,
 }: {
   eyebrow: string;
-  value: number;
+  value: number | null;
   unit?: string;
   delta?: OverseasReconciliationMetricDelta;
   inverse?: boolean;
@@ -147,8 +147,8 @@ function MetricCard({
   return (
     <article className={`oir-metric-card ${tone}`}>
       <span className="oir-metric-eyebrow">{eyebrow}</span>
-      <div className="oir-metric-value"><strong>{quantity(value)}</strong><span>{unit}</span></div>
-      <div className="oir-metric-foot"><Delta value={delta} inverse={inverse} /><span>{detail}</span></div>
+      <div className="oir-metric-value"><strong>{value === null ? "—" : quantity(value)}</strong><span>{value === null ? "" : unit}</span></div>
+      <div className="oir-metric-foot">{value !== null && <Delta value={delta} inverse={inverse} />}<span>{detail}</span></div>
     </article>
   );
 }
@@ -177,6 +177,11 @@ function rankingName(item: OverseasReconciliationRanking, mode: RankingMode) {
   if (mode === "skus") return item.sku || "未识别 SKU";
   if (mode === "shops") return item.shopName || "未识别店铺";
   return item.warehouseName || item.warehouseId || "未识别仓库";
+}
+
+function comparableWarehouse(warehouse: OverseasReconciliationWarehouse) {
+  return warehouse.coverage.openingSnapshot === "ready" && warehouse.coverage.closingSnapshot === "ready"
+    && warehouse.skuRows.every((row) => row.snapshotComparable);
 }
 
 function WarehouseMatrix({
@@ -210,7 +215,7 @@ function WarehouseMatrix({
             <tr key={row.warehouseId} className={selectedId === row.warehouseId ? "selected" : ""} onClick={() => onSelect(row.warehouseId)}>
               <td>
                 <button className="oir-warehouse-name" type="button" onClick={() => onSelect(row.warehouseId)}>
-                  <span className={`oir-status-mark ${row.differenceTone}`} />
+                  {comparableWarehouse(row) && <span className={`oir-status-mark ${row.differenceTone}`} />}
                   <span><strong>{row.warehouseName}</strong><small>{row.country || "海外"} · {row.skuCount} SKU</small></span>
                 </button>
               </td>
@@ -220,7 +225,7 @@ function WarehouseMatrix({
               <td className="restock">+{quantity(row.restockedQty)}</td>
               <td>{quantity(row.theoreticalInventoryQty)}</td>
               <td><strong>{quantity(row.actualInventoryQty)}</strong></td>
-              <td><span className={`oir-variance ${row.differenceTone}`}>{row.varianceQty > 0 ? "+" : ""}{quantity(row.varianceQty)}</span></td>
+              <td>{comparableWarehouse(row) ? <span className={`oir-variance ${row.differenceTone}`}>{row.varianceQty > 0 ? "+" : ""}{quantity(row.varianceQty)}</span> : "待核对"}</td>
               <td>{quantity(row.returnQty)} <small className="oir-cell-note">环比 {row.comparison.returnQty.change > 0 ? "+" : ""}{quantity(row.comparison.returnQty.change)}</small></td>
               <td>{row.unclaimedReturnCount ? <span className="oir-claim-count">{row.unclaimedReturnCount} 笔</span> : <span className="oir-muted">—</span>}</td>
             </tr>
@@ -383,12 +388,16 @@ export function OverseasInventoryReconciliationPage({ currentUser }: Props) {
     return selectedWarehouse.skuRows.filter((row) => !normalized || [row.sku, row.productName].some((value) => value.toLowerCase().includes(normalized)));
   }, [selectedWarehouse, keyword]);
 
+  const [skuPage, setSkuPage] = React.useState(1);
+  React.useEffect(() => setSkuPage(1), [filteredSkuRows]);
+  const skuPages = Math.max(1, Math.ceil(filteredSkuRows.length / 100));
+  const currentSkuPage = Math.min(skuPage, skuPages);
   const exportRows = () => {
     if (!payload) return;
     const rows: unknown[][] = [["仓库", "国家", "SKU", "产品", "期初库存", "实际入库", "退货上架", "实际出库", "调入", "调出", "调整", "理论期末", "实际库存", "差异", "实物退货", "报废", "待处理"]];
     for (const warehouse of visibleWarehouses) {
       for (const row of warehouse.skuRows) {
-        rows.push([warehouse.warehouseName, warehouse.country, row.sku, row.productName, row.openingInventoryQty, row.inboundQty, row.restockedQty, row.outboundQty, row.transferInQty, row.transferOutQty, row.adjustmentQty, row.theoreticalInventoryQty, row.actualInventoryQty, row.varianceQty, row.returnQty, row.scrappedQty, row.pendingReturnQty]);
+        rows.push([warehouse.warehouseName, warehouse.country, row.sku, row.productName, row.openingInventoryQty, row.inboundQty, row.restockedQty, row.outboundQty, row.transferInQty, row.transferOutQty, row.adjustmentQty, row.theoreticalInventoryQty, row.actualInventoryQty, row.snapshotComparable && warehouse.coverage.openingSnapshot === "ready" && warehouse.coverage.closingSnapshot === "ready" ? row.varianceQty : "待核对", row.returnQty, row.scrappedQty, row.pendingReturnQty]);
       }
     }
     downloadCsv(`海外仓库存对账_${payload.ranges.current.from}_${payload.ranges.current.to}.csv`, rows);
@@ -411,6 +420,8 @@ export function OverseasInventoryReconciliationPage({ currentUser }: Props) {
     );
   }
 
+  const closingReady = Boolean(payload.snapshots.closing?.boundaryMatch);
+  const comparable = closingReady && payload.snapshots.opening?.boundaryMatch && payload.warehouses.every(comparableWarehouse);
   const summary = payload.summary;
   const comparison = payload.comparison.summary;
   const incompleteSources = Object.entries(payload.sources).filter(([, source]) => source.status !== "ready");
@@ -419,7 +430,7 @@ export function OverseasInventoryReconciliationPage({ currentUser }: Props) {
     .map((fact) => ({ ...fact, ageDays: Math.max(0, Math.floor((Date.now() - new Date(fact.activityAt).getTime()) / 86_400_000)) }))
     .sort((left, right) => right.ageDays - left.ageDays);
   const stockVarianceTasks = payload.warehouses.flatMap((warehouse) => warehouse.skuRows
-    .filter((row) => row.varianceQty !== 0)
+    .filter((row) => row.snapshotComparable && row.varianceQty !== 0 && warehouse.coverage.openingSnapshot === "ready" && warehouse.coverage.closingSnapshot === "ready")
     .map((row) => ({ ...row, warehouseName: warehouse.warehouseName })))
     .sort((left, right) => Math.abs(right.varianceQty) - Math.abs(left.varianceQty));
   const outboundReconciliation = payload.outboundOrderReconciliation;
@@ -482,8 +493,11 @@ export function OverseasInventoryReconciliationPage({ currentUser }: Props) {
       </div>
 
       <div className="oir-metric-grid">
-        <MetricCard eyebrow="海外仓实际库存" value={summary.actualInventoryQty} unit="件" delta={comparison.actualInventoryQty} tone="cyan" detail={`${summary.warehouseCount} 个海外仓`} />
-        <MetricCard eyebrow="账实差异" value={summary.varianceQty} unit="件" delta={comparison.varianceQty} inverse tone={Math.abs(summary.varianceQty) > 0 ? "red" : "green"} detail={`${summary.anomalyWarehouseCount} 个仓需关注`} />
+        <MetricCard eyebrow="海外仓实际库存" value={closingReady ? summary.actualInventoryQty : null} unit="件" delta={comparison.actualInventoryQty} tone="cyan" detail={closingReady ? `${summary.warehouseCount} 个海外仓` : "缺少期末快照"} />
+        <MetricCard eyebrow="账实差异" value={comparable ? summary.varianceQty : null} unit="件"
+          delta={payload.snapshots.previousOpening?.boundaryMatch && payload.snapshots.previousClosing?.boundaryMatch ? comparison.varianceQty : undefined}
+          inverse tone={!comparable || incompleteSources.length ? "amber" : summary.varianceQty || summary.anomalyWarehouseCount ? "red" : "green"}
+          detail={comparable ? `${summary.anomalyWarehouseCount} 个仓需关注` : "期初或期末快照不完整"} />
         <MetricCard eyebrow="周期实际出库" value={summary.outboundQty} unit="件" delta={comparison.outboundQty} detail={`入库 ${quantity(summary.inboundQty)} 件`} />
         <MetricCard eyebrow="退货申请" value={summary.returnQty} unit="件" delta={comparison.returnQty} tone="amber" detail={`未寄出 ${quantity(summary.draftReturnQty)} 件`} />
         <MetricCard eyebrow="已收退货" value={summary.returnReceivedQty} unit="件" delta={comparison.returnReceivedQty} tone="green" detail={`未收 ${quantity(summary.unreceivedReturnQty)} 件`} />
@@ -504,14 +518,14 @@ export function OverseasInventoryReconciliationPage({ currentUser }: Props) {
           <p>退货收到不直接增加可售库存，只有“重新上架”才进入理论库存。</p>
         </div>
         <div className="oir-equation">
-          <div><small>期初库存</small><strong>{quantity(summary.openingInventoryQty)}</strong></div><b>+</b>
+          <div><small>期初库存</small><strong>{payload.snapshots.opening?.boundaryMatch ? quantity(summary.openingInventoryQty) : "—"}</strong></div><b>+</b>
           <div className="positive"><small>实际入库</small><strong>{quantity(summary.inboundQty)}</strong></div><b>+</b>
           <div className="positive"><small>退货上架</small><strong>{quantity(summary.restockedQty)}</strong></div><b>+</b>
           <div><small>调入 / 调整</small><strong>{quantity(summary.transferInQty + summary.adjustmentQty)}</strong></div><b>−</b>
           <div className="negative"><small>实际出库</small><strong>{quantity(summary.outboundQty)}</strong></div><b>−</b>
           <div><small>调出</small><strong>{quantity(summary.transferOutQty)}</strong></div><b>=</b>
-          <div className="theoretical"><small>理论期末</small><strong>{quantity(summary.theoreticalInventoryQty)}</strong></div><b>→</b>
-          <div className={summary.varianceQty ? "variance alert" : "variance"}><small>实际差异</small><strong>{summary.varianceQty > 0 ? "+" : ""}{quantity(summary.varianceQty)}</strong></div>
+          <div className="theoretical"><small>理论期末</small><strong>{payload.snapshots.opening?.boundaryMatch ? quantity(summary.theoreticalInventoryQty) : "—"}</strong></div><b>→</b>
+          <div className={summary.varianceQty ? "variance alert" : "variance"}><small>实际差异</small><strong>{comparable ? quantity(summary.varianceQty) : "待核对"}</strong></div>
         </div>
         {payload.sources.transfers?.status === "missing" ? <div className="oir-formula-warning"><AlertTriangle size={15} />{payload.sources.transfers.message}</div> : null}
       </section>
@@ -591,17 +605,22 @@ export function OverseasInventoryReconciliationPage({ currentUser }: Props) {
         <section className="oir-section oir-drilldown">
           <div className="oir-section-heading">
             <div><span>WAREHOUSE DRILL-DOWN</span><h3>{selectedWarehouse.warehouseName} · SKU 对账明细</h3><p>{selectedWarehouse.country} · {selectedWarehouse.skuCount} 个 SKU · {selectedWarehouse.returnFactCount} 笔实物退货</p></div>
-            <div className="oir-selected-summary"><span>差异 SKU <strong>{selectedWarehouse.anomalySkuCount}</strong></span><span>仓库差异 <strong>{selectedWarehouse.varianceQty > 0 ? "+" : ""}{quantity(selectedWarehouse.varianceQty)}</strong></span></div>
+            <div className="oir-selected-summary"><span>差异 SKU <strong>{comparableWarehouse(selectedWarehouse) ? selectedWarehouse.anomalySkuCount : "—"}</strong></span><span>仓库差异 <strong>{comparableWarehouse(selectedWarehouse) ? quantity(selectedWarehouse.varianceQty) : "待核对"}</strong></span></div>
           </div>
           <div className="oir-table-shell sku-table-shell">
             <table className="oir-sku-table">
               <thead><tr><th>SKU / 产品</th><th>期初</th><th>入库</th><th>退货上架</th><th>出库</th><th>理论期末</th><th>实际库存</th><th>差异</th><th>退货</th><th>处置</th><th>逐日台账</th></tr></thead>
               <tbody>
-                {filteredSkuRows.slice(0, 100).map((row) => <tr key={`${row.warehouseId}-${row.sku}`}>
-                  <td><strong>{row.sku}</strong><small>{row.productName}</small></td><td>{quantity(row.openingInventoryQty)}</td><td className="inbound">+{quantity(row.inboundQty)}</td><td className="restock">+{quantity(row.restockedQty)}</td><td className="outbound">-{quantity(row.outboundQty)}</td><td>{quantity(row.theoreticalInventoryQty)}</td><td><strong>{quantity(row.actualInventoryQty)}</strong></td><td><span className={`oir-variance ${row.differenceTone}`}>{row.varianceQty > 0 ? "+" : ""}{quantity(row.varianceQty)}</span></td><td>{quantity(row.returnQty)}<small>{row.shopCount} 店铺</small></td><td><span className="oir-disposition">上架 {quantity(row.restockedQty)}</span><span className="oir-disposition scrap">报废 {quantity(row.scrappedQty)}</span></td><td><button className="oir-ledger-open" type="button" onClick={() => void openDailyLedger(row)}>查台账</button></td>
+                {filteredSkuRows.slice((currentSkuPage - 1) * 100, currentSkuPage * 100).map((row) => <tr key={`${row.warehouseId}-${row.sku}`}>
+                  <td><strong>{row.sku}</strong><small>{row.productName}</small></td><td>{quantity(row.openingInventoryQty)}</td><td className="inbound">+{quantity(row.inboundQty)}</td><td className="restock">+{quantity(row.restockedQty)}</td><td className="outbound">-{quantity(row.outboundQty)}</td><td>{quantity(row.theoreticalInventoryQty)}</td><td><strong>{quantity(row.actualInventoryQty)}</strong></td><td>{row.snapshotComparable && selectedWarehouse.coverage.openingSnapshot === "ready" && selectedWarehouse.coverage.closingSnapshot === "ready" ? <span className={`oir-variance ${row.differenceTone}`}>{row.varianceQty > 0 ? "+" : ""}{quantity(row.varianceQty)}</span> : "待核对"}</td><td>{quantity(row.returnQty)}<small>{row.shopCount} 店铺</small></td><td><span className="oir-disposition">上架 {quantity(row.restockedQty)}</span><span className="oir-disposition scrap">报废 {quantity(row.scrappedQty)}</span></td><td><button className="oir-ledger-open" type="button" onClick={() => void openDailyLedger(row)}>查台账</button></td>
                 </tr>)}
               </tbody>
             </table>
+            {skuPages > 1 && <nav className="risk-pages" aria-label="对账明细分页">
+              <span>{filteredSkuRows.length} 条 · 第 {currentSkuPage} / {skuPages} 页</span>
+              <button type="button" disabled={currentSkuPage === 1} onClick={() => setSkuPage(currentSkuPage - 1)}>上一页</button>
+              <button type="button" disabled={currentSkuPage === skuPages} onClick={() => setSkuPage(currentSkuPage + 1)}>下一页</button>
+            </nav>}
             {!filteredSkuRows.length ? <div className="oir-empty-inline">该仓库当前没有匹配的 SKU 对账行</div> : null}
           </div>
 

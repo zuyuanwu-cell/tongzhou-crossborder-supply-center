@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { buildWarehouseDataState, summarizeDataHealth, summarizeOrderAmounts } from "../server/dashboard-summary.js";
+import { createDashboardRollup, compactDashboard, buildWarehouseDataState, summarizeDataHealth, summarizeOrderAmounts } from "../server/dashboard-summary.js";
 
 const mixed = summarizeOrderAmounts([
   { salesAmount: 100, currency: "CNY", salesAmountValid: true },
@@ -44,3 +44,38 @@ assert.equal(health.partialCount, 1);
 console.log("[ok] mixed currencies are never added into one unlabeled amount");
 console.log("[ok] truncated and unconfigured warehouses are not marked healthy");
 console.log("[ok] overall health reflects the weakest warehouse dependency");
+
+const rollup = createDashboardRollup("2026-06-10", "Asia/Shanghai");
+const rows = [
+  ["2026-06-09T16:00:00Z", 3, "A"], ["2026-06-09T15:59:59Z", 4, "B"],
+  ["2026-06-04 08:00:00", 7, "A"], ["2026-06-03", 13, "A"],
+  ["2026-05-12", 8, "B"], ["2026-05-11", 9, "B"], ["2026-03-13", 2, "B"],
+  ["2026-03-12", 125, "A"], ["2026-06-11", 12, "A"], ["2026-02-30", 50, "A"],
+  ["", 6, "B"], ["2026-06-10", null, "B"],
+];
+for (const [shippedAt, quantity, warehouseId] of rows) {
+  rollup.add({ shippedAt, quantity, warehouseId, currency: "USD", salesAmount: 2 });
+}
+const agg = rollup.finish();
+assert.equal(agg.lines90, 8);
+assert.equal(agg.amounts.displayValue, 16);
+assert.equal(agg.activity.daily.length, 30);
+assert.equal(agg.activity.invalidDates, 2);
+assert.deepEqual(agg.activity.daily.at(-1), { date: "2026-06-10", lines: 2, units: 3, unknownUnits: 1 });
+assert.equal(agg.warehouse("A").day.units, 3);
+assert.equal(agg.warehouse("A").week.units, 10);
+assert.equal(agg.warehouse("A").month.units, 23);
+assert.equal(agg.warehouse("B").month.units, 12);
+assert.equal(agg.warehouse("B").day.unknownUnits, 1);
+assert.equal(agg.warehouse("C").month.lines, 0);
+assert.equal(summarizeDataHealth([]).complete, false);
+const details = { movementDiagnostics: [{ warehouseId: "W", unmatchedSkus: ["SKU"], reason: "missing" }] };
+const projected = compactDashboard(details);
+assert.equal(projected.movementDiagnostics[0].reason, "missing");
+assert.ok(!("unmatchedSkus" in projected.movementDiagnostics[0]));
+assert.equal(details.movementDiagnostics[0].unmatchedSkus.length, 1);
+console.log("[ok] business dates, 7/30/90 boundaries, missing quantities and compact summary");
+assert.equal(buildWarehouseDataState({
+  connection: { id: "empty" }, hasCredentials: true, inventoryResult: { ok: true },
+  orderResult: { ok: true, orderApiTotal: 3, orderApiReadRows: 0 },
+}).truncated, true);

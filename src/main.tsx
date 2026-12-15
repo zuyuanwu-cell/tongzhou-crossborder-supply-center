@@ -1,3 +1,7 @@
+import { CostPreview, ProfitReview } from "./ProfitReview";
+import { MovementReview } from "./MovementReview";
+import { useMovementPage } from "./useMovementPage";
+import type { RiskExportItem } from "../shared/movement-page.js";
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { DataContextBar, OverflowMenu, ResourceBoundary } from "../collaboration/shared/OperationalUi";
@@ -151,7 +155,6 @@ import {
   fetchDomesticWarehouses,
   fetchInventorySnapshots,
   fetchInventoryValue,
-  fetchMovement,
   fetchMovementComparison,
   fetchMovementHistory,
   fetchLatestOrderSyncJob,
@@ -206,6 +209,7 @@ import {
   updateOrderShopAlias,
   updatePerformanceExchangeRates,
   updatePerformancePackagingFeeRules,
+  previewSupplementalCosts,
   importPerformanceSupplementalProductCosts,
   importInventoryValueCosts,
   updatePerformanceRevenueSource,
@@ -239,23 +243,18 @@ import {
   updateAiConfig,
   uploadAiImage,
 } from "./api";
-import { MiaoshouListingWorkspace } from "./MiaoshouListingWorkspace";
-import { TongzhouCanvasAiPanel } from "./TongzhouCanvasAiPanel";
 import { WarehouseCollaborationTasks } from "./WarehouseCollaborationTasks";
 import { OzonOrderCenter } from "./OzonOrderCenter";
-import { StockupCollaborationCenter, type StockupCollaborationSection } from "./stockup/StockupCollaborationCenter";
 import { makeWorkbook } from "./stockup/cost-settlement-export";
 import { DomesticInventoryCenter } from "./domestic-inventory/DomesticInventoryCenter";
 import { BusinessChainCenter } from "./business-chain/BusinessChainCenter";
-import { ProductLaunchCenter } from "./ProductLaunchCenter";
+import { CollaborationIdentityAdmin } from "./CollaborationIdentityAdmin";
 import { VerificationCodeCenter } from "./VerificationCodeCenter";
 import { ShopDailyReport } from "./shop-daily/ShopDailyReport";
 import { CollectorCenter } from "./collector/CollectorCenter";
 import { WmsProductPriceSyncDialog } from "./WmsProductPriceSyncDialog";
 import { MiaoshouReconciliationDetails } from "./miaoshou/ReconciliationDetails";
-import { CollaborationIdentityAdmin } from "./CollaborationIdentityAdmin";
 import { PartnerCollaborationWorkspace } from "./PartnerCollaborationWorkspace";
-import { SystemBackupPage } from "./SystemBackupPage";
 import ReviewCenter from "./ReviewCenter";
 import QualificationCoveragePage from "./QualificationCoveragePage";
 import { I18nProvider, LegacyUiTranslator, localeOptions, normalizeUiLocale, translate, useI18n } from "./i18n";
@@ -263,8 +262,31 @@ import { getQualificationExpiryInfo, qualificationExpiryRank, type Qualification
 import { handoffToHermes } from "./hermes/handoff";
 import "./styles.css";
 import "./theme-refresh.css";
+import "./movement-review.css";
+import { OutboundTrend } from "./OutboundTrend";
+import "./workspace-polish.css";
 import "../collaboration/shared/ui-tokens.css";
 import "../collaboration/shared/operational-ui.css";
+
+const StockupCollaborationCenter = React.lazy(() => import("./stockup/StockupCollaborationCenter").then(module => ({ default: module.StockupCollaborationCenter })));
+const MiaoshouListingWorkspace = React.lazy(() => import("./MiaoshouListingWorkspace").then(module => ({ default: module.MiaoshouListingWorkspace })));
+const TongzhouCanvasAiPanel = React.lazy(() => import("./TongzhouCanvasAiPanel").then(module => ({ default: module.TongzhouCanvasAiPanel })));
+const ProductLaunchCenter = React.lazy(() => import("./ProductLaunchCenter").then(module => ({ default: module.ProductLaunchCenter })));
+const SystemBackupPage = React.lazy(() => import("./SystemBackupPage").then(module => ({ default: module.SystemBackupPage })));
+
+class ModuleBoundary extends React.Component<{ label: string; children: React.ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    if (this.state.failed) return <section className="notice warning" role="alert">
+      <span>「{this.props.label}」暂时无法打开。请检查网络后重新加载，或切换到其他页面。</span>
+      <button type="button" className="ghost-button" onClick={() => window.location.reload()}>重新加载页面</button>
+    </section>;
+    return <React.Suspense fallback={<div className="notice" role="status">
+      <LoaderCircle size={18} className="spinning" />正在加载{this.props.label}…
+    </div>}>{this.props.children}</React.Suspense>;
+  }
+}
 
 const ContainerLoadingPage = React.lazy(() => import("./container-loading/ContainerLoadingPage"));
 const HermesAgentWorkspace = React.lazy(() => import("./hermes/HermesAgentWorkspace").then((module) => ({ default: module.HermesAgentWorkspace })));
@@ -1064,6 +1086,8 @@ function App() {
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(getStoredSidebarCollapsed);
   const [payload, setPayload] = React.useState<ProductPayload | null>(null);
+  const dashboardController = React.useRef<AbortController | null>(null);
+  const [dashboardBusy, setDashboardBusy] = React.useState(false);
   const [dashboardSummary, setDashboardSummary] = React.useState<DashboardSummaryPayload | null>(null);
   const [productDetailLoaded, setProductDetailLoaded] = React.useState(false);
   const [productDetailLoading, setProductDetailLoading] = React.useState(false);
@@ -1073,10 +1097,11 @@ function App() {
   const [inventoryValuePayload, setInventoryValuePayload] = React.useState<InventoryValuePayload | null>(null);
   const [inventoryValueLoading, setInventoryValueLoading] = React.useState(false);
   const inventoryValueAbortRef = React.useRef<AbortController | null>(null);
-  const [movementPayload, setMovementPayload] = React.useState<MovementPayload | null>(null);
+  const [movementRefresh, refreshMovement] = React.useReducer((revision) => revision + 1, 0);
   const [movementHistoryPayload, setMovementHistoryPayload] = React.useState<MovementHistoryPayload | null>(null);
   const inventorySnapshotIdempotencyRef = React.useRef("");
   const movementSnapshotIdempotencyRef = React.useRef<{ fingerprint: string; key: string }>({ fingerprint: "", key: "" });
+  const orderRequest = React.useRef<AbortController | null>(null);
   const [orderAnalysisPayload, setOrderAnalysisPayload] = React.useState<OrderAnalysisPayload | null>(null);
   const [performanceAnalyticsPayload, setPerformanceAnalyticsPayload] = React.useState<PerformanceAnalyticsPayload | null>(null);
   const [performanceAnalyticsLoading, setPerformanceAnalyticsLoading] = React.useState(false);
@@ -1274,13 +1299,19 @@ function App() {
   }
 
   async function loadDashboardSummary() {
+    dashboardController.current?.abort();
+    const controller = new AbortController();
+    dashboardController.current = controller;
+    setDashboardBusy(true);
     try {
-      const data = await fetchDashboardSummary();
+      const data = await fetchDashboardSummary(controller.signal);
+      if (controller.signal.aborted) return;
       setDashboardSummary(data);
       setModuleLoadError(["#dashboard"]);
-      if (data.user) setCurrentUser(data.user);
     } catch (requestError) {
-      setModuleLoadError(["#dashboard"], requestError instanceof Error ? requestError.message : "经营总览读取失败");
+      if (!controller.signal.aborted) setModuleLoadError(["#dashboard"], requestError instanceof Error ? requestError.message : "经营总览读取失败");
+    } finally {
+      if (!controller.signal.aborted) setDashboardBusy(false);
     }
   }
 
@@ -1304,17 +1335,6 @@ function App() {
     }
   }
 
-  async function loadMovement() {
-    try {
-      const data = await fetchMovement();
-      setMovementPayload(data);
-      setModuleLoadError(["#movement"]);
-      if (data.orderSyncJob) setOrderSyncJob(data.orderSyncJob);
-    } catch (requestError) {
-      setModuleLoadError(["#movement"], requestError instanceof Error ? requestError.message : "动销数据读取失败");
-    }
-  }
-
   async function loadMovementHistory(input: { date?: string; from?: string; to?: string; warehouseId?: string; sku?: string; timezone?: string } = {}) {
     try {
       const data = await fetchMovementHistory(input);
@@ -1326,11 +1346,16 @@ function App() {
   }
 
   async function loadOrderAnalysis(input: { dateFrom?: string; dateTo?: string; country?: string; warehouseId?: string; platform?: string; shopName?: string; projectGroup?: string; keyword?: string; scope?: "russia" | "shenniu" | "all" } = {}) {
+    orderRequest.current?.abort();
+    const controller = new AbortController();
+    orderRequest.current = controller;
     try {
-      const data = await fetchOrderAnalysis(input);
+      const data = await fetchOrderAnalysis(input, controller.signal);
+      if (controller.signal.aborted) return;
       setOrderAnalysisPayload(data);
       setModuleLoadError(["#order-analysis"]);
     } catch (requestError) {
+      if (controller.signal.aborted) return;
       setModuleLoadError(["#order-analysis"], requestError instanceof Error ? requestError.message : "订单分析读取失败");
     }
   }
@@ -1573,7 +1598,7 @@ function App() {
         if (hasUserPermission(currentUser, "warehouses") || hasUserPermission(currentUser, "inventory_sync")) void loadWarehouses();
         break;
       case "#movement":
-        if (hasUserPermission(currentUser, "movement")) void loadMovement();
+        if (hasUserPermission(currentUser, "movement")) refreshMovement();
         break;
       case "#inventory-snapshots":
         if (hasUserPermission(currentUser, "inventory_snapshots")) void loadInventorySnapshots();
@@ -1863,7 +1888,7 @@ function App() {
     setError("");
     try {
       await deleteWarehouseConnection(id);
-      await Promise.all([loadWarehouses(), loadProducts(), loadMovement(), loadOrderAnalysis({ scope: "shenniu" }), loadPerformanceAnalytics(), loadStockup()]);
+      await Promise.all([loadWarehouses(), loadProducts(), refreshMovement(), loadOrderAnalysis({ scope: "shenniu" }), loadPerformanceAnalytics(), loadStockup()]);
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "删除仓库失败");
       throw requestError;
@@ -1926,6 +1951,9 @@ function App() {
   }
 
   function handleLogout() {
+    dashboardController.current?.abort();
+    setDashboardSummary(null);
+    setDashboardBusy(false);
     logoutInternal();
     setCurrentUser({ role: "guest", roleLabel: "游客", permissions: ["product_view"], locale: "zh-CN" });
     setQualificationPayload(null);
@@ -1937,8 +1965,8 @@ function App() {
     setInventorySnapshotPayload(null);
     inventoryValueAbortRef.current?.abort();
     setInventoryValuePayload(null);
-    setMovementPayload(null);
     setMovementHistoryPayload(null);
+    orderRequest.current?.abort();
     setOrderAnalysisPayload(null);
     setPerformanceAnalyticsPayload(null);
     setStockupPayload(null);
@@ -2087,7 +2115,8 @@ function App() {
         </header>
 
         {error ? <div className="notice danger">{error}</div> : null}
-        {moduleErrors[hashForView(activeView)] ? <div className="notice warning" role="status">当前显示上一次成功数据。{moduleErrors[hashForView(activeView)]}<button className="ghost-button compact-button" type="button" onClick={() => loadVisibleViewData()}>重新读取</button></div> : null}
+        {moduleErrors[hashForView(activeView)] ? <div className="notice warning" role="status">{((hashForView(activeView) === "#performance" && performanceAnalyticsPayload) ||
+          (hashForView(activeView) === "#order-analysis" && orderAnalysisPayload)) ? "当前显示上一次成功数据。" : ""}{moduleErrors[hashForView(activeView)]}<button className="ghost-button compact-button" type="button" onClick={() => loadVisibleViewData()}>重新读取</button></div> : null}
         {payload?.warning ? <div className="notice warning">{payload.warning}</div> : null}
         {blockedView ? (
           <section className="blocked-view-notice" role="status" aria-live="polite">
@@ -2109,6 +2138,7 @@ function App() {
           </section>
         ) : null}
 
+        <ModuleBoundary key={activeView} label={activeView}>
         {!canRenderActiveView ? (
           <section className="blocked-view-notice" role="status" aria-live="polite">
             <div className="blocked-view-icon"><Lock size={18} /></div>
@@ -2218,8 +2248,8 @@ function App() {
               await updatePerformancePackagingFeeRules(rules);
               await loadPerformanceAnalytics(performanceAnalyticsPayload?.filters || {});
             }}
-            onImportSupplementalCosts={async (rows) => {
-              const result = await importPerformanceSupplementalProductCosts(rows);
+            onImportSupplementalCosts={async (rows, token) => {
+              const result = await importPerformanceSupplementalProductCosts(rows, token);
               await loadPerformanceAnalytics(performanceAnalyticsPayload?.filters || {});
               return result;
             }}
@@ -2298,14 +2328,18 @@ function App() {
           />
         ) : activeView === "动销监控" ? (
           <MovementBoard
-            movementPayload={movementPayload}
+            key={permissionSignature}
+            refresh={movementRefresh}
+            onJob={setOrderSyncJob}
             orderSyncJob={orderSyncJob}
             initialWarehouse={movementWarehouseFilter}
             onSyncOrders={handleOrderSync}
             syncing={syncing}
             canSync={hasUserPermission(currentUser, "order_sync_run")}
+            canExport={hasUserPermission(currentUser, "movement_export")}
+            canDiagnose={hasUserPermission(currentUser, "movement_sync")}
             canCreateStockupDraft={hasUserPermission(currentUser, "stockup_workflow_manage")}
-            onCreateStockupDraft={(item) => {
+            onCreateStockupDraft={(item, snapshotAt) => {
               setStockupDraftSeed({
                 sku: item.sku,
                 productName: item.name,
@@ -2314,7 +2348,7 @@ function App() {
                 requestedQty: Math.max(0, item.replenishQty || 0),
                 unit: item.unit || "件",
                 reason: `${item.status}：${item.suggestion}`,
-                snapshotAt: movementPayload?.generatedAt || "",
+                snapshotAt,
               });
               handleViewChange("备货中心");
             }}
@@ -2395,12 +2429,13 @@ function App() {
               setMovementWarehouseFilter(warehouseId);
               handleViewChange("动销监控");
             }}
-            onSyncProducts={() => void handleSync()}
             syncing={syncing}
-            resourceState={{ phase: dashboardSummary ? "success" : "loading", error: moduleErrors["#dashboard"] || "" }}
+            onRefresh={() => void loadDashboardSummary()}
+            resourceState={{ phase: dashboardBusy ? (dashboardSummary ? "refreshing" : "loading") : moduleErrors["#dashboard"] ? "error" : dashboardSummary ? "success" : "loading", error: moduleErrors["#dashboard"] || "" }}
             onOpenWarehouses={() => handleViewChange("仓库授权")}
           />
         )}
+        </ModuleBoundary>
         </div>
         <ConfirmDialog request={confirmRequest} onClose={closeConfirm} />
         <LegacyUiTranslator />
@@ -2825,7 +2860,7 @@ function Dashboard({
   onOpenWecom,
   onOpenMovementWarehouse,
   onOpenWarehouses,
-  onSyncProducts,
+  onRefresh,
   syncing,
   resourceState,
 }: {
@@ -2845,7 +2880,7 @@ function Dashboard({
   onOpenWecom: () => void;
   onOpenMovementWarehouse: (warehouseId: string) => void;
   onOpenWarehouses: () => void;
-  onSyncProducts: () => void;
+  onRefresh: () => void;
   syncing: boolean;
   resourceState: CoreResourceState;
 }) {
@@ -2874,9 +2909,10 @@ function Dashboard({
   const catalogSkuCount = summary?.counts.visibleCatalog ?? payload?.counts.catalog ?? products.length;
   const movementSkuCount = summary?.counts.movementSku ?? 0;
   const warehouseOnlySkuCount = summary?.counts.warehouseOnlySku ?? 0;
-  const productRiskCount = Math.max(0, riskCount - warehouseOnlySkuCount);
+  const riskReady = hasUserPermission(currentUser, "movement") && hasUserPermission(currentUser, "movement_inventory") &&
+    Boolean(summary?.sync.orderSyncedAt && summary?.sync.inventorySyncedAt);
   const failedWarehouses = summary?.sync.failedWarehouses ?? [];
-  const inventoryIssueWarehouses = (summary?.warehouses ?? []).filter((warehouse) => !warehouse.hasCredentials || !warehouse.inventoryOk);
+  const inventoryIssueWarehouses = (summary?.warehouses ?? []).filter(warehouse => !warehouse.dataState?.inventory.complete);
   const scheduler = summary?.sync.scheduler;
   const schedulerTasks = scheduler?.tasks ?? [];
   const schedulerTask = (id: string) => schedulerTasks.find((task) => task.id === id);
@@ -2899,6 +2935,7 @@ function Dashboard({
     ? "订单未同步，不能判断是否真实为 0"
     : failedWarehouses.length
       ? `${failedWarehouses.length} 个仓库订单失败，今日订单可能不完整`
+      : !dashboardDataComplete ? "按已同步明细统计，覆盖不完整"
       : totalOrders === 0
         ? "订单链路已同步，今日暂无出库"
         : "今日 WMS 出库明细已同步";
@@ -2983,6 +3020,15 @@ function Dashboard({
     .sort((a, b) => Number(b.failed) - Number(a.failed) || Number(!b.hasCredentials) - Number(!a.hasCredentials) || b.unmatchedOrderRows - a.unmatchedOrderRows);
   const staleDetail = staleSources.map((item) => `${item.label} ${syncAgeText(item.value)}`).join("、");
   const attentionItems = [
+    ...(summary?.activity?.invalidDates ? [{
+      id: "invalid-dates",
+      tone: "warning" as const,
+      title: "出库日期待核对",
+      metric: `${formatNumber(summary.activity.invalidDates)} 行`,
+      detail: "日期缺失或无效的明细已从出库趋势和金额中排除。",
+      actionLabel: "查看动销",
+      onAction: onOpenMovement,
+    }] : []),
     ...(staleSources.length ? [{
       id: "stale-data",
       tone: "danger" as const,
@@ -3092,13 +3138,16 @@ function Dashboard({
   ];
   const priorityProducts = products.filter((product) => product.alert !== "健康").slice(0, 6);
 
+  if (resourceState.error && !summary) {
+    return <main className="dashboard-grid dashboard-overview"><DataContextBar error={resourceState.error} onRetry={onRefresh} /></main>;
+  }
   if (resourceState.phase === "loading" && !summary) {
     return <main className="dashboard-grid dashboard-overview"><DataContextBar loading /><ResourceBoundary loading hasData={false}><span /></ResourceBoundary></main>;
   }
 
   return (
     <main className="dashboard-grid dashboard-overview">
-      <DataContextBar context={summary?.dataContext} loading={resourceState.phase === "loading"} refreshing={resourceState.phase === "refreshing"} error={resourceState.error} />
+      <DataContextBar onRetry={onRefresh} context={summary?.dataContext} loading={resourceState.phase === "loading"} refreshing={resourceState.phase === "refreshing"} error={resourceState.error} />
       <section className="dashboard-command-center" aria-labelledby="dashboard-command-title">
         <div className="dashboard-command-grid" aria-hidden="true" />
         <header className="dashboard-command-header">
@@ -3108,7 +3157,7 @@ function Dashboard({
               <time>{summary?.generatedAt ? formatDateTime(summary.generatedAt) : "等待数据同步"}</time>
             </p>
             <h2 id="dashboard-command-title">欢迎回来，{currentUser.displayName || currentUser.username || currentUser.roleLabel}。</h2>
-            <p>今天有几项需要你处理。先看待办，再看经营数据，同步诊断收在状态面板里。</p>
+            <p>{attentionItems.length ? `有 ${attentionItems.length} 项提醒，优先核对数据完整性。` : "暂无优先处理项"}</p>
           </div>
           <div className="dashboard-command-actions">
             <button
@@ -3123,18 +3172,16 @@ function Dashboard({
               </span>
               {attentionItems.length ? <em>{formatNumber(attentionItems.length)} 项提示</em> : null}
             </button>
-            {hasUserPermission(currentUser, "product_sync") ? (
-              <button className="dashboard-sync-action" type="button" onClick={onSyncProducts} disabled={syncing}>
-                <RefreshCw size={16} className={syncing ? "spinning" : ""} />
-                {syncing ? "同步中" : "同步产品数据"}
-              </button>
-            ) : null}
+            <button className="dashboard-sync-action" type="button" onClick={onRefresh} disabled={syncing || resourceState.phase === "refreshing"}>
+              <RefreshCw size={16} className={resourceState.phase === "refreshing" ? "spinning" : ""} />
+              刷新总览
+            </button>
           </div>
         </header>
 
         <section className="metric-strip dashboard-command-metrics" aria-label="经营核心指标">
-          <Metric title="已建档可售库存" value={summary ? dashboardMetric(totalInventory) : "—"} note={summary ? `${formatNumber(products.length)} 个可见商品 · 不含孤儿 SKU` : "等待库存口径"} icon={Boxes} tone="blue" />
-          <Metric title="今日出库订单" value={summary ? dashboardMetric(totalOrders) : "—"} note={summary ? todayOrderNote : "等待订单口径"} icon={PackageCheck} tone="green" />
+          <Metric title="已建档可售库存" value={summary && hasUserPermission(currentUser, "inventory") ? dashboardMetric(totalInventory) : "—"} note={summary ? `${formatNumber(catalogSkuCount)} 个可见商品 · 不含未建档` : "等待库存口径"} icon={Boxes} tone="blue" />
+          <Metric title="今日出库明细（行）" value={summary ? dashboardMetric(totalOrders) : "—"} note={summary ? todayOrderNote : "等待订单口径"} icon={PackageCheck} tone="green" />
           <article className="metric-card orange dashboard-sales-metric">
             <div className="metric-icon"><Coins size={20} /></div>
             <span>近 90 天订单金额</span>
@@ -3145,12 +3192,13 @@ function Dashboard({
                 ))}
               </div>
             ) : <strong>{summary ? salesMetricValue : "—"}</strong>}
-            <small>{salesDisplay?.excludedLines ? `${formatNumber(salesDisplay.excludedLines)} 条订单未纳入统计` : salesMetricNote}</small>
+            <small>{salesDisplay?.excludedLines ? `${formatNumber(salesDisplay.excludedLines)} 行金额未纳入统计` : salesMetricNote}</small>
           </article>
-          <Metric title="风险 SKU（SKU × 国家）" value={summary ? dashboardMetric(riskCount) : "—"} note={summary ? `产品风险 ${dashboardMetric(productRiskCount)} · 未建档 ${dashboardMetric(warehouseOnlySkuCount)}` : "等待动销口径"} icon={AlertTriangle} tone="red" />
+          <Metric title="风险 SKU × 国家" value={riskReady ? dashboardMetric(riskCount) : "—"} note={riskReady ? `缺货 ${dashboardMetric(summary?.counts.stockout ?? 0)} · 补货预警 ${dashboardMetric(summary?.counts.replenish ?? 0)}` : "暂无可用风险统计"} icon={AlertTriangle} tone="red" />
         </section>
       </section>
 
+      {summary?.activity && <OutboundTrend activity={summary.activity} synced={Boolean(summary.sync.orderSyncedAt)} complete={dashboardDataComplete} />}
       <GlobalMarketClock snapshot={summary?.marketSnapshot} />
 
       {staleSources.length ? (
@@ -3210,22 +3258,22 @@ function Dashboard({
           <div className="panel-heading dashboard-section-heading">
             <div>
               <h2>库存风险分布</h2>
-              <p>{formatNumber(movementSkuCount)} 个分析 SKU 中 {formatNumber(riskCount)} 个存在风险</p>
+              <p>{riskReady ? `${formatNumber(movementSkuCount)} 个分析 SKU 中 ${dashboardMetric(riskCount)} 个存在风险，未建档单列` : "暂无可用风险统计"}</p>
             </div>
             <button className="dashboard-panel-link" type="button" onClick={onOpenMovement}>风险工作台<ArrowUpRight size={14} /></button>
           </div>
-          <div className="risk-distribution-bar" aria-label="库存风险占比">
-            {riskBreakdown.map((item) => <span key={item.id} className={item.tone} style={{ flexGrow: Math.max(item.value, 0.5) }} />)}
+          {riskReady && <><div className="risk-distribution-bar" aria-label="风险类型分布">
+            {riskBreakdown.filter(item => item.id !== "warehouse-only" && item.value > 0).map((item) => <span key={item.id} className={item.tone} style={{ flex: item.value }} />)}
           </div>
           <div className="risk-distribution-list">
             {riskBreakdown.map((item) => (
               <button type="button" key={item.id} onClick={onOpenMovement}>
                 <span className={`risk-dot ${item.tone}`} />
                 <span><strong>{item.label}</strong><small>{item.detail}</small></span>
-                <em>{formatNumber(item.value)}</em>
+                <em>{dashboardMetric(item.value)}</em>
               </button>
             ))}
-          </div>
+          </div></>}
         </section>
       </section>
 
@@ -3330,24 +3378,17 @@ const dashboardMarketFallbacks: NonNullable<DashboardSummaryPayload["marketSnaps
   { country: "马来西亚", countryCode: "MY", city: "吉隆坡", currency: "MYR", timeZone: "Asia/Kuala_Lumpur", rateToCny: null, effectiveDate: "", source: "", updatedAt: "" },
 ];
 
+const marketFormats = new Map<string, { time: Intl.DateTimeFormat; date: Intl.DateTimeFormat }>();
 function marketDateTime(timestamp: number, timeZone: string) {
-  const value = new Date(timestamp);
-  return {
-    time: new Intl.DateTimeFormat("zh-CN", {
-      timeZone,
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hour12: false,
-      hourCycle: "h23",
-    }).format(value),
-    date: new Intl.DateTimeFormat("zh-CN", {
-      timeZone,
-      month: "2-digit",
-      day: "2-digit",
-      weekday: "short",
-    }).format(value),
-  };
+  let formats = marketFormats.get(timeZone);
+  if (!formats) {
+    formats = {
+      time: new Intl.DateTimeFormat("zh-CN", { timeZone, hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }),
+      date: new Intl.DateTimeFormat("zh-CN", { timeZone, month: "2-digit", day: "2-digit", weekday: "short" }),
+    };
+    marketFormats.set(timeZone, formats);
+  }
+  return { time: formats.time.format(timestamp), date: formats.date.format(timestamp) };
 }
 
 function marketRateText(currency: string, rateToCny: number | null) {
@@ -3363,8 +3404,13 @@ function GlobalMarketClock({ snapshot }: { snapshot?: DashboardSummaryPayload["m
   const markets = snapshot?.items?.length ? snapshot.items : dashboardMarketFallbacks;
 
   React.useEffect(() => {
-    const timer = window.setInterval(() => setTimestamp(Date.now()), 1000);
-    return () => window.clearInterval(timer);
+    const update = () => { if (!document.hidden) setTimestamp(Date.now()); };
+    const timer = window.setInterval(update, 1000);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", update);
+    };
   }, []);
 
   return (
@@ -3406,14 +3452,8 @@ function GlobalMarketClock({ snapshot }: { snapshot?: DashboardSummaryPayload["m
   );
 }
 
-function periodMultiplier(period: HeatmapPeriod) {
-  if (period === "day") return 1 / 90;
-  if (period === "week") return 7 / 90;
-  return 30 / 90;
-}
-
 function periodLabel(period: HeatmapPeriod) {
-  return { day: "日", week: "周", month: "月" }[period];
+  return { day: "今日", week: "近 7 天", month: "近 30 天" }[period];
 }
 
 function heatLevel(value: number, max: number) {
@@ -3433,44 +3473,55 @@ function WarehouseMovementHeatmap({
   onWarehouseClick: (warehouseId: string) => void;
 }) {
   const warehouses = summary?.warehouses ?? [];
-  const multiplier = periodMultiplier(period);
-  const rows = warehouses.map((warehouse) => ({
-    ...warehouse,
-    periodOrders: Math.round((warehouse.orderCount || 0) * multiplier),
-    turnoverScore: warehouse.inventoryCount > 0 ? ((warehouse.orderCount || 0) * multiplier) / warehouse.inventoryCount : 0,
-  }));
-  const maxOrders = Math.max(...rows.map((row) => row.periodOrders), 1);
-  const maxTurnover = Math.max(...rows.map((row) => row.turnoverScore), 0.01);
-  const totalPeriodOrders = rows.reduce((sum, row) => sum + row.periodOrders, 0);
+  const rows = warehouses.map(warehouse => {
+    const bucket = warehouse.activity?.[period];
+    const complete = Boolean(warehouse.dataState?.orders.complete && summary?.sync.orderSyncedAt);
+    const known = bucket && (complete || bucket.lines > 0);
+    return {
+      ...warehouse,
+      lines: known ? bucket.lines : null,
+      units: known && !bucket.unknownUnits ? bucket.units : null,
+    };
+  });
+  const maxOrders = Math.max(...rows.map(row => row.lines ?? 0), 1);
+  const maxUnits = Math.max(...rows.map(row => row.units ?? 0), 1);
+  const totalPeriodOrders = rows.reduce((sum, row) => sum + (row.lines ?? 0), 0);
+  const covered = rows.filter(row => row.lines !== null).length;
+  const days = period === "day" ? 1 : period === "week" ? 7 : 30;
+  const allLines = summary?.activity?.daily.slice(-days).reduce((sum, day) => sum + day.lines, 0) ?? 0;
+  const unlinked = Math.max(0, allLines - totalPeriodOrders);
 
   return (
     <div className="warehouse-heatmap" aria-label="仓库动销热力图">
       <div className="heatmap-toolbar">
         <div>
           <strong>仓库动销热力图</strong>
-          <span>{periodLabel(period)}维度估算，基于近 90 天出库缓存</span>
+          <span>按业务日期统计已同步明细，缺失数据以 — 标记</span>
         </div>
         <div className="heatmap-tabs" role="group" aria-label="热力图周期">
           {(["day", "week", "month"] as const).map((item) => (
-            <button key={item} className={period === item ? "active" : ""} type="button" onClick={() => onPeriodChange(item)}>
+            <button key={item} aria-pressed={period === item} className={period === item ? "active" : ""} type="button" onClick={() => onPeriodChange(item)}>
               {periodLabel(item)}
             </button>
           ))}
         </div>
       </div>
       <div className="heatmap-summary">
-        <span>预计{periodLabel(period)}出库 <strong>{formatNumber(totalPeriodOrders)}</strong></span>
-        <span>覆盖仓库 <strong>{formatNumber(rows.length)}</strong></span>
+        <span>{periodLabel(period)}出库明细 <strong>{covered || unlinked ? formatNumber(allLines) + " 行" : "—"}</strong></span>
+        <span>覆盖仓库 <strong>{covered} / {rows.length}</strong></span>
         <span>最近订单同步 <strong>{summary?.sync.orderSyncedAt ? formatDateTime(summary.sync.orderSyncedAt) : "未同步"}</strong></span>
       </div>
+      {unlinked > 0 && <p className="warehouse-gap" role="status">
+        其中 {formatNumber(unlinked)} 行未关联到当前仓库列表，已计入趋势和总量。
+      </p>}
       <div className="heatmap-grid">
         <span className="heatmap-head">仓库</span>
-        <span className="heatmap-head">出库热度</span>
-        <span className="heatmap-head">周转热度</span>
+        <span className="heatmap-head">明细行数</span>
+        <span className="heatmap-head">出库件数</span>
         <span className="heatmap-head">状态</span>
         {rows.length ? rows.map((row) => {
-          const orderLevel = heatLevel(row.periodOrders, maxOrders);
-          const turnoverLevel = heatLevel(row.turnoverScore, maxTurnover);
+          const orderLevel = heatLevel(row.lines ?? 0, maxOrders);
+          const unitLevel = heatLevel(row.units ?? 0, maxUnits);
           return (
             <React.Fragment key={row.id}>
               <button className="heatmap-name heatmap-link" type="button" onClick={() => onWarehouseClick(row.id)}>
@@ -3478,15 +3529,15 @@ function WarehouseMovementHeatmap({
                 <small>{row.providerName} · {row.country}</small>
               </button>
               <div className={`heat-cell level-${orderLevel}`}>
-                <strong>{formatNumber(row.periodOrders)}</strong>
-                <small>{periodLabel(period)}出库</small>
+                <strong>{row.lines === null ? "—" : formatNumber(row.lines)}</strong>
+                <small>明细行</small>
               </div>
-              <div className={`heat-cell level-${turnoverLevel}`}>
-                <strong>{row.turnoverScore.toFixed(3)}</strong>
-                <small>出库/库存</small>
+              <div className={`heat-cell level-${unitLevel}`}>
+                <strong>{row.units === null ? "—" : formatNumber(row.units)}</strong>
+                <small>出库件</small>
               </div>
-              <span className={`status-pill ${row.backgroundRunning ? "warning" : row.orderOk || row.inventoryOk ? "good" : "muted"}`}>
-                {row.backgroundRunning ? "后台同步中" : row.orderOk || row.inventoryOk ? "正常" : "待同步"}
+              <span className={`status-pill ${row.dataState?.orders.complete ? "good" : "warning"}`}>
+                {row.dataState?.orders.label || "待同步"}
               </span>
             </React.Fragment>
           );
@@ -3513,115 +3564,6 @@ function formatDaysCover(value: number | null) {
   if (value === null) return "∞";
   if (value > 999) return "999+";
   return value.toFixed(value < 10 ? 1 : 0);
-}
-
-function movementLeadTimeDays(country: string) {
-  if (/俄罗斯/.test(country)) return 55;
-  if (/印度尼西亚|印尼/.test(country)) return 35;
-  if (/马来西亚|越南/.test(country)) return 30;
-  return 35;
-}
-
-function movementStatusFor(item: Pick<MovementPayload["items"][number], "availableQty" | "sales7" | "sales30" | "sales90" | "dailyWeighted" | "daysCover" | "leadDays">) {
-  const daysCover = item.daysCover ?? 9999;
-  if (item.availableQty <= 0 && (item.sales7 > 0 || item.sales30 > 0 || item.sales90 > 0)) return "缺货";
-  if (item.dailyWeighted > 0 && daysCover <= item.leadDays + 10) return "补货预警";
-  if (item.availableQty > 0 && item.sales30 === 0) return "滞销";
-  if (item.availableQty > 0 && item.sales90 <= 2) return "滞销";
-  if (item.dailyWeighted > 0 && daysCover > 90) return "慢销";
-  if (item.sales90 === 0 && item.availableQty <= 0) return "无动销数据";
-  return "健康";
-}
-
-function movementSuggestionFor(status: string, item: Pick<MovementPayload["items"][number], "targetCoverDays" | "replenishQty">) {
-  if (status === "缺货") return "立即核查库存，确认是否有在途或可调拨库存。";
-  if (status === "补货预警") return `建议按 ${item.targetCoverDays} 天覆盖量安排补货，参考补货量 ${item.replenishQty}。`;
-  if (status === "慢销") return "库存覆盖过高，建议暂停补货并评估促销或调价。";
-  if (status === "滞销") return "近 30 天动销不足，建议检查渠道曝光、价格和是否清仓。";
-  if (status === "无动销数据") return "暂无订单出库数据，先确认订单接口或 SKU 映射。";
-  return "库存和销量处于可控区间。";
-}
-
-function movementDetailMatches(detail: { warehouseId?: string; warehouseName?: string }, warehouse: string) {
-  return detail.warehouseId === warehouse || detail.warehouseName === warehouse;
-}
-
-function sumTrend30(rows: Array<{ trend30?: number[] }>) {
-  return Array.from({ length: 30 }, (_, index) => rows.reduce((sum, row) => sum + (row.trend30?.[index] || 0), 0));
-}
-
-function movementWarehouseScopedItem(
-  item: MovementPayload["items"][number],
-  warehouse: string,
-  warehouseCountry = "",
-) {
-  if (warehouse === "全部") return item;
-  const inventoryRows = (item.warehouseBreakdown || []).filter((detail) => movementDetailMatches(detail, warehouse));
-  const salesRows = (item.salesWarehouseBreakdown || []).filter((detail) => movementDetailMatches(detail, warehouse));
-  const evidenceRows = (item.yesterdayWarehouseBreakdown || []).filter((detail) => movementDetailMatches(detail, warehouse));
-  if (!inventoryRows.length && !salesRows.length) return null;
-
-  const availableQty = inventoryRows.reduce((sum, detail) => sum + (detail.availableQty || 0), 0);
-  const lockedQty = inventoryRows.reduce((sum, detail) => sum + (detail.lockedQty || 0), 0);
-  const inTransitQty = inventoryRows.reduce((sum, detail) => sum + (detail.inTransitQty || 0), 0);
-  const totalQty = inventoryRows.reduce((sum, detail) => sum + (detail.totalQty || 0), 0);
-  const sales3 = salesRows.reduce((sum, detail) => sum + (detail.sales3 || 0), 0);
-  const sales7 = salesRows.reduce((sum, detail) => sum + (detail.sales7 || 0), 0);
-  const sales15 = salesRows.reduce((sum, detail) => sum + (detail.sales15 || 0), 0);
-  const sales30 = salesRows.reduce((sum, detail) => sum + (detail.sales30 || 0), 0);
-  const sales60 = salesRows.reduce((sum, detail) => sum + (detail.sales60 || 0), 0);
-  const sales90 = salesRows.reduce((sum, detail) => sum + (detail.sales90 || 0), 0);
-  const yesterdayOutboundQty = evidenceRows.some((detail) => detail.yesterdayOutboundQty !== null)
-    ? evidenceRows.reduce((sum, detail) => sum + (detail.yesterdayOutboundQty || 0), 0)
-    : null;
-  const yesterdayReservedQty = evidenceRows.some((detail) => detail.yesterdayReservedQty !== null)
-    ? evidenceRows.reduce((sum, detail) => sum + (detail.yesterdayReservedQty || 0), 0)
-    : null;
-  const avgDaily3 = sales3 / 3;
-  const avgDaily7 = sales7 / 7;
-  const avgDaily30 = sales30 / 30;
-  const avgDaily90 = sales90 / 90;
-  const dailyWeighted = avgDaily7 * 0.5 + avgDaily30 * 0.3 + avgDaily90 * 0.2;
-  const country = warehouseCountry || item.country;
-  const leadDays = movementLeadTimeDays(country);
-  const targetCoverDays = leadDays + 20;
-  const daysCover = dailyWeighted > 0 ? Math.round((availableQty / dailyWeighted) * 10) / 10 : null;
-  const replenishQty = Math.max(0, Math.ceil(dailyWeighted * targetCoverDays - availableQty - inTransitQty));
-  const scoped = {
-    ...item,
-    country,
-    availableQty,
-    lockedQty,
-    inTransitQty,
-    totalQty,
-    warehouseBreakdown: inventoryRows,
-    salesWarehouseBreakdown: salesRows,
-    sales3,
-    sales7,
-    sales15,
-    sales30,
-    sales60,
-    sales90,
-    avgDaily3,
-    avgDaily7,
-    avgDaily30,
-    avgDaily90,
-    dailyWeighted,
-    daysCover,
-    leadDays,
-    targetCoverDays,
-    replenishQty,
-    yesterdayOutboundQty,
-    yesterdayReservedQty,
-    yesterdayWarehouseBreakdown: evidenceRows,
-    trend30: sumTrend30(salesRows),
-  };
-  const status = movementStatusFor(scoped);
-  return {
-    ...scoped,
-    status,
-    suggestion: movementSuggestionFor(status, scoped),
-  };
 }
 
 function Sparkline({ values }: { values: number[] }) {
@@ -3717,7 +3659,8 @@ function MovementStatusInsight({ item }: { item: Pick<MovementPayload["items"][n
   );
 }
 
-function movementRiskOwner(item: MovementPayload["items"][number]) {
+function movementRiskOwner(item: RiskExportItem) {
+  if (item.dataGap === "country_conflict") return "产品资料 / 仓库";
   if (item.source === "warehouse_only" || item.dataGap === "warehouse_only") return "产品资料 / 仓库";
   if (item.status === "缺货" || item.status === "补货预警") return "采购 / 运营";
   if (item.status === "慢销" || item.status === "滞销") return "运营 / 销售";
@@ -3725,7 +3668,8 @@ function movementRiskOwner(item: MovementPayload["items"][number]) {
   return "运营";
 }
 
-function movementRiskReason(item: MovementPayload["items"][number]) {
+function movementRiskReason(item: RiskExportItem) {
+  if (item.dataGap === "country_conflict") return "同码订单与商品国家不一致";
   if (item.source === "warehouse_only" || item.dataGap === "warehouse_only") return "仓库有库存但产品库未建档";
   if (item.status === "缺货") return `可售 ${formatNumber(item.availableQty)}，近90天销量 ${formatNumber(item.sales90)}`;
   if (item.status === "补货预警") return `可售天数 ${formatDaysCover(item.daysCover)}，低于补货周期 ${formatNumber(item.leadDays)} + 10 天`;
@@ -3735,7 +3679,8 @@ function movementRiskReason(item: MovementPayload["items"][number]) {
   return item.suggestion || "当前指标正常";
 }
 
-function movementRiskNextAction(item: MovementPayload["items"][number]) {
+function movementRiskNextAction(item: RiskExportItem) {
+  if (item.dataGap === "country_conflict") return "暂停备货，核对订单国家和 SKU 映射。";
   if (item.source === "warehouse_only" || item.dataGap === "warehouse_only") return "补齐产品档案、国家 SKU 或仓库 SKU 映射后重新同步仓库和订单。";
   if (item.status === "缺货") return "确认可调拨、在途和供应商交期，优先创建补货或委外计划。";
   if (item.status === "补货预警") return `按建议备货 ${formatNumber(item.replenishQty)} ${item.unit || ""} 评估采购/委外计划。`;
@@ -3745,7 +3690,7 @@ function movementRiskNextAction(item: MovementPayload["items"][number]) {
   return item.suggestion || "保持观察。";
 }
 
-function movementRiskExecutionCsv(items: MovementPayload["items"]) {
+function movementRiskExecutionCsv(items: RiskExportItem[]) {
   const header = ["SKU", "产品", "国家", "状态", "建议负责人", "风险原因", "下一步动作", "可售", "在途", "3天销量", "7天销量", "30天销量", "90天销量", "可售天数", "建议备货"];
   const rows = items.map((item) => [
     item.sku,
@@ -3762,17 +3707,17 @@ function movementRiskExecutionCsv(items: MovementPayload["items"]) {
     item.sales30,
     item.sales90,
     formatDaysCover(item.daysCover),
-    item.replenishQty,
+    item.dataGap === "country_conflict" ? "待核对" : item.replenishQty,
   ]);
   return [header, ...rows].map((row) => row.map(csvCell).join(",")).join("\n");
 }
 
-function movementRiskExecutionText(items: MovementPayload["items"]) {
+function movementRiskExecutionText(items: RiskExportItem[]) {
   if (!items.length) return "当前筛选下暂无需要处理的动销风险 SKU。";
   return [
     `动销风险执行清单：${formatNumber(items.length)} 个 SKU`,
     "",
-    ...items.slice(0, 80).map((item, index) => [
+    ...items.map((item, index) => [
       `${index + 1}. ${item.sku}｜${item.name}｜${item.country}｜${item.status}`,
       `负责人：${movementRiskOwner(item)}`,
       `原因：${movementRiskReason(item)}`,
@@ -3963,22 +3908,6 @@ function SortHeader({
       <ChevronDown size={14} style={{ transform: active && direction === "asc" ? "rotate(180deg)" : undefined }} />
     </button>
   );
-}
-
-function movementSortValue(item: MovementPayload["items"][number], key: MovementSortKey) {
-  if (key === "sku") return item.sku || "";
-  if (key === "country") return item.country || "";
-  if (key === "status") return item.status || "";
-  if (key === "availableQty") return item.availableQty;
-  if (key === "sales3") return item.sales3;
-  if (key === "sales7") return item.sales7;
-  if (key === "sales15") return item.sales15;
-  if (key === "sales30") return item.sales30;
-  if (key === "sales60") return item.sales60;
-  if (key === "avgDaily7") return item.avgDaily7;
-  if (key === "sales90") return item.sales90;
-  if (key === "daysCover") return item.daysCover ?? Number.POSITIVE_INFINITY;
-  return 0;
 }
 
 function diagnosticTone(item: MovementWarehouseDiagnostic) {
@@ -4411,23 +4340,28 @@ function MovementDiagnosticsPanel({
 }
 
 function MovementBoard({
-  movementPayload,
+  refresh,
+  onJob,
   orderSyncJob,
   initialWarehouse,
   onSyncOrders,
   syncing,
   canSync,
+  canExport, canDiagnose,
   canCreateStockupDraft,
   onCreateStockupDraft,
 }: {
-  movementPayload: MovementPayload | null;
+  refresh: number;
+  onJob: (job: OrderSyncJob) => void;
   orderSyncJob: OrderSyncJob | null;
   initialWarehouse: string;
   onSyncOrders: (warehouseIds?: string[]) => void;
   syncing: boolean;
   canSync: boolean;
+  canExport: boolean;
+  canDiagnose: boolean;
   canCreateStockupDraft: boolean;
-  onCreateStockupDraft: (item: MovementPayload["items"][number]) => void;
+  onCreateStockupDraft: (item: MovementPayload["items"][number], snapshotAt: string) => void;
 }) {
   const [country, setCountry] = React.useState("全部");
   const [warehouse, setWarehouse] = React.useState("全部");
@@ -4445,18 +4379,45 @@ function MovementBoard({
     if (initialWarehouse) setWarehouse(initialWarehouse);
   }, [initialWarehouse]);
 
-  const items = movementPayload?.items ?? [];
-  const warehouses = React.useMemo(() => {
-    const values = new Map<string, string>();
-    for (const item of items) {
-      for (const detail of [...(item.warehouseBreakdown || []), ...(item.salesWarehouseBreakdown || [])]) {
-        const id = detail.warehouseId || detail.warehouseName;
-        if (id) values.set(id, detail.warehouseName || detail.warehouseId);
-      }
-    }
-    return Array.from(values, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
-  }, [items]);
-  const statuses = ["全部", "缺货", "补货预警", "滞销", "慢销", "无动销数据", "健康"];
+  const [page, setPage] = React.useState(1);
+  const [expanded, setExpanded] = React.useState(false);
+  const [riskOnly, setRiskOnly] = React.useState(false);
+  const [exporting, setExporting] = React.useState(false);
+  const list = useMovementPage({
+    country, warehouse, keyword, status, sortKey, sortDirection, page: String(page), riskOnly: riskOnly ? "1" : "0",
+  }, refresh, setPage, onJob);
+  const movementPayload = list.data;
+  const pagination = movementPayload?.pagination;
+  const attribution = movementPayload?.attribution;
+  const pageSize = pagination?.pageSize ?? 50;
+  const countries = pagination?.countries ?? [];
+  const warehouses = pagination?.warehouses ?? [];
+  const total = pagination?.total ?? 0;
+  const riskCount = pagination?.risks ?? 0;
+  const pages = pagination?.pages ?? 1;
+  const currentPage = pagination?.page ?? 1;
+  const offset = (currentPage - 1) * pageSize;
+  React.useEffect(() => {
+    setSelectedRiskItem(null);
+    setRiskCopyMessage("");
+  }, [movementPayload]);
+  React.useEffect(() => {
+    setPage(1);
+  }, [country, warehouse, status, keyword, sortKey, sortDirection, riskOnly]);
+  React.useEffect(() => {
+    if (!selectedRiskItem) return;
+    const previous = document.activeElement;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSelectedRiskItem(null);
+    };
+    document.querySelector<HTMLButtonElement>(".risk-detail-drawer header button")?.focus();
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
+    };
+  }, [selectedRiskItem]);
+  const statuses = ["全部", "国家待核对", "缺货", "补货预警", "滞销", "慢销", "无动销数据", "健康"];
   const backgroundWarehouses = movementPayload?.syncState?.backgroundRunningWarehouses
     || (movementPayload?.orderSyncResults || []).filter((result) => result.backgroundRunning).map((result) => ({ warehouseId: result.warehouseId, message: result.message, orderCount: result.orderCount }));
   const failedAuthorizedWarehouses = (movementPayload?.orderSyncResults || []).filter((result) => !result.ok && result.hasCredentials && !result.backgroundRunning);
@@ -4494,32 +4455,6 @@ function MovementBoard({
     : hasUsableOrderData
       ? "good"
       : "danger";
-  const warehouseDiagnostics = movementPayload?.warehouseDiagnostics || [];
-  const selectedWarehouseCountry = warehouseDiagnostics.find((item) => item.warehouseId === warehouse || item.warehouseName === warehouse)?.country || "";
-  const scopedItems = React.useMemo(() => (
-    warehouse === "全部"
-      ? items
-      : items.map((item) => movementWarehouseScopedItem(item, warehouse, selectedWarehouseCountry)).filter((item): item is MovementPayload["items"][number] => Boolean(item))
-  ), [items, selectedWarehouseCountry, warehouse]);
-  const countries = uniqueSorted(scopedItems.map((item) => item.country));
-  const filteredItems = scopedItems.filter((item) => {
-    const keywordMatched = !keyword || [item.sku, item.name, item.brand, item.category, item.country].join(" ").toLowerCase().includes(keyword.toLowerCase());
-    const countryMatched = country === "全部" || item.country === country;
-    const statusMatched = status === "全部" || item.status === status;
-    return keywordMatched && countryMatched && statusMatched;
-  });
-  const sortedItems = React.useMemo(() => {
-    const direction = sortDirection === "asc" ? 1 : -1;
-    return [...filteredItems].sort((a, b) => {
-      const aValue = movementSortValue(a, sortKey);
-      const bValue = movementSortValue(b, sortKey);
-      if (typeof aValue === "number" && typeof bValue === "number") {
-        return (aValue - bValue) * direction;
-      }
-      return String(aValue).localeCompare(String(bValue), "zh-CN") * direction;
-    });
-  }, [filteredItems, sortDirection, sortKey]);
-  const riskExecutionItems = sortedItems.filter((item) => item.status !== "健康" || item.source === "warehouse_only" || Boolean(item.dataGap));
   const updateSort = (nextKey: MovementSortKey) => {
     if (nextKey === sortKey) {
       setSortDirection((current) => (current === "asc" ? "desc" : "asc"));
@@ -4560,20 +4495,29 @@ function MovementBoard({
     persistFilterPresets(filterPresets.filter((item) => item.id !== id));
   }
 
-  async function copyRiskExecutionList() {
-    await copyText(movementRiskExecutionText(riskExecutionItems));
-    setRiskCopyMessage(`已复制 ${formatNumber(riskExecutionItems.length)} 个风险 SKU 执行清单`);
-    window.setTimeout(() => setRiskCopyMessage(""), 2000);
+  async function exportList(copy: boolean) {
+    setExporting(true);
+    setRiskCopyMessage("");
+    try {
+      const rows = await list.exportRisks();
+      if (copy) {
+        await copyText(movementRiskExecutionText(rows));
+        setRiskCopyMessage(`已复制 ${formatNumber(rows.length)} 个风险 SKU 执行清单`);
+      } else {
+        downloadTextFile(`tongzhou-movement-risk-queue-${new Date().toISOString().slice(0, 10)}.csv`, movementRiskExecutionCsv(rows), "text/csv;charset=utf-8");
+        setRiskCopyMessage(`已导出 ${formatNumber(rows.length)} 个风险 SKU`);
+      }
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      setRiskCopyMessage(error instanceof Error ? error.message : "导出失败，请重试。");
+    } finally {
+      setExporting(false);
+    }
   }
-
-  function downloadRiskExecutionCsv() {
-    downloadTextFile(`tongzhou-movement-risk-queue-${new Date().toISOString().slice(0, 10)}.csv`, movementRiskExecutionCsv(riskExecutionItems), "text/csv;charset=utf-8");
-    setRiskCopyMessage("已下载动销风险执行 CSV");
-    window.setTimeout(() => setRiskCopyMessage(""), 2000);
-  }
+  const disableExport = !riskCount || !riskMetricsReady || exporting || list.pending || Boolean(list.error);
 
   return (
-    <main className="movement-page">
+    <main className="movement-page movement-review">
       <section className="library-hero movement-hero">
         <div>
           <p className="eyebrow">Movement Control</p>
@@ -4611,6 +4555,11 @@ function MovementBoard({
         </section>
       ) : null}
 
+      {attribution && (attribution.unmatchedRows > 0 || attribution.invalidDates > 0) ? (
+        <div className="notice warning" role="status">
+          近 90 天有 {formatNumber(attribution.unmatchedRows)} 行（{formatNumber(attribution.unmatchedQty)} 件）未匹配，其中 {attribution.countryConflicts} 行国家冲突。另有 {attribution.invalidDates} 行日期无效。以上未计入销量，请核对同步诊断。
+        </div>
+      ) : null}
       {orderDataStale ? (
         <section className="notice warning" role="status">
           当前先展示最近一次成功订单快照计算出的库存风险；订单数据已 {orderAgeDays} 天未更新，后台会自动重新同步，完成后页面将使用新数据重算。
@@ -4629,6 +4578,11 @@ function MovementBoard({
         </section>
       ) : null}
 
+      {movementPayload?.snapshotId && movementPayload.reviewCount !== undefined && (
+        <MovementReview key={movementPayload.snapshotId} snapshotId={movementPayload.snapshotId}
+          count={movementPayload.reviewCount} canExport={canExport} refresh={list.retry}
+          download={downloadTextFile} disabled={Boolean(list.error)} />
+      )}
       <section className="metric-strip movement-metrics">
         <Metric title="缺货 SKU" value={riskMetricsReady ? formatNumber(movementPayload?.counts.stockout ?? 0) : "—"} note={riskMetricsReady ? "有销量但可售为 0" : "等待可用订单数据"} icon={AlertTriangle} tone="red" />
         <Metric title="补货预警" value={riskMetricsReady ? formatNumber(movementPayload?.counts.replenish ?? 0) : "—"} note={riskMetricsReady ? "可售天数低于补货周期" : "等待可用订单数据"} icon={PackageCheck} tone="orange" />
@@ -4670,7 +4624,9 @@ function MovementBoard({
         </button>
       </form>
 
-      <section className="movement-filter-presets">
+      <details className="movement-saved">
+        <summary>常用筛选 · {filterPresets.length} 个预设</summary>
+        <section className="movement-filter-presets">
         <div className="preset-save-row">
           <label>
             <span>保存当前筛选</span>
@@ -4697,6 +4653,7 @@ function MovementBoard({
         )}
       </section>
 
+      </details>
       {backgroundWarehouses.length ? (
         <section className="notice warning">
           部分仓库订单正在后台继续同步：{backgroundWarehouses.map((result) => `${result.warehouseId}（${result.message || "后台同步中"}）`).join("、")}。同步完成后刷新本页即可看到补齐数据。
@@ -4717,30 +4674,62 @@ function MovementBoard({
             <h2>风险 SKU 清单</h2>
           </div>
           <div className="movement-risk-toolbar">
-            <span className="status-pill muted">{formatNumber(filteredItems.length)} 个 SKU</span>
-            <span className="status-pill warning">{formatNumber(riskExecutionItems.length)} 个风险</span>
-            <button className="ghost-button compact-button" type="button" onClick={() => void copyRiskExecutionList()} disabled={!riskExecutionItems.length}>
+            <span className="status-pill muted">{formatNumber(pagination?.filtered ?? 0)} 个 SKU</span>
+            <button className="ghost-button compact-button" type="button" aria-pressed={riskOnly} onClick={() => setRiskOnly(!riskOnly)}>仅风险 · {formatNumber(riskCount)}</button>
+            <button className="ghost-button compact-button" type="button" aria-pressed={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "精简列" : "全部列"}</button>
+            {canExport && <>
+            <button className="ghost-button compact-button" type="button" onClick={() => void exportList(true)} disabled={disableExport}>
               <Copy size={14} />
               复制风险清单
             </button>
-            <button className="ghost-button compact-button" type="button" onClick={downloadRiskExecutionCsv} disabled={!riskExecutionItems.length}>
+            <button className="ghost-button compact-button" type="button" onClick={() => void exportList(false)} disabled={disableExport}>
               <Download size={14} />
-              下载风险CSV
+              导出全部筛选风险 CSV
             </button>
+            </>}
           </div>
         </div>
-        {riskCopyMessage ? <div className="notice good compact-notice">{riskCopyMessage}</div> : null}
-        {!riskMetricsReady ? (
+        {riskCopyMessage && <div className="notice compact-notice" role="status">{riskCopyMessage}</div>}
+        {!expanded && <div className="risk-mobile-sort">
+          <label htmlFor="risk-sort">排序</label>
+          <select id="risk-sort" value={sortKey} onChange={(event) => updateSort(event.target.value as MovementSortKey)}>
+            <option value="sku">SKU</option>
+            <option value="country">国家</option>
+            <option value="availableQty">库存</option>
+            <option value="daysCover">可售天数</option>
+            <option value="status">状态</option>
+            {[3, 7, 15, 30, 60, 90].map(days => <option key={days} value={`sales${days}`}>{days} 天销量</option>)}
+            <option value="avgDaily7">7 天日均销量</option>
+          </select>
+          <button type="button" onClick={() => updateSort(sortKey)}>{sortDirection === "asc" ? "升序 ↑" : "降序 ↓"}</button>
+        </div>}
+        {list.snapshotNotice && !list.pending && !list.error && <div className="notice compact-notice" role="status">
+          数据已更新，已返回第一页。<button type="button" onClick={list.dismissNotice}>知道了</button>
+        </div>}
+        {exporting && <div role="status">正在准备全部筛选风险…</div>}
+        {list.error ? <div className="notice warning" role="alert">{list.error}<button type="button" onClick={list.retry}>重新读取</button></div>
+          : list.pending ? <div className="risk-loading" role="status">正在读取风险清单…</div>
+          : !riskMetricsReady ? (
           <div className="stockup-empty movement-data-unavailable" role="status">
             <DatabaseZap size={24} />
             <strong>订单数据尚不足以计算库存风险</strong>
             <span>完成至少一个仓库的订单同步后，系统才会展示缺货、补货和滞销结论。</span>
           </div>
-        ) : <div className="movement-table">
+        ) : <>
+          <nav className="risk-pages" aria-label="风险清单分页">
+            <span aria-live="polite">{total ? `${offset + 1}–${Math.min(offset + pageSize, total)} / ${total} 条` : "没有符合条件的 SKU"}</span>
+            <button type="button" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}>上一页</button>
+            <select aria-label="跳转页码" value={currentPage} onChange={(event) => setPage(Number(event.target.value))}>
+              {Array.from({ length: pages }, (_, i) => <option key={i} value={i + 1}>第 {i + 1} / {pages} 页</option>)}
+            </select>
+            <button type="button" disabled={currentPage >= pages} onClick={() => setPage(currentPage + 1)}>下一页</button>
+          </nav>
+          <div className={expanded ? "movement-table" : "movement-table risk-compact"}>
           <div className="movement-row movement-head">
             <SortHeader label="SKU / 产品" sortKey="sku" activeKey={sortKey} direction={sortDirection} onSort={updateSort} />
             <SortHeader label="国家" sortKey="country" activeKey={sortKey} direction={sortDirection} onSort={updateSort} />
             <SortHeader label="库存" sortKey="availableQty" activeKey={sortKey} direction={sortDirection} onSort={updateSort} />
+            {expanded && <>
             <SortHeader label="3天" sortKey="sales3" activeKey={sortKey} direction={sortDirection} onSort={updateSort} />
             <SortHeader label="7天" sortKey="sales7" activeKey={sortKey} direction={sortDirection} onSort={updateSort} />
             <SortHeader label="15天" sortKey="sales15" activeKey={sortKey} direction={sortDirection} onSort={updateSort} />
@@ -4749,22 +4738,24 @@ function MovementBoard({
             <SortHeader label="90天" sortKey="sales90" activeKey={sortKey} direction={sortDirection} onSort={updateSort} />
             <SortHeader label="日均销量" sortKey="avgDaily7" activeKey={sortKey} direction={sortDirection} onSort={updateSort} />
             <span>趋势</span>
+            </>}
             <SortHeader label="可售天数" sortKey="daysCover" activeKey={sortKey} direction={sortDirection} onSort={updateSort} />
             <SortHeader label="状态" sortKey="status" activeKey={sortKey} direction={sortDirection} onSort={updateSort} />
             <span>处理</span>
           </div>
-          {sortedItems.slice(0, 80).map((item) => (
+          {movementPayload?.items.map((item) => (
             <article className="movement-row" key={`${item.country}-${item.sku}-${item.id}`}>
               <div className="movement-product">
                 <MovementThumb item={item} />
                 <div>
                   <strong>{item.sku}</strong>
-                  <span>{item.name}</span>
+                  {item.name && item.name !== item.sku && <span>{item.name}</span>}
                   {item.source === "warehouse_only" ? <small>仓库 SKU 未建档</small> : null}
                 </div>
               </div>
               <span>{item.country}</span>
               <InventoryBreakdown item={item} />
+              {expanded && <>
               <SalesWindowCell value={item.sales3} />
               <SalesWindowCell value={item.sales7} />
               <SalesWindowCell value={item.sales15} />
@@ -4776,28 +4767,31 @@ function MovementBoard({
                 <small>30日 {formatDecimal(item.avgDaily30)}</small>
               </span>
               <Sparkline values={item.trend30} />
+              </>}
               <DaysCoverInsight item={item} />
-              <MovementStatusInsight item={item} />
+              {item.dataGap === "country_conflict" ? <span className="status-pill warning">国家待核对</span> : <MovementStatusInsight item={item} />}
               <button className="ghost-button compact-button" type="button" onClick={() => setSelectedRiskItem(item)}>
                 查看依据
               </button>
             </article>
           ))}
-        </div>}
+        </div></>}
       </section>
 
-      <details className="panel movement-diagnostics-disclosure">
+      {canDiagnose && <details className="panel movement-diagnostics-disclosure" onToggle={(event) => list.setDiagnosticsOpen(event.currentTarget.open)}>
         <summary>
           <span><strong>数据同步与技术诊断</strong><small>查看仓库连接、分页完整性、失败分片和重试入口</small></span>
           <ChevronDown size={18} />
         </summary>
-        <MovementDiagnosticsPanel
-          diagnostics={warehouseDiagnostics}
+        {list.diagnosticsOpen && (list.diagnosticError ? (
+          <div role="alert">{list.diagnosticError}<button type="button" onClick={list.retry}>刷新清单</button></div>
+        ) : !list.diagnostics ? <div role="status">正在读取诊断…</div> : <MovementDiagnosticsPanel
+          diagnostics={list.diagnostics}
           onSelectWarehouse={setWarehouse}
           onSyncWarehouseOrders={(warehouseId) => onSyncOrders([warehouseId])}
           syncing={!canSync || syncing || jobRunning}
-        />
-      </details>
+        />)}
+      </details>}
 
       {selectedRiskItem ? (
         <div className="modal-layer risk-detail-layer" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedRiskItem(null); }}>
@@ -4836,15 +4830,15 @@ function MovementBoard({
             <section className="risk-calculation-card">
               <strong>计算依据</strong>
               <p>{selectedRiskItem.calculation?.formula || "使用近期多窗口销量估算日均消耗"}</p>
-              <small>规则 {selectedRiskItem.calculation?.ruleVersion || "movement-v2"} · 在途库存不计入可售天数 · 建议备货 {formatNumber(selectedRiskItem.replenishQty)} {selectedRiskItem.unit}</small>
+              <small>规则 {selectedRiskItem.calculation?.ruleVersion || "movement-v2"} · 在途库存不计入可售天数 · {selectedRiskItem.dataGap ? "待核对后备货" : `建议备货 ${formatNumber(selectedRiskItem.replenishQty)} ${selectedRiskItem.unit}`}</small>
             </section>
             <section className="risk-calculation-card">
               <strong>处理建议</strong>
-              <p>{selectedRiskItem.suggestion}</p>
+              <p>{selectedRiskItem.dataGap === "country_conflict" ? "存在同码跨国订单，核对国家映射后再备货。" : selectedRiskItem.suggestion}</p>
             </section>
             <footer>
               <button className="ghost-button" type="button" onClick={() => setSelectedRiskItem(null)}>暂不处理</button>
-              {canCreateStockupDraft ? <button className="sync-button" type="button" onClick={() => onCreateStockupDraft(selectedRiskItem)} disabled={!riskMetricsReady || selectedRiskItem.source === "warehouse_only" || selectedRiskItem.replenishQty <= 0}>
+              {canCreateStockupDraft ? <button className="sync-button" type="button" onClick={() => onCreateStockupDraft(selectedRiskItem, movementPayload?.generatedAt || "")} disabled={list.pending || Boolean(list.error) || !riskMetricsReady || Boolean(selectedRiskItem.dataGap) || selectedRiskItem.source === "warehouse_only" || selectedRiskItem.replenishQty <= 0}>
                 <PackageCheck size={16} />创建备货草稿
               </button> : null}
             </footer>
@@ -10104,16 +10098,26 @@ function performanceRowRevenuePendingLabel(row?: PerformanceContributionRow | nu
   return performanceRowHasOriginalRevenue(row) ? "待汇率" : "待核验";
 }
 
-function performanceRowProfitValue(row?: PerformanceContributionRow | null) {
-  return Number(row?.contributionCoverageRate || 0) > 0 ? row?.contributionProfitCny : row?.estimatedProfitCny;
+// Use one profit basis for the whole table, even when a particular SKU lacks fees.
+function profitBasis(row: PerformanceContributionRow | undefined, contribution: boolean) {
+  const covered = contribution ? row?.contributionCoveredLines : row?.profitCoveredLines;
+  const rate = contribution ? row?.contributionCoverageRate : row?.profitCoverageRate;
+  const coverage = covered !== undefined && row?.orderLines ? covered / row.orderLines : rate;
+  const ready = Number(coverage) > 0;
+  const sales = contribution ? row?.contributionSalesCny : row?.profitSalesCny;
+  return {
+    coverage, covered, ready,
+    value: ready ? (contribution ? row?.contributionProfitCny : row?.estimatedProfitCny) : undefined,
+    margin: ready && Number(sales) > 0 ? (contribution ? row?.contributionMargin : row?.grossMargin) : undefined,
+    cost: ready ? (contribution ? row?.contributionOperatingCostCny : row?.profitCogsCny) : undefined,
+    sales: ready ? sales : undefined,
+  };
 }
 
-function performanceRowProfitMargin(row?: PerformanceContributionRow | null) {
-  return Number(row?.contributionCoverageRate || 0) > 0 ? row?.contributionMargin : row?.grossMargin;
-}
-
-function performanceRowProfitCoverage(row?: PerformanceContributionRow | null) {
-  return Number(row?.contributionCoverageRate || 0) > 0 ? row?.contributionCoverageRate : row?.profitCoverageRate;
+function profitCoverageText(value?: number) {
+  if (value && value < 0.0005) return "<0.1%";
+  if (value && value > 0.9995 && value < 1) return ">99.9%";
+  return formatPercentValue(value);
 }
 
 function formatPercentValue(value?: number) {
@@ -10155,7 +10159,7 @@ function PerformanceAnalysisPage({
   onLoad: (input?: { dateFrom?: string; dateTo?: string; country?: string; warehouseId?: string; platform?: string; shopName?: string; projectGroup?: string; brand?: string; keyword?: string }) => Promise<void>;
   onSaveRates: (rates: Array<{ currency: string; rateToCny: number; effectiveDate?: string }>) => Promise<void>;
   onSavePackagingRules: (rules: PerformancePackagingFeeRule[]) => Promise<void>;
-  onImportSupplementalCosts: (rows: PerformanceSupplementalProductCost[]) => Promise<{ importedCount: number }>;
+  onImportSupplementalCosts: (rows: PerformanceSupplementalProductCost[], token: string) => Promise<{ importedCount: number }>;
   onSyncRates: () => Promise<{ message?: string; lastUpdatedCount?: number; lastRateDate?: string }>;
   onSyncMiaoshou: (input: { dateFrom?: string; dateTo?: string; days?: number }) => Promise<{ message?: string; status?: string; orderCount?: number; warningCount?: number }>;
   onChangeRevenueSource: (source: "wms" | "shadow" | "miaoshou") => Promise<void>;
@@ -10180,6 +10184,7 @@ function PerformanceAnalysisPage({
   const [rateMessage, setRateMessage] = React.useState("");
   const [packagingRuleDrafts, setPackagingRuleDrafts] = React.useState<PerformancePackagingFeeRule[]>(payload?.packagingFeeRules || []);
   const [packagingMessage, setPackagingMessage] = React.useState("");
+  const [costPreview, setCostPreview] = React.useState<(Awaited<ReturnType<typeof previewSupplementalCosts>> & { rows: PerformanceSupplementalProductCost[] }) | null>(null);
   const [supplementalCostMessage, setSupplementalCostMessage] = React.useState("");
   const [supplementalCostSearch, setSupplementalCostSearch] = React.useState("");
   const supplementalCostFileRef = React.useRef<HTMLInputElement | null>(null);
@@ -10418,11 +10423,24 @@ function PerformanceAnalysisPage({
     try {
       const source = await file.text();
       const rows = parseSupplementalCostCsv(source);
-      const result = await onImportSupplementalCosts(rows);
+      setCostPreview({ rows, ...await previewSupplementalCosts(rows) });
+    } catch (error) {
+      setSupplementalCostMessage(error instanceof Error ? error.message : "无法预览，未写入。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function confirmCostFile() {
+    if (!costPreview || busy) return;
+    setBusy(true);
+    try {
+      const result = await onImportSupplementalCosts(costPreview.rows, costPreview.previewToken);
       setSupplementalCostMessage(`导入成功：${result.importedCount} 条成本已写入，经营贡献正在按新成本版本重算。`);
     } catch (requestError) {
-      setSupplementalCostMessage(requestError instanceof Error ? requestError.message : "成本 CSV 导入失败，未写入任何数据。");
+      setSupplementalCostMessage(requestError instanceof Error ? requestError.message : "无法确认导入结果，请刷新台账核对。");
     } finally {
+      setCostPreview(null);
       setBusy(false);
     }
   }
@@ -10588,16 +10606,20 @@ function PerformanceAnalysisPage({
 
   const revenueCoverage = Number(payload?.quality.revenueCoverageRate || 0);
   const costCoverage = Number(payload?.quality.costCoverageRate || 0);
-  const profitCoverage = Number(payload?.quality.profitCoverageRate || 0);
+  const contributionActive = payload?.transactionSource?.effective === "miaoshou";
+  const profit = profitBasis(totals, contributionActive);
+  const profitCoverage = profit.coverage ?? 0;
+  const profitLabel = contributionActive ? "贡献利润" : "预估毛利";
+  const profitPending = contributionActive ? "待收入、成本及交易费用" : "待收入与成本";
   const invalidSalesAmountLines = Number(payload?.quality.invalidSalesAmountLines || 0);
   const revenueReady = revenueCoverage > 0;
   const revenuePendingLabel = invalidSalesAmountLines > 0 ? "销售金额待核验" : "待配置汇率";
   const revenueContributionPendingLabel = invalidSalesAmountLines > 0 ? "销售额贡献待核验" : "人民币贡献待配置汇率";
   const costReady = costCoverage > 0;
   const profitReady = profitCoverage > 0;
-  const revenueComplete = revenueCoverage >= 0.95;
-  const costComplete = costCoverage >= 0.95;
-  const profitComplete = profitCoverage >= 0.95;
+  const revenueComplete = totals?.revenueCoveredLines !== undefined ? totals.orderLines > 0 && totals.revenueCoveredLines === totals.orderLines : revenueCoverage === 1;
+  const costComplete = totals?.costCoveredLines !== undefined ? totals.orderLines > 0 && totals.costCoveredLines === totals.orderLines : costCoverage === 1;
+  const profitComplete = profitCoverage === 1;
   const pipelineReconciled = Boolean(payload?.reconciliation.rowCountMatched && payload?.reconciliation.syncedAtMatched);
   const officialData = pipelineReconciled && payload?.sourceQuality?.status === "official";
   const transactionSource = payload?.transactionSource;
@@ -10616,7 +10638,7 @@ function PerformanceAnalysisPage({
     }, 3_000);
     return () => window.clearTimeout(timer);
   }, [payload?.materializationStale, payload?.targetDataVersion, payload?.generatedAt, loading, dateFrom, dateTo, country, warehouseId, platform, shopName, projectGroup, brand, keyword]);
-  const contributionActive = transactionSource?.effective === "miaoshou" && Number(payload?.quality.contributionCoverageRate || 0) > 0;
+
   const useRevenueMetric = permissions.revenue && revenueReady;
   const trendRows = (payload?.daily || []).slice(-30);
   const trendMax = Math.max(1, ...trendRows.map((row) => useRevenueMetric ? (row.salesCny || 0) : row.quantity));
@@ -10627,7 +10649,8 @@ function PerformanceAnalysisPage({
     { label: "品牌未建档", value: payload?.quality.missingBrandLines || 0, note: "归入未建档品牌", tone: "warning" },
     ...(permissions.revenue ? [{ label: "汇率缺失", value: payload?.quality.missingExchangeRateLines || 0, note: "暂不计入人民币销售额", tone: "warning" }] : []),
     ...(permissions.cost ? [{ label: "成本缺失", value: payload?.quality.missingCostLines || 0, note: "暂不计入预估毛利", tone: "danger" }] : []),
-    ...(permissions.cost ? [{ label: "打包费规则缺失", value: payload?.quality.missingPackagingRuleLines || 0, note: "对应国家暂按 0 元打包费", tone: "warning" }] : []),
+    ...(permissions.cost ? [{ label: "交易费用待核验", value: payload?.quality.missingTransactionFeeLines || 0, note: "佣金或运费缺失，未计入贡献利润", tone: "warning" }] : []),
+    ...(permissions.cost ? [{ label: "打包费规则缺失", value: payload?.quality.missingPackagingRuleLines || 0, note: "未配置规则的明细不计入利润", tone: "warning" }] : []),
     { label: "历史金额已纠正", value: payload?.quality.legacyAllocatedLines || 0, note: "YunWMS 多 SKU 订单已重新分摊", tone: "good" },
   ];
   const qualityIssueTypeCount = [
@@ -10661,18 +10684,22 @@ function PerformanceAnalysisPage({
         </div>
       </section>
 
-      <section className={`performance-health ${officialData && revenueComplete && costComplete ? "good" : "warning"}`}>
+      <section className={`performance-health ${officialData && (!permissions.revenue || revenueComplete) && (!permissions.cost || costComplete) && (!permissions.profit || profitComplete) ? "good" : "warning"}`}>
         <div>
           <ShieldCheck size={18} />
           <span><strong>{officialData ? "WMS 完整性与分析事实对账通过" : pipelineReconciled ? "当前为暂估数据，存在未完成仓库快照" : "WMS 明细与分析事实待重新对账"}</strong><small>源明细 {formatNumber(payload?.reconciliation.sourceRowCount || 0)} 行 · 分析事实 {formatNumber(payload?.reconciliation.factRowCount || 0)} 行</small></span>
         </div>
         <div className="performance-health-rates">
-          <span className={revenueComplete ? "good" : "warning"}>销售额覆盖 {formatPercentValue(revenueCoverage)}</span>
-          <span className={costComplete ? "good" : "danger"}>成本覆盖 {formatPercentValue(costCoverage)}</span>
-          <span className={profitComplete ? "good" : "danger"}>利润覆盖 {formatPercentValue(profitCoverage)}</span>
+          {permissions.revenue && <span className={revenueComplete ? "good" : "warning"}>销售额覆盖 {formatPercentValue(revenueCoverage)}</span>}
+          {permissions.cost && <span className={costComplete ? "good" : "danger"}>成本覆盖 {formatPercentValue(costCoverage)}</span>}
+          {permissions.profit && <span className={profitComplete ? "good" : "danger"}>{profitLabel}覆盖 {profitCoverageText(profitCoverage)}</span>}
         </div>
         {!officialData && payload?.sourceQuality?.incompleteWarehouses?.length ? <p>未完成仓库：{payload.sourceQuality.incompleteWarehouses.map((item) => item.warehouseId || "未识别仓库").join("、")}。系统已保留上一份完整快照，本批次不会覆盖正式数据。</p> : null}
-        {!profitComplete ? <p>当前利润仅代表“同时有销售额与完整成本”的覆盖范围，不能作为全部货盘利润结论。</p> : null}
+        {permissions.profit && payload?.transactionSource?.effective === "mixed" && <p>当前包含多个交易来源，统一展示预估毛利，未扣除平台佣金和物流费用。</p>}
+        {permissions.profit && !profitComplete && Boolean(totals?.orderLines) && <p>
+          {profit.covered !== undefined && totals && `共 ${formatNumber(totals.orderLines)} 行，${formatNumber(profit.covered)} 行计入${profitLabel}，${formatNumber(totals.orderLines - profit.covered)} 行未计入。`}
+          {contributionActive ? "仅统计收入、产品成本、打包费和交易费用均可核算的明细。" : "仅统计收入、产品成本和打包费均可核算的明细。"}
+        </p>}
       </section>
 
       <section className="performance-kpis">
@@ -10689,12 +10716,13 @@ function PerformanceAnalysisPage({
         <article className="performance-kpi">
           <span>{costComplete ? "销售成本" : "已识别成本（非同口径）"}</span>
           <strong>{permissions.cost ? (costReady ? formatCny(totals?.cogsCny) : "待匹配成本") : "未授权"}</strong>
-          <small>{permissions.cost ? (costReady ? (profitReady ? `毛利同口径成本 ${formatCny(totals?.profitCogsCny)} · 已识别成本覆盖 ${formatPercentValue(payload?.quality.costCoverageRate)}` : `产品 ${formatCny(totals?.productCostCny)} · 打包 ${formatCny(totals?.packagingFeeCny)}`) : `数量覆盖 ${formatPercentValue(payload?.quality.costCoverageRate)}`) : "成本字段已由后端隔离"}</small>
+          <small>{permissions.cost ? (costReady ? (profitReady ? `${profitLabel}同口径成本 ${formatCny(profit.cost)} · 已识别成本覆盖 ${formatPercentValue(payload?.quality.costCoverageRate)}` : `产品 ${formatCny(totals?.productCostCny)} · 打包 ${formatCny(totals?.packagingFeeCny)}`) : `数量覆盖 ${formatPercentValue(payload?.quality.costCoverageRate)}`) : "成本字段已由后端隔离"}</small>
         </article>
         <article className="performance-kpi profit">
-          <span>{contributionActive ? "贡献利润" : profitComplete ? "预估毛利" : "覆盖范围预估毛利"}</span>
-          <strong>{permissions.profit ? (profitReady ? formatCny(contributionActive ? totals?.contributionProfitCny : totals?.estimatedProfitCny) : "待收入与成本") : "未授权"}</strong>
-          <small>{permissions.profit ? (contributionActive ? `同口径收入 ${formatCny(totals?.contributionSalesCny)} · 成本 ${formatCny(totals?.contributionOperatingCostCny)} · 覆盖 ${formatPercentValue(payload?.quality.contributionCoverageRate)}` : `同口径收入 ${formatCny(totals?.profitSalesCny)} · 成本 ${formatCny(totals?.profitCogsCny)} · 毛利率 ${formatPercentValue(totals?.grossMargin)} · 覆盖 ${formatPercentValue(payload?.quality.profitCoverageRate)}`) : "需要成本与利润权限"}</small>
+          <span>{profitComplete ? profitLabel : "已覆盖明细 · " + profitLabel}</span>
+          <strong>{permissions.profit ? (profitReady ? formatCny(profit.value) : profitPending) : "未授权"}</strong>
+          <small>{!permissions.profit ? "需要成本与利润权限" : !profitReady ? "暂无可核算明细" :
+            `同口径收入 ${formatCny(profit.sales)} · 成本 ${formatCny(profit.cost)} · 利润率 ${formatPercentValue(profit.margin)} · 覆盖 ${profitCoverageText(profitCoverage)}`}</small>
         </article>
       </section>
 
@@ -10772,30 +10800,35 @@ function PerformanceAnalysisPage({
             <div className="performance-contribution-row head">
               <span>产品 / 品牌</span><span>销量</span>{permissions.revenue ? <span>人民币销售额</span> : null}<span>贡献</span>{permissions.cost ? <span>{contributionActive ? "同口径经营成本" : "同口径销售成本"}</span> : null}{permissions.profit ? <><span>{contributionActive ? "贡献利润" : "预估毛利"}</span><span>利润率</span></> : null}<span>覆盖</span>
             </div>
-            {(payload?.products || []).slice(0, 100).map((row, index) => (
+            {(payload?.products || []).slice(0, 100).map((row, index) => {
+              const basis = profitBasis(row, contributionActive);
+              return (
               <article className="performance-contribution-row" key={row.key}>
                 <span className="performance-name-cell"><b>{String(index + 1).padStart(2, "0")}</b>{row.imageUrl ? <img src={row.imageUrl} alt={`${row.productName || row.sku || "产品"}缩略图`} /> : <span className="performance-product-placeholder"><Boxes size={17} /></span>}<span><strong>{row.productName}</strong><small>{row.sku} · {row.brand}</small></span></span>
                 <strong>{formatNumber(row.quantity)}</strong>
                 {permissions.revenue ? <strong>{performanceRowRevenueReady(row) ? formatCny(row.salesCny) : performanceRowRevenuePendingLabel(row)}<small>{(row.amountsByCurrency || []).map((item) => formatOriginalAmount(item.amount, item.currency)).join(" · ")}</small></strong> : null}
                 <span>{performanceRowRevenueReady(row) ? formatPercentValue(row.contributionRate) : performanceRowRevenuePendingLabel(row)}</span>
-                {permissions.cost ? <span>{Number(performanceRowProfitCoverage(row) || 0) > 0 ? formatCny(contributionActive ? row.contributionOperatingCostCny : row.profitCogsCny) : "待同口径"}<small>{Number(row.costCoverageRate || 0) > 0 ? `已识别 ${formatCny(contributionActive ? row.operatingCostCny : row.cogsCny)} · 覆盖 ${formatPercentValue(row.costCoverageRate)}` : `成本覆盖 ${formatPercentValue(row.costCoverageRate)}`}</small></span> : null}
-                {permissions.profit ? <><strong className={(performanceRowProfitValue(row) || 0) < 0 ? "negative" : "positive"}>{Number(performanceRowProfitCoverage(row) || 0) > 0 ? formatCny(performanceRowProfitValue(row)) : "待计算"}</strong><span>{Number(performanceRowProfitCoverage(row) || 0) > 0 ? formatPercentValue(performanceRowProfitMargin(row)) : "—"}</span></> : null}
-                <span>{performanceRowRevenueReady(row) ? formatPercentValue(performanceRowProfitCoverage(row) ?? row.revenueCoverageRate) : performanceRowRevenuePendingLabel(row)}</span>
+                {permissions.cost ? <span>{basis.ready ? formatCny(basis.cost) : "待同口径"}<small>{Number(row.costCoverageRate || 0) > 0 ? `已识别 ${formatCny(contributionActive ? row.operatingCostCny : row.cogsCny)} · 覆盖 ${formatPercentValue(row.costCoverageRate)}` : `成本覆盖 ${formatPercentValue(row.costCoverageRate)}`}</small></span> : null}
+                {permissions.profit ? <><strong className={!basis.ready ? "" : Number(basis.value) < 0 ? "negative" : "positive"}>{basis.ready ? formatCny(basis.value) : "待计算"}</strong><span>{basis.ready ? formatPercentValue(basis.margin) : "—"}</span></> : null}
+                <span>{performanceRowRevenueReady(row) ? profitCoverageText(basis.coverage ?? row.revenueCoverageRate) : performanceRowRevenuePendingLabel(row)}</span>
               </article>
-            ))}
+            ); })}
           </div>
         ) : tab === "brands" ? (
           <div className="performance-table-wrap">
             <div className="performance-contribution-row brand-row-table head"><span>品牌</span><span>SKU</span><span>销量</span>{permissions.revenue ? <span>人民币销售额</span> : null}<span>贡献</span>{permissions.cost ? <span>{contributionActive ? "同口径经营成本" : "同口径销售成本"}</span> : null}{permissions.profit ? <><span>{contributionActive ? "贡献利润" : "预估毛利"}</span><span>利润率</span></> : null}</div>
-            {(payload?.brands || []).map((row, index) => (
+            {(payload?.brands || []).map((row, index) => {
+              const basis = profitBasis(row, contributionActive);
+              return (
               <article className="performance-contribution-row brand-row-table" key={row.key}>
                 <span className="performance-brand-cell"><b>{String(index + 1).padStart(2, "0")}</b><span><strong>{row.brand}</strong><small>{formatNumber(row.orderCount)} 单 · {formatNumber(row.warehouseCount)} 仓</small></span></span>
-                <strong>{formatNumber(row.skuCount)}</strong><strong>{formatNumber(row.quantity)}</strong>{permissions.revenue ? <strong>{performanceRowRevenueReady(row) ? formatCny(row.salesCny) : performanceRowRevenuePendingLabel(row)}</strong> : null}<span>{performanceRowRevenueReady(row) ? formatPercentValue(row.contributionRate) : performanceRowRevenuePendingLabel(row)}</span>{permissions.cost ? <span>{Number(performanceRowProfitCoverage(row) || 0) > 0 ? formatCny(contributionActive ? row.contributionOperatingCostCny : row.profitCogsCny) : "待同口径"}<small>{Number(row.costCoverageRate || 0) > 0 ? `已识别 ${formatCny(contributionActive ? row.operatingCostCny : row.cogsCny)} · 覆盖 ${formatPercentValue(row.costCoverageRate)}` : ""}</small></span> : null}{permissions.profit ? <><strong className={(performanceRowProfitValue(row) || 0) < 0 ? "negative" : "positive"}>{Number(performanceRowProfitCoverage(row) || 0) > 0 ? formatCny(performanceRowProfitValue(row)) : "待计算"}</strong><span>{Number(performanceRowProfitCoverage(row) || 0) > 0 ? formatPercentValue(performanceRowProfitMargin(row)) : "—"}</span></> : null}
+                <strong>{formatNumber(row.skuCount)}</strong><strong>{formatNumber(row.quantity)}</strong>{permissions.revenue ? <strong>{performanceRowRevenueReady(row) ? formatCny(row.salesCny) : performanceRowRevenuePendingLabel(row)}</strong> : null}<span>{performanceRowRevenueReady(row) ? formatPercentValue(row.contributionRate) : performanceRowRevenuePendingLabel(row)}</span>{permissions.cost ? <span>{basis.ready ? formatCny(basis.cost) : "待同口径"}<small>{Number(row.costCoverageRate || 0) > 0 ? `已识别 ${formatCny(contributionActive ? row.operatingCostCny : row.cogsCny)} · 覆盖 ${formatPercentValue(row.costCoverageRate)}` : ""}</small></span> : null}{permissions.profit ? <><strong className={!basis.ready ? "" : Number(basis.value) < 0 ? "negative" : "positive"}>{basis.ready ? formatCny(basis.value) : "待计算"}</strong><span>{basis.ready ? formatPercentValue(basis.margin) : "—"}</span></> : null}
               </article>
-            ))}
+            ); })}
           </div>
         ) : tab === "quality" ? (
           <div className="performance-quality-layout">
+            {permissions.profit && payload?.profitReview && <ProfitReview data={payload.profitReview} openCosts={sku => { setSupplementalCostSearch(sku); setTab("costs"); }} />}
             <div className="performance-quality-grid">
               {qualityRows.map((item) => <article key={item.label} className={item.tone}><span>{item.label}</span><strong>{formatNumber(item.value)}</strong><small>{item.note}</small></article>)}
             </div>
@@ -10868,14 +10901,15 @@ function PerformanceAnalysisPage({
                 <button className="ghost-button" type="button" onClick={exportSupplementalCosts} disabled={!supplementalCosts.length}><Download size={15} />导出现有成本</button>
                 {permissions.manageCosts ? <>
                   <input ref={supplementalCostFileRef} className="visually-hidden" type="file" accept=".csv,text/csv" onChange={importSupplementalCostFile} />
-                  <button className="sync-button" type="button" onClick={() => supplementalCostFileRef.current?.click()} disabled={busy}><Upload size={15} />{busy ? "处理中" : "导入 CSV"}</button>
+                  <button className="sync-button" type="button" onClick={() => supplementalCostFileRef.current?.click()} disabled={busy || !!costPreview}><Upload size={15} />{busy ? "处理中" : "导入 CSV"}</button>
                 </> : null}
               </div>
             </div>
             <div className={`performance-supplemental-cost-message ${/失败|错误|缺少|为空|必须|重复|无法/.test(supplementalCostMessage) ? "danger" : ""}`}>
               <ShieldCheck size={15} />
-              <span>{supplementalCostMessage || (permissions.manageCosts ? "导入采用整批校验：任意一行有误，整份文件都不会写入。相同 SKU、国家和生效日期会安全更新。" : "当前账号仅可查看；导入维护需要经营分析维护及经营成本权限。")}</span>
+              <span>{supplementalCostMessage || (permissions.manageCosts ? "选择 CSV 后先预览差异，确认后整批写入。任意一行有误，整份文件都不会写入。" : "当前账号仅可查看；导入维护需要经营分析维护及经营成本权限。")}</span>
             </div>
+            {permissions.manageCosts && costPreview && <CostPreview data={costPreview} busy={busy} cancel={() => setCostPreview(null)} confirm={confirmCostFile} />}
             <div className="performance-supplemental-cost-table-wrap">
               <div className="performance-supplemental-cost-table">
                 <div className="performance-supplemental-cost-row head"><span>SKU / 产品</span><span>国家</span><span>人民币单位成本</span><span>生效日期</span><span>状态</span><span>更新记录</span></div>
@@ -11166,6 +11200,13 @@ function OrderAnalysisPage({
         <Metric title="SKU 数" value={orderAnalysisReady ? formatNumber(counts?.skuCount || 0) : "—"} note={orderAnalysisReady ? `${formatNumber(counts?.platformCount || 0)} 个平台` : "等待订单数据"} icon={Boxes} tone="red" />
       </section>
 
+      {orderAnalysisReady && counts && (counts.amountsByCurrency?.length || counts.excludedLines) ? (
+        <section className="order-currencies" aria-label="订单原币金额">
+          <div><strong>订单原币金额</strong><small>按币种分别汇总 · 当前筛选范围</small></div>
+          {counts.amountsByCurrency?.map(item => <span key={item.currency}>{formatOriginalAmount(item.amount, item.currency)}</span>)}
+          {Boolean(counts.excludedLines) && <small role="status">{formatNumber(counts.excludedLines ?? 0)} 行金额或币种待核验，未计入汇总</small>}
+        </section>
+      ) : null}
       {(counts?.unrecognizedShopRows || 0) > 0 ? (
         <div className="notice warning">
           当前仍有 {formatNumber(counts?.unrecognizedShopRows || 0)} 条俄罗斯订单未识别店铺。新版本已接入 YunWMS 的 platform_shop 字段，重同步俄罗斯订单后会补齐。
@@ -13545,7 +13586,9 @@ function ProductDetailModal({
           ) : null}
           {activeTab === "listing" && canManageListings ? (
           <section className="detail-section listing-detail-section" role="tabpanel" id={`${dialogId}-listing-panel`} aria-labelledby={`${dialogId}-listing-tab`}>
-            <MiaoshouListingWorkspace product={product} productBase={base} qualifications={qualifications} assets={assets} />
+            <ModuleBoundary label="妙手上架">
+              <MiaoshouListingWorkspace product={product} productBase={base} qualifications={qualifications} assets={assets} />
+            </ModuleBoundary>
           </section>
           ) : null}
         </div>

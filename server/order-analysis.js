@@ -22,24 +22,45 @@ function optionRows(values) {
     .map((value) => ({ value, label: value }));
 }
 
-function aggregate(rows, keyFor) {
+function validAmount(row) {
+  const currency = text(row.currency).toUpperCase();
+  const amount = Number(row.salesAmount);
+  return currency && text(row.salesAmount) && Number.isFinite(amount) && row.salesAmountValid !== false
+    ? { currency, amount } : null;
+}
+
+function addAmount(bucket, row) {
+  const valid = validAmount(row);
+  if (!valid) {
+    bucket.excludedLines++;
+    return;
+  }
+  const { currency, amount } = valid;
+  bucket.totals.set(currency, (bucket.totals.get(currency) || 0) + amount);
+}
+
+function amounts({ totals, excludedLines }) {
+  const amountsByCurrency = Array.from(totals, ([currency, amount]) => ({ currency, amount }))
+    .sort((a, b) => a.currency.localeCompare(b.currency));
+  const single = amountsByCurrency.length === 1 && !excludedLines ? amountsByCurrency[0] : null;
+  return { salesAmount: single?.amount ?? null, currency: single?.currency ?? "", amountsByCurrency, excludedLines };
+}
+
+function aggregate(rows, identities, keyFor) {
   const result = new Map();
-  for (const row of rows) {
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
     const key = text(keyFor(row), "未识别");
-    const current = result.get(key) || {
-      key,
-      orderIds: new Set(),
-      orderLines: 0,
-      quantity: 0,
-      salesAmount: 0,
-      skuSet: new Set(),
-    };
-    current.orderIds.add(orderIdentity(row));
-    current.orderLines += 1;
+    let current = result.get(key);
+    if (!current) {
+      current = { key, orderIds: new Set(), orderLines: 0, quantity: 0, totals: new Map(), excludedLines: 0, skuSet: new Set() };
+      result.set(key, current);
+    }
+    current.orderIds.add(identities[i]);
+    current.orderLines++;
     current.quantity += number(row.quantity);
-    current.salesAmount += number(row.salesAmount);
+    addAmount(current, row);
     if (text(row.sku)) current.skuSet.add(text(row.sku));
-    result.set(key, current);
   }
   return [...result.values()]
     .map((row) => ({
@@ -47,10 +68,31 @@ function aggregate(rows, keyFor) {
       orderCount: row.orderIds.size,
       orderLines: row.orderLines,
       quantity: row.quantity,
-      salesAmount: row.salesAmount,
+      ...amounts(row),
       skuCount: row.skuSet.size,
     }))
     .sort((left, right) => right.orderCount - left.orderCount || right.quantity - left.quantity);
+}
+
+// Preserve input order on ties and bound the sort to at most two pages.
+function recentRows(rows, limit) {
+  let candidates = [];
+  const trim = () => {
+    candidates.sort((a, b) => b.date.localeCompare(a.date));
+    candidates.length = Math.min(limit, candidates.length);
+  };
+  let cutoff = "";
+  for (const row of rows) {
+    const date = text(row.shippedAt || row.createdAt || row.orderDate);
+    if (cutoff && date.localeCompare(cutoff) <= 0) continue;
+    candidates.push({ row, date });
+    if (candidates.length === limit * 2) {
+      trim();
+      cutoff = candidates[limit - 1].date;
+    }
+  }
+  trim();
+  return candidates.map(({ row }) => row);
 }
 
 function matchesKeyword(row, keyword) {
@@ -106,11 +148,7 @@ export function selectSeaThreeWarehouseIds(rows = []) {
   return selected;
 }
 
-function orderCountMatching(rows, pattern) {
-  return new Set(rows.filter((row) => pattern.test(text(row.status))).map(orderIdentity).filter(Boolean)).size;
-}
-
-export function buildOrderAnalysisFromFacts({ facts = [], filters = {}, scope = "", onlyRussia = true, recentLimit = 200 } = {}) {
+export function prepareOrderAnalysis(facts, scope, onlyRussia) {
   const resolvedScope = ["russia", "shenniu", "all"].includes(scope) ? scope : onlyRussia ? "russia" : "all";
   const seaThreeWarehouseIds = resolvedScope === "shenniu" ? selectSeaThreeWarehouseIds(facts) : new Set();
   const sourceRows = (Array.isArray(facts) ? facts : []).filter((row) => {
@@ -118,29 +156,34 @@ export function buildOrderAnalysisFromFacts({ facts = [], filters = {}, scope = 
     if (resolvedScope === "shenniu") return seaThreeWarehouseIds.has(text(row.warehouseId));
     return true;
   });
+  const countries = new Set(), platforms = new Set(), projectGroups = new Set();
+  const warehouses = new Map(), shops = new Map();
+  for (const row of sourceRows) {
+    const country = text(row.country);
+    const warehouseId = text(row.warehouseId);
+    countries.add(country);
+    platforms.add(text(row.platform, "未识别平台"));
+    projectGroups.add(text(row.projectGroup));
+    if (warehouseId) warehouses.set(warehouseId, { warehouseId, warehouseName: text(row.warehouseName, warehouseId), country });
+    const rawName = text(row.rawShopName || row.shopName, "未识别店铺");
+    shops.set(rawName, { value: rawName, label: text(row.shopName, rawName), alias: text(row.shopAlias), rawName });
+  }
+  const options = {
+    countries: optionRows(countries),
+    warehouses: [...warehouses.values()].sort((a, b) => a.warehouseName.localeCompare(b.warehouseName, "zh-CN")),
+    platforms: optionRows(platforms),
+    shops: [...shops.values()].sort((a, b) => a.label.localeCompare(b.label, "zh-CN")),
+    projectGroups: optionRows(projectGroups),
+  };
+
+  return { sourceRows, resolvedScope, options };
+}
+
+export function buildOrderAnalysisFromFacts({ facts = [], filters = {}, scope = "", onlyRussia = true, recentLimit = 200, prepared } = {}) {
+  const { sourceRows, resolvedScope, options } = prepared || prepareOrderAnalysis(facts, scope, onlyRussia);
   const keyword = text(filters.keyword).toLowerCase();
   const dateFrom = text(filters.dateFrom);
   const dateTo = text(filters.dateTo);
-  const options = {
-    countries: optionRows(new Set(sourceRows.map((row) => text(row.country)))),
-    warehouses: [...new Map(sourceRows.map((row) => [text(row.warehouseId), {
-      warehouseId: text(row.warehouseId),
-      warehouseName: text(row.warehouseName, text(row.warehouseId)),
-      country: text(row.country),
-    }])).values()].filter((row) => row.warehouseId).sort((left, right) => left.warehouseName.localeCompare(right.warehouseName, "zh-CN")),
-    platforms: optionRows(new Set(sourceRows.map((row) => text(row.platform, "未识别平台")))),
-    shops: [...new Map(sourceRows.map((row) => {
-      const rawName = text(row.rawShopName || row.shopName, "未识别店铺");
-      return [rawName, {
-        value: rawName,
-        label: text(row.shopName, rawName),
-        alias: text(row.shopAlias),
-        rawName,
-      }];
-    })).values()].sort((left, right) => left.label.localeCompare(right.label, "zh-CN")),
-    projectGroups: optionRows(new Set(sourceRows.map((row) => text(row.projectGroup)))),
-  };
-
   const rows = sourceRows.filter((row) => {
     const date = text(row.orderDate || row.date || row.shippedAt || row.createdAt).slice(0, 10);
     if (!date || (dateFrom && date < dateFrom) || (dateTo && date > dateTo)) return false;
@@ -153,10 +196,23 @@ export function buildOrderAnalysisFromFacts({ facts = [], filters = {}, scope = 
     return matchesKeyword(row, keyword);
   });
 
-  const orderIds = new Set(rows.map(orderIdentity).filter(Boolean));
-  const skuSet = new Set(rows.map((row) => text(row.sku)).filter(Boolean));
+  const orderIds = new Map();
+  const identities = [];
+  const cancelled = new Set(), returned = new Set(), exceptions = new Set();
+  const total = { totals: new Map(), excludedLines: 0 };
+  const skuSet = new Set();
   const byProductMap = new Map();
   for (const row of rows) {
+    const identity = orderIdentity(row);
+    if (!orderIds.has(identity)) orderIds.set(identity, orderIds.size);
+    const id = orderIds.get(identity);
+    identities.push(id);
+    if (text(row.sku)) skuSet.add(text(row.sku));
+    addAmount(total, row);
+    const status = text(row.status);
+    if (/取消|作废|cancel/i.test(status)) cancelled.add(id);
+    if (/退货|退款|return|refund/i.test(status)) returned.add(id);
+    if (/异常|拦截|隔离|exception|intercept|hold/i.test(status)) exceptions.add(id);
     const key = text(row.sku || row.productName, "未识别产品");
     const current = byProductMap.get(key) || {
       key,
@@ -166,14 +222,14 @@ export function buildOrderAnalysisFromFacts({ facts = [], filters = {}, scope = 
       orderIds: new Set(),
       orderLines: 0,
       quantity: 0,
-      salesAmount: 0,
+      totals: new Map(), excludedLines: 0,
       shops: new Set(),
       platforms: new Set(),
     };
-    current.orderIds.add(orderIdentity(row));
+    current.orderIds.add(id);
     current.orderLines += 1;
     current.quantity += number(row.quantity);
-    current.salesAmount += number(row.salesAmount);
+    addAmount(current, row);
     if (text(row.shopName)) current.shops.add(text(row.shopName));
     if (text(row.platform)) current.platforms.add(text(row.platform));
     if (!current.imageUrl && text(row.imageUrl)) current.imageUrl = text(row.imageUrl);
@@ -187,14 +243,12 @@ export function buildOrderAnalysisFromFacts({ facts = [], filters = {}, scope = 
     orderCount: row.orderIds.size,
     orderLines: row.orderLines,
     quantity: row.quantity,
-    salesAmount: row.salesAmount,
+    ...amounts(row),
     shopCount: row.shops.size,
     platformCount: row.platforms.size,
   })).sort((left, right) => right.quantity - left.quantity || right.orderCount - left.orderCount);
 
-  const recentOrders = rows.slice().sort((left, right) => (
-    text(right.shippedAt || right.createdAt || right.orderDate).localeCompare(text(left.shippedAt || left.createdAt || left.orderDate))
-  )).slice(0, Math.max(1, Number(recentLimit) || 200)).map((row) => ({
+  const recentOrders = recentRows(rows, Math.max(1, Math.floor(Number(recentLimit) || 200))).map((row) => ({
     orderId: text(row.orderId || row.sourceOrderId),
     orderNo: text(row.orderNo),
     externalOrderNo: text(row.externalOrderNo),
@@ -214,7 +268,7 @@ export function buildOrderAnalysisFromFacts({ facts = [], filters = {}, scope = 
     productDisplayName: text(row.productName || row.sku),
     imageUrl: text(row.imageUrl),
     quantity: number(row.quantity),
-    salesAmount: number(row.salesAmount),
+    salesAmount: validAmount(row)?.amount ?? null,
     currency: text(row.currency),
     status: text(row.status),
   }));
@@ -239,23 +293,23 @@ export function buildOrderAnalysisFromFacts({ facts = [], filters = {}, scope = 
       orderLines: rows.length,
       quantity: rows.reduce((sum, row) => sum + number(row.quantity), 0),
       skuCount: skuSet.size,
-      salesAmount: rows.reduce((sum, row) => sum + number(row.salesAmount), 0),
+      ...amounts(total),
       shopCount: new Set(rows.map((row) => text(row.shopName)).filter(Boolean)).size,
       projectGroupCount: new Set(rows.map((row) => text(row.projectGroup)).filter(Boolean)).size,
       platformCount: new Set(rows.map((row) => text(row.platform)).filter(Boolean)).size,
       unrecognizedShopRows: rows.filter((row) => !text(row.shopName)).length,
-      cancelledOrderCount: orderCountMatching(rows, /取消|作废|cancel/i),
-      returnedOrderCount: orderCountMatching(rows, /退货|退款|return|refund/i),
-      exceptionOrderCount: orderCountMatching(rows, /异常|拦截|隔离|exception|intercept|hold/i),
+      cancelledOrderCount: cancelled.size,
+      returnedOrderCount: returned.size,
+      exceptionOrderCount: exceptions.size,
     },
     options,
-    daily: aggregate(rows, (row) => text(row.orderDate || row.date).slice(0, 10)).sort((left, right) => left.key.localeCompare(right.key)),
-    byShop: aggregate(rows, (row) => text(row.shopName, "未识别店铺")),
+    daily: aggregate(rows, identities, (row) => text(row.orderDate || row.date).slice(0, 10)).sort((left, right) => left.key.localeCompare(right.key)),
+    byShop: aggregate(rows, identities, (row) => text(row.shopName, "未识别店铺")),
     byProduct,
-    byProjectGroup: aggregate(rows, (row) => text(row.projectGroup, "未识别项目组")),
-    byPlatform: aggregate(rows, (row) => text(row.platform, "未识别平台")),
-    byWarehouse: aggregate(rows, (row) => text(row.warehouseName || row.warehouseId, "未识别仓库")),
-    byCountry: aggregate(rows, (row) => text(row.country, "未识别国家")),
+    byProjectGroup: aggregate(rows, identities, (row) => text(row.projectGroup, "未识别项目组")),
+    byPlatform: aggregate(rows, identities, (row) => text(row.platform, "未识别平台")),
+    byWarehouse: aggregate(rows, identities, (row) => text(row.warehouseName || row.warehouseId, "未识别仓库")),
+    byCountry: aggregate(rows, identities, (row) => text(row.country, "未识别国家")),
     recentOrders,
   };
 }
