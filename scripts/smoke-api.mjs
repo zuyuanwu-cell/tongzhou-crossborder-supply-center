@@ -294,7 +294,7 @@ async function main() {
   const outside = await expectJson(reviewPath + "&warehouseId=__absent__", { headers: authHeaders });
   if (review.items.length > 20 || review.returnFacts || review.outboundOrderReconciliation ||
     review.count !== overseasReconciliation.summary.anomalySkuCount || outside.warehouses || outside.items.length ||
-    (await fetch(baseUrl + reviewPath)).status !== 403) throw new Error("Inventory review scope or summary mismatch");
+    (await fetch(baseUrl + reviewPath)).status !== 401) throw new Error("Inventory review scope or summary mismatch");
   console.log("[ok] inventory review summary, warehouse filter and access");
   const anonymousOverseasReconciliation = await fetch(`${baseUrl}/api/overseas-inventory-reconciliation`);
   if (anonymousOverseasReconciliation.status !== 401) {

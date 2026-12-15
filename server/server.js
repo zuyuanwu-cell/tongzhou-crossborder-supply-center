@@ -17113,7 +17113,7 @@ async function handleRequest(req, res) {
         return;
       }
       res.setHeader("Cache-Control", "no-store");
-      const movement = await readMovement(auth);
+      const movement = await readDashboardMovement(auth);
       const capital = buildStockupCapital({
         overview: url.searchParams.get("view") === "overview",
         movement, products: cachedProducts, date: dateKeyInTimezone(new Date(), inventorySnapshotTimezone),

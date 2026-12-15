@@ -94,7 +94,7 @@ try {
   const details = (key) => `/api/shop-daily-report/orders?dateFrom=${date}&dateTo=${date}&shopKey=${encodeURIComponent(key)}`;
 
   const reportKeys = async (session) => (await request(report, session)).rows.map((item) => item.shopKey);
-  await request(accessPath(target), "", "GET", undefined, 403);
+  await request(accessPath(target), "", "GET", undefined, 401);
   await request(accessPath(target), targetToken, "GET", undefined, 403);
   await request(accessPath(target), targetToken, "PATCH", {}, 403);
 
@@ -200,7 +200,7 @@ try {
   assert.equal(basic.store, null);
   await request(details(alpha), directToken, "GET", undefined, 403);
   await request(importPath, directToken, "POST", input, 403);
-  await request(recollectPath, "", "POST", { shopKey: alpha, date }, 403);
+  await request(recollectPath, "", "POST", { shopKey: alpha, date }, 401);
   await request(recollectPath, directToken, "POST", { shopKey: alpha, date }, 409);
   const { token: nodeToken, node: scopedNode } = await request("/api/collector/nodes/pair", admin, "POST", { name: "测试日报补采节点" });
   const heartbeat = () => request("/api/collector/agent/heartbeat", nodeToken, "POST", {
