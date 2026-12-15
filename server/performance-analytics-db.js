@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import initSqlJs from "sql.js";
-import { classifyMiaoshouAfterSalesStatus } from "./miaoshou-performance.js";
+import { classifyMiaoshouAfterSalesStatus, optionalFee } from "./miaoshou-performance.js";
 import { createPersistScheduler } from "./sqljs-persist-scheduler.js";
 
 function all(db, sql, params = []) {
@@ -112,7 +112,16 @@ function factFromDb(row) {
   };
 }
 
+// Older snapshots stored absent fees as zero. Only a nonzero legacy fee is verifiable.
+const feeFields = ["estimatedShippingFee", "actualShippingCost", "commissionFee"];
+function feeMask(order) {
+  return feeFields.reduce((mask, key, index) => optionalFee(order[key]) === null ? mask : mask | (1 << index), 0);
+}
 function miaoshouOrderFromDb(row) {
+  const readFee = (key, amount) => {
+    const present = row.fee_mask == null ? Number(amount) > 0 : row.fee_mask & (1 << feeFields.indexOf(key));
+    return present ? optionalFee(amount) : null;
+  };
   return {
     identity: text(row.identity),
     opOrderId: text(row.op_order_id),
@@ -124,9 +133,9 @@ function miaoshouOrderFromDb(row) {
     productAmount: number(row.product_amount),
     orderAmount: number(row.order_amount),
     payAmount: number(row.pay_amount),
-    estimatedShippingFee: number(row.estimated_shipping_fee),
-    actualShippingCost: number(row.actual_shipping_cost),
-    commissionFee: number(row.commission_fee),
+    estimatedShippingFee: readFee("estimatedShippingFee", row.estimated_shipping_fee),
+    actualShippingCost: readFee("actualShippingCost", row.actual_shipping_cost),
+    commissionFee: readFee("commissionFee", row.commission_fee),
     escrowAmount: number(row.escrow_amount),
     discountAmount: number(row.discount_amount),
     exchangeRate: number(row.exchange_rate),
@@ -402,7 +411,10 @@ export async function initPerformanceAnalyticsStore(dbPath) {
   for (const [column, definition] of factMigrations) {
     if (!factColumns.has(column)) db.run(`ALTER TABLE performance_sales_facts ADD COLUMN ${column} ${definition}`);
   }
-  db.run("PRAGMA user_version = 4");
+  if (!all(db, "PRAGMA table_info(miaoshou_performance_orders)").some(row => row.name === "fee_mask")) {
+    db.run("ALTER TABLE miaoshou_performance_orders ADD COLUMN fee_mask INTEGER");
+  }
+  db.run("PRAGMA user_version = 5");
 
   function persistNow() {
     writeFileSync(dbPath, Buffer.from(db.export()));
@@ -593,8 +605,8 @@ export async function initPerformanceAnalyticsStore(dbPath) {
         product_amount, order_amount, pay_amount, estimated_shipping_fee, actual_shipping_cost,
         commission_fee, escrow_amount, discount_amount, exchange_rate, payment_method,
         platform_order_status, app_order_status, app_order_status_text, order_started_at,
-        order_modified_at, paid_at, delivered_at, refunded_at, settled_at, finished_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+        order_modified_at, paid_at, delivered_at, refunded_at, settled_at, finished_at, updated_at, fee_mask
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
       try {
         for (const row of Array.isArray(orders) ? orders : []) orderStatement.run([
           text(row.identity), text(row.opOrderId), text(row.platform), text(row.shopId), text(row.platformOrderSn),
@@ -603,7 +615,7 @@ export async function initPerformanceAnalyticsStore(dbPath) {
           number(row.escrowAmount), number(row.discountAmount), number(row.exchangeRate), text(row.paymentMethod),
           text(row.platformOrderStatus), text(row.appOrderStatus), text(row.appOrderStatusText), text(row.orderStartedAt),
           text(row.orderModifiedAt), text(row.paidAt), text(row.deliveredAt), text(row.refundedAt), text(row.settledAt),
-          text(row.finishedAt), now,
+          text(row.finishedAt), now, feeMask(row),
         ]);
       } finally {
         orderStatement.free();
@@ -828,9 +840,8 @@ export async function initPerformanceAnalyticsStore(dbPath) {
       .filter(Boolean);
   }
 
-  function listSupplementalProductCosts() {
-    return all(db, `SELECT * FROM performance_supplemental_costs
-      ORDER BY sku ASC, country_key ASC, effective_date DESC`).map((row) => ({
+  function supplementalCost(row) {
+    return {
       sku: text(row.sku),
       countryKey: text(row.country_key),
       countryName: text(row.country_name),
@@ -843,15 +854,30 @@ export async function initPerformanceAnalyticsStore(dbPath) {
       createdAt: text(row.created_at),
       updatedAt: text(row.updated_at),
       updatedBy: text(row.updated_by),
-    }));
+    };
   }
 
-  function upsertSupplementalProductCosts(rows = [], actor = "管理员") {
-    const now = new Date().toISOString();
-    db.run("BEGIN");
+  function listSupplementalProductCosts() {
+    return all(db, `SELECT * FROM performance_supplemental_costs
+      ORDER BY sku ASC, country_key ASC, effective_date DESC`).map(supplementalCost);
+  }
+
+  function lookupSupplementalCosts(rows) {
+    const query = db.prepare(`SELECT * FROM performance_supplemental_costs
+      WHERE sku = ? AND country_key = ? AND effective_date = ?`);
     try {
-      for (const row of rows) {
-        db.run(
+      return rows.map(({ sku, countryKey, effectiveDate }) => {
+        query.bind([sku, countryKey, effectiveDate]);
+        return query.step() ? supplementalCost(query.getAsObject()) : null;
+      });
+    } finally {
+      query.free();
+    }
+  }
+
+  function upsertSupplementalProductCosts(rows = [], actor = "管理员", returnAll = true) {
+    const now = new Date().toISOString();
+    const statement = db.prepare(
           `INSERT INTO performance_supplemental_costs
             (sku, country_key, country_name, product_name, unit_cost_cny, effective_date, enabled, note, source, created_at, updated_at, updated_by)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -863,8 +889,11 @@ export async function initPerformanceAnalyticsStore(dbPath) {
              note = excluded.note,
              source = excluded.source,
              updated_at = excluded.updated_at,
-             updated_by = excluded.updated_by`,
-          [
+             updated_by = excluded.updated_by`);
+    db.run("BEGIN");
+    try {
+      for (const row of rows) {
+        statement.run([
             text(row.sku).toUpperCase(),
             text(row.countryKey).toUpperCase(),
             text(row.countryName || row.countryKey),
@@ -877,16 +906,17 @@ export async function initPerformanceAnalyticsStore(dbPath) {
             now,
             now,
             text(actor),
-          ],
-        );
+        ]);
       }
       db.run("COMMIT");
-      persistImmediately(); // 人工录入的成本立即写盘
-      return listSupplementalProductCosts();
     } catch (error) {
       db.run("ROLLBACK");
       throw error;
+    } finally {
+      statement.free();
     }
+    persistImmediately();
+    if (returnAll) return listSupplementalProductCosts();
   }
 
   function getExchangeRateSyncState() {
@@ -953,6 +983,7 @@ export async function initPerformanceAnalyticsStore(dbPath) {
     listExchangeRates,
     listSalesCurrencies,
     listSalesFacts,
+    lookupSupplementalCosts,
     listSupplementalProductCosts,
     listMiaoshouPerformance,
     persist,

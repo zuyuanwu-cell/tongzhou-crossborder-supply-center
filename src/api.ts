@@ -1,3 +1,4 @@
+import type { MovementQuery, RiskExportItem } from "../shared/movement-page.js";
 import type { StockupDispatchDocument, StockupForwarder, StockupMonthlyCostPeriod, StockupMonthlyCostRow, StockupProductRef, StockupPurchaseOrder, StockupReceipt, StockupRequest, StockupRequestListPayload, StockupRoutePreview, StockupShipment, StockupWarehouseDashboard, StockupWarehouseOption, StockupWarehouseWorkOrder } from "./stockup/types";
 import type { ContainerLoadingBootstrap, ContainerLoadingItem, ContainerLoadingPlan, ContainerLoadingPlanSummary, ContainerLoadingStrategy, ContainerLoadingVersion, ContainerPlacement, ContainerType } from "./container-loading/types";
 import type { DataContext } from "../collaboration/shared/data-context-types";
@@ -202,7 +203,9 @@ export type WarehouseOnlyInventoryItem = {
   syncedAt?: string;
 };
 
+export type OutboundBucket = { lines: number; units: number; unknownUnits: number };
 export type DashboardSummaryPayload = {
+  activity?: { timezone: string; todayKey: string; invalidDates: number; daily: Array<OutboundBucket & { date: string }> };
   ok: boolean;
   dataContext?: {
     generatedAt: string;
@@ -225,7 +228,7 @@ export type DashboardSummaryPayload = {
     totalInventory: number;
     todayOrders: number;
     orderCount90: number;
-    salesAmount90: number;
+    salesAmount90: number | null;
     salesAmount90Display?: {
       amountsByCurrency: Array<{ currency: string; amount: number }>;
       currencyCount: number;
@@ -305,6 +308,7 @@ export type DashboardSummaryPayload = {
   };
   movementDiagnostics?: MovementWarehouseDiagnostic[];
   warehouses: Array<{
+    activity?: Record<"day" | "week" | "month", OutboundBucket>;
     id: string;
     name: string;
     providerId: string;
@@ -1848,7 +1852,35 @@ export type MovementWarehouseDiagnostic = {
 
 export type MovementRiskCoverage = "ready" | "cached" | "partial" | "missing";
 
+export type ReviewKind = "conflict" | "missing" | "unmatched" | "date" | "catalog";
+type Reviewer = { id: string; name: string };
+type ReviewChange = {
+  owner: Reviewer | null; by: Reviewer; at: string; note: string;
+  status: "pending" | "working" | "done";
+  evidence: { quantity: number; lines: number; latest: string; sample: string; markets: string[] };
+};
+export type ReviewRow = {
+  key: string;
+  task: Partial<Omit<ReviewChange, "status">> & {
+    version: number; status: ReviewChange["status"] | "changed"; history: ReviewChange[];
+  };
+  kind: ReviewKind; sku: string; country: string; warehouse: string; warehouseId: string;
+  lines: number; quantity: number; latest: string; sample: string; markets: string[];
+};
+export type ReviewPage = {
+  team: { admin: boolean; me: string; members: Reviewer[] };
+  progress: Record<ReviewRow["task"]["status"] | "mine" | "all", number>;
+  snapshotId: string; rows: ReviewRow[]; total: number; page: number; pages: number;
+  counts: Record<ReviewKind | "all", number>;
+};
 export type MovementPayload = {
+  reviewCount?: number;
+  snapshotId?: string;
+  pagination?: {
+    page: number; pages: number; pageSize: number; total: number; filtered: number; risks: number;
+    countries: string[]; warehouses: Array<{ id: string; name: string }>;
+  };
+  attribution?: { unmatchedRows: number; unmatchedQty: number; countryConflicts: number; invalidDates: number };
   ok: boolean;
   generatedAt: string;
   orderSyncedAt: string;
@@ -2453,6 +2485,13 @@ export type OrderSyncJob = {
   }>;
 };
 
+type OrderAmounts = {
+  salesAmount: number | null;
+  currency?: string;
+  amountsByCurrency?: Array<{ currency: string; amount: number }>;
+  excludedLines?: number;
+};
+
 export type OrderAnalysisPayload = {
   ok: boolean;
   generatedAt: string;
@@ -2475,12 +2514,11 @@ export type OrderAnalysisPayload = {
     providerId: string;
     keyword: string;
   };
-  counts: {
+  counts: OrderAmounts & {
     orderCount: number;
     orderLines: number;
     quantity: number;
     skuCount: number;
-    salesAmount: number;
     shopCount: number;
     projectGroupCount: number;
     platformCount: number;
@@ -2496,13 +2534,13 @@ export type OrderAnalysisPayload = {
     shops: Array<{ value: string; label: string; alias?: string; rawName?: string }>;
     projectGroups: Array<{ value: string; label: string }>;
   };
-  daily: Array<{ key: string; orderCount: number; orderLines: number; quantity: number; salesAmount: number; skuCount: number }>;
-  byShop: Array<{ key: string; orderCount: number; orderLines: number; quantity: number; salesAmount: number; skuCount: number }>;
-  byProduct: Array<{ key: string; sku: string; productName: string; imageUrl: string; orderCount: number; orderLines: number; quantity: number; salesAmount: number; shopCount: number; platformCount: number }>;
-  byProjectGroup: Array<{ key: string; orderCount: number; orderLines: number; quantity: number; salesAmount: number; skuCount: number }>;
-  byPlatform: Array<{ key: string; orderCount: number; orderLines: number; quantity: number; salesAmount: number; skuCount: number }>;
-  byWarehouse: Array<{ key: string; orderCount: number; orderLines: number; quantity: number; salesAmount: number; skuCount: number }>;
-  byCountry: Array<{ key: string; orderCount: number; orderLines: number; quantity: number; salesAmount: number; skuCount: number }>;
+  daily: Array<OrderAmounts & { key: string; orderCount: number; orderLines: number; quantity: number; skuCount: number }>;
+  byShop: Array<OrderAmounts & { key: string; orderCount: number; orderLines: number; quantity: number; skuCount: number }>;
+  byProduct: Array<OrderAmounts & { key: string; sku: string; productName: string; imageUrl: string; orderCount: number; orderLines: number; quantity: number; shopCount: number; platformCount: number }>;
+  byProjectGroup: Array<OrderAmounts & { key: string; orderCount: number; orderLines: number; quantity: number; skuCount: number }>;
+  byPlatform: Array<OrderAmounts & { key: string; orderCount: number; orderLines: number; quantity: number; skuCount: number }>;
+  byWarehouse: Array<OrderAmounts & { key: string; orderCount: number; orderLines: number; quantity: number; skuCount: number }>;
+  byCountry: Array<OrderAmounts & { key: string; orderCount: number; orderLines: number; quantity: number; skuCount: number }>;
   recentOrders: Array<{
     orderId: string;
     orderNo: string;
@@ -2523,7 +2561,7 @@ export type OrderAnalysisPayload = {
     productDisplayName: string;
     imageUrl: string;
     quantity: number;
-    salesAmount: number;
+    salesAmount: number | null;
     currency: string;
     status: string;
   }>;
@@ -2537,6 +2575,10 @@ export type PerformanceAmount = {
 };
 
 export type PerformanceContributionRow = {
+  revenueCoveredLines?: number;
+  costCoveredLines?: number;
+  profitCoveredLines?: number;
+  contributionCoveredLines?: number;
   key: string;
   sku?: string;
   productName?: string;
@@ -3479,7 +3521,16 @@ export type PerformanceSupplementalProductCost = {
   updatedBy?: string;
 };
 
+export type ProfitReviewData = {
+  affected: number;
+  reasons: Array<{
+    reason: string; lines: number; count: number;
+    items: Array<{ sku: string; country: string; lines: number; quantity: number; first: string; last: string; loss: number }>;
+  }>;
+};
+
 export type PerformanceAnalyticsPayload = {
+  profitReview?: ProfitReviewData;
   ok: boolean;
   generatedAt: string;
   syncedAt: string;
@@ -3629,6 +3680,7 @@ export type PerformanceAnalyticsPayload = {
     zeroSalesAmountLines?: number;
     missingCostLines?: number;
     missingPackagingRuleLines?: number;
+    missingTransactionFeeLines?: number;
     invalidSalesAmountLines?: number;
     allocationMismatchLines?: number;
     futureCostFallbackLines?: number;
@@ -4547,8 +4599,8 @@ export async function downloadSystemBackup(id: string) {
   return response.blob();
 }
 
-export function fetchDashboardSummary() {
-  return requestJson<DashboardSummaryPayload>("/api/dashboard-summary");
+export function fetchDashboardSummary(signal?: AbortSignal) {
+  return requestJson<DashboardSummaryPayload>("/api/dashboard-summary?view=overview", { signal });
 }
 
 export function fetchBusinessChainSummary() {
@@ -5244,12 +5296,32 @@ export async function downloadInventorySnapshotCsv(date?: string, warehouseId?: 
   return response.blob();
 }
 
-export function fetchMovement(signal?: AbortSignal) {
-  return requestJson<MovementPayload>("/api/movement?view=risk", { signal });
+export function saveReviewTasks(snapshotId: string, rows: ReviewRow[], ownerId: string, status: string, note: string) {
+  const items = rows.map(row => ({ key: row.key, version: row.task.version }));
+  return requestJson<{ updated: number }>("/api/movement/review-tasks", {
+    method: "POST", body: JSON.stringify({ snapshotId, items, ownerId, status, note }),
+  });
 }
 
-export function fetchMovementDiagnostics(signal?: AbortSignal) {
-  return requestJson<{ ok: boolean; warehouseDiagnostics: MovementWarehouseDiagnostic[] }>("/api/movement?view=diagnostics", { signal });
+export async function fetchReview(snapshotId: string, input: MovementQuery, signal: AbortSignal, all = false) {
+  const query = new URLSearchParams({ ...input, snapshotId, mode: all ? "review-export" : "review" });
+  const data = await requestJson<ReviewPage>(`/api/movement?${query}`, { signal });
+  if (data.snapshotId !== snapshotId || !Array.isArray(data.rows)) throw new Error("校对数据已变化，请刷新清单。");
+  return data;
+}
+
+export function fetchMovement(input: MovementQuery, signal: AbortSignal) {
+  return requestJson<MovementPayload>(`/api/movement?${new URLSearchParams({ ...input, mode: "page" })}`, { signal });
+}
+
+export function fetchRiskExport(input: MovementQuery, snapshotId: string, signal: AbortSignal) {
+  const query = new URLSearchParams({ ...input, mode: "risks", snapshotId });
+  return requestJson<{ snapshotId: string; risks: RiskExportItem[] }>(`/api/movement?${query}`, { signal });
+}
+
+export function fetchMovementDiagnostics(snapshotId: string, signal: AbortSignal) {
+  const query = new URLSearchParams({ mode: "diagnostics", snapshotId });
+  return requestJson<{ warehouseDiagnostics: MovementWarehouseDiagnostic[] }>(`/api/movement?${query}`, { signal });
 }
 
 export function fetchMovementHistory(input: { date?: string; from?: string; to?: string; warehouseId?: string; sku?: string; timezone?: string } = {}) {
@@ -5394,7 +5466,7 @@ export function fetchLatestOrderSyncJob() {
   return requestJson<{ ok: boolean; job: OrderSyncJob | null }>("/api/orders/sync-jobs/latest");
 }
 
-export function fetchOrderAnalysis(input: { dateFrom?: string; dateTo?: string; country?: string; warehouseId?: string; platform?: string; shopName?: string; projectGroup?: string; keyword?: string; scope?: "russia" | "shenniu" | "all" } = {}) {
+export function fetchOrderAnalysis(input: { dateFrom?: string; dateTo?: string; country?: string; warehouseId?: string; platform?: string; shopName?: string; projectGroup?: string; keyword?: string; scope?: "russia" | "shenniu" | "all" } = {}, signal?: AbortSignal) {
   const params = new URLSearchParams();
   if (input.dateFrom) params.set("dateFrom", input.dateFrom);
   if (input.dateTo) params.set("dateTo", input.dateTo);
@@ -5406,7 +5478,7 @@ export function fetchOrderAnalysis(input: { dateFrom?: string; dateTo?: string; 
   if (input.keyword) params.set("keyword", input.keyword);
   if (input.scope) params.set("scope", input.scope);
   const query = params.toString() ? `?${params.toString()}` : "";
-  return requestJson<OrderAnalysisPayload>(`/api/order-analysis${query}`);
+  return requestJson<OrderAnalysisPayload>(`/api/order-analysis${query}`, { signal });
 }
 
 export function fetchPerformanceAnalytics(input: { dateFrom?: string; dateTo?: string; country?: string; warehouseId?: string; platform?: string; shopName?: string; projectGroup?: string; brand?: string; keyword?: string } = {}, signal?: AbortSignal) {
@@ -5649,16 +5721,21 @@ export function fetchAiJob(jobId: string) {
   return requestJson<{ ok: boolean; job: AiJob }>(`/api/ai/jobs/${encodeURIComponent(jobId)}`);
 }
 
-export function importPerformanceSupplementalProductCosts(rows: Array<Pick<PerformanceSupplementalProductCost, "sku" | "countryKey" | "countryName" | "productName" | "unitCostCny" | "effectiveDate" | "enabled" | "note">>) {
-  return requestJson<{
-    ok: boolean;
-    importedCount: number;
-    supplementalProductCosts: PerformanceSupplementalProductCost[];
-    updatedAt: string;
-    errors?: Array<{ row: number; sku?: string; message: string }>;
-  }>("/api/performance-analytics/supplemental-costs", {
-    method: "PATCH",
-    body: JSON.stringify({ rows }),
+export type CostPreviewData = {
+  previous: (PerformanceSupplementalProductCost | null)[];
+  actions: string[];
+  previewToken: string;
+};
+
+export function previewSupplementalCosts(rows: PerformanceSupplementalProductCost[]) {
+  return requestJson<CostPreviewData>("/api/performance-analytics/supplemental-costs/preview", {
+    method: "POST", body: JSON.stringify({ rows }),
+  });
+}
+
+export function importPerformanceSupplementalProductCosts(rows: PerformanceSupplementalProductCost[], previewToken: string) {
+  return requestJson<{ importedCount: number }>("/api/performance-analytics/supplemental-costs/confirm", {
+    method: "POST", body: JSON.stringify({ rows, previewToken }),
   });
 }
 

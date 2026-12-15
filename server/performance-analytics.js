@@ -1,3 +1,4 @@
+import { optionalFee } from "./miaoshou-performance.js";
 import { JIANYUN_FORMS } from "./field-mapping.js";
 
 function text(value, fallback = "") {
@@ -365,6 +366,57 @@ function resultLimit(value, fallback) {
   return Number.isFinite(numeric) && numeric > 0 ? Math.floor(numeric) : fallback;
 }
 
+// One order line can need several corrections. Count it once in the headline.
+function createProfitReview() {
+  const buckets = new Map();
+  let affected = 0;
+  function record(reason, row, loss = 0) {
+    let bucket = buckets.get(reason);
+    if (!bucket) {
+      bucket = { reason, lines: 0, groups: new Map() };
+      buckets.set(reason, bucket);
+    }
+    bucket.lines++;
+    const sku = text(row.sku);
+    const country = text(row.country);
+    const key = country + "\0" + sku;
+    let group = bucket.groups.get(key);
+    if (!group) {
+      group = { sku, country, lines: 0, quantity: 0, first: row.orderDate, last: row.orderDate, loss: 0 };
+      bucket.groups.set(key, group);
+    }
+    group.lines++;
+    group.quantity += number(row.quantity);
+    group.loss += loss;
+    if (row.orderDate < group.first) group.first = row.orderDate;
+    if (row.orderDate > group.last) group.last = row.orderDate;
+  }
+  return {
+    add(row) {
+      const allocated = row.salesAmountScope === "miaoshou_order_allocated";
+      if (allocated ? row.contributionCovered : row.profitCovered) {
+        const value = allocated ? row.contributionProfitCny : row.estimatedProfitCny;
+        if (value >= 0) return;
+        record(allocated ? "贡献亏损" : "毛利亏损", row, -value);
+      } else {
+        if (!row.productCostCovered) record("缺产品成本", row);
+        if (!row.packagingCostCovered) record("缺包装规则", row);
+        if (!row.salesAmountValid || row.salesAmount <= 0) record("销售额异常", row);
+        if (!row.currency || !row.rateToCny) record("缺币种或汇率", row);
+        if (allocated && !row.transactionCostCovered) record("缺交易费用或汇率", row);
+      }
+      affected++;
+    },
+    result() {
+      return { affected, reasons: Array.from(buckets.values(), ({ reason, lines, groups }) => ({
+        reason, lines, count: groups.size,
+        items: Array.from(groups.values()).sort((a, b) => b.lines - a.lines || b.loss - a.loss || a.sku.localeCompare(b.sku))
+          .slice(0, 30).map(item => ({ ...item, loss: round(item.loss) })),
+      })).sort((a, b) => b.lines - a.lines) };
+    },
+  };
+}
+
 function buildPerformanceAnalyticsPayloadLegacy({ facts = [], products = {}, exchangeRates = [], packagingFeeRules = DEFAULT_PACKAGING_FEE_RULES, supplementalProductCosts = [], filters = {}, limits = {}, onMaterializedFact = null } = {}) {
   const productLookup = buildPerformanceProductLookup(products);
   const supplementalCostLookup = buildSupplementalCostLookup(supplementalProductCosts);
@@ -388,6 +440,7 @@ function buildPerformanceAnalyticsPayloadLegacy({ facts = [], products = {}, exc
   const optionBrands = new Set();
   const recentFacts = [];
   const total = aggregateTemplate("total");
+  const review = createProfitReview();
   const productMap = new Map();
   const brandMap = new Map();
   const dailyMap = new Map();
@@ -401,6 +454,7 @@ function buildPerformanceAnalyticsPayloadLegacy({ facts = [], products = {}, exc
     zeroSalesAmountLines: 0,
     missingCostLines: 0,
     missingPackagingRuleLines: 0,
+    missingTransactionFeeLines: 0,
     invalidSalesAmountLines: 0,
     allocationMismatchLines: 0,
     futureCostFallbackLines: 0,
@@ -478,9 +532,12 @@ function buildPerformanceAnalyticsPayloadLegacy({ facts = [], products = {}, exc
     const profitCovered = revenueCovered && costCovered;
     const estimatedProfitCny = profitCovered ? round(salesCny - cogsCny, 6) : 0;
     const miaoshouRate = rateFor(rateLookup, source.miaoshouCurrency, orderDate);
-    const transactionCostCovered = source.salesAmountScope === "miaoshou_order_allocated" && Boolean(miaoshouRate);
-    const commissionFeeCny = transactionCostCovered ? round(number(source.miaoshouCommissionAmount) * miaoshouRate.rateToCny, 6) : 0;
-    const logisticsFeeCny = transactionCostCovered ? round(number(source.miaoshouLogisticsAmount) * miaoshouRate.rateToCny, 6) : 0;
+    const allocated = source.salesAmountScope === "miaoshou_order_allocated";
+    const commission = optionalFee(source.miaoshouCommissionAmount);
+    const shipping = optionalFee(source.miaoshouLogisticsAmount);
+    const transactionCostCovered = allocated && Boolean(miaoshouRate) && commission !== null && shipping !== null;
+    const commissionFeeCny = allocated && miaoshouRate && commission !== null ? round(commission * miaoshouRate.rateToCny, 6) : 0;
+    const logisticsFeeCny = allocated && miaoshouRate && shipping !== null ? round(shipping * miaoshouRate.rateToCny, 6) : 0;
     const operatingCostCny = round(cogsCny + commissionFeeCny + logisticsFeeCny, 6);
     const contributionCovered = profitCovered && transactionCostCovered;
     const contributionProfitCny = contributionCovered ? round(salesCny - operatingCostCny, 6) : 0;
@@ -541,9 +598,11 @@ function buildPerformanceAnalyticsPayloadLegacy({ facts = [], products = {}, exc
     if (Math.abs(number(source.salesAmountAllocationResidual)) > 0.01) quality.allocationMismatchLines += 1;
     if (!productCostCovered) quality.missingCostLines += 1;
     if (!packagingRuleConfigured) quality.missingPackagingRuleLines += 1;
+    if (allocated && (commission === null || shipping === null)) quality.missingTransactionFeeLines++;
     if (futureCostFallback) quality.futureCostFallbackLines += 1;
     if (source.salesAmountScope === "legacy_order_allocated") quality.legacyAllocatedLines += 1;
     addFact(total, row);
+    if (!onMaterializedFact) review.add(row);
     const productKey = row.sku || row.productName;
     const productRow = productMap.get(productKey) || aggregateTemplate(productKey, {
       sku: row.sku || "",
@@ -627,6 +686,7 @@ function buildPerformanceAnalyticsPayloadLegacy({ facts = [], products = {}, exc
       keyword: text(filters.keyword),
     },
     totals: totalPublic,
+    profitReview: review.result(),
     quality: {
       ...quality,
       revenueCoverageRate: ratio(revenueCoveredLines, totalLines),
@@ -716,6 +776,7 @@ function buildPerformanceAnalyticsPayloadFromMaterialized({ materializedFacts = 
   const optionBrands = new Set();
   const recentFacts = [];
   const total = aggregateTemplate("total");
+  const review = createProfitReview();
   const productMap = new Map();
   const brandMap = new Map();
   const dailyMap = new Map();
@@ -729,6 +790,7 @@ function buildPerformanceAnalyticsPayloadFromMaterialized({ materializedFacts = 
     zeroSalesAmountLines: 0,
     missingCostLines: 0,
     missingPackagingRuleLines: 0,
+    missingTransactionFeeLines: 0,
     invalidSalesAmountLines: 0,
     allocationMismatchLines: 0,
     futureCostFallbackLines: 0,
@@ -773,9 +835,12 @@ function buildPerformanceAnalyticsPayloadFromMaterialized({ materializedFacts = 
     if (Math.abs(number(row.salesAmountAllocationResidual)) > 0.01) quality.allocationMismatchLines += 1;
     if (!row.productCostCovered) quality.missingCostLines += 1;
     if (!row.packagingRuleConfigured) quality.missingPackagingRuleLines += 1;
+    if (row.salesAmountScope === "miaoshou_order_allocated" &&
+        (optionalFee(row.miaoshouCommissionAmount) === null || optionalFee(row.miaoshouLogisticsAmount) === null)) quality.missingTransactionFeeLines++;
     if (row.futureCostFallback) quality.futureCostFallbackLines += 1;
     if (row.salesAmountScope === "legacy_order_allocated") quality.legacyAllocatedLines += 1;
     addFact(total, row);
+    review.add(row);
 
     const productKey = row.sku || row.productName;
     const productRow = productMap.get(productKey) || aggregateTemplate(productKey, {
@@ -829,6 +894,7 @@ function buildPerformanceAnalyticsPayloadFromMaterialized({ materializedFacts = 
       keyword: text(filters.keyword),
     },
     totals: totalPublic,
+    profitReview: review.result(),
     quality: {
       ...quality,
       revenueCoverageRate: ratio(total.revenueCoveredLines, totalLines),

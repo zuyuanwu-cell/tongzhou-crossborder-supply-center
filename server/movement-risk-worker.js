@@ -21,9 +21,10 @@ const catalog = scoped.products.catalog.map((item) => ({
 }));
 const merged = mergeWarehouseDataIntoProducts({ ...scoped.products, catalog }, scoped.warehouse);
 if (diagnostics) {
-  parentPort.postMessage(buildMovementDiagnostics(merged, scoped.warehouse, scoped.orders, scoped.connections));
+  parentPort.postMessage(buildMovementDiagnostics(merged, scoped.warehouse, scoped.orders, scoped.connections, options));
 } else {
-  const optionsWithSyncDate = { ...options, orderSyncDateKey: scoped.orders.syncedAt ? dateKeyInTimezone(scoped.orders.syncedAt, options.timezone) : "" };
+  const reviewGroups = options.includeReview ? new Map() : undefined;
+  const optionsWithSyncDate = { ...options, reviewGroups, orderSyncDateKey: scoped.orders.syncedAt ? dateKeyInTimezone(scoped.orders.syncedAt, options.timezone) : "" };
   const payload = buildMovementPayload(merged, scoped.warehouse, scoped.orders, optionsWithSyncDate);
-  parentPort.postMessage(movementOrderCoverage(payload, scoped.orders, scoped.connections));
+  parentPort.postMessage({ ...movementOrderCoverage(payload, scoped.orders, scoped.connections), reviewGroups });
 }

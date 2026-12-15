@@ -2,7 +2,7 @@ import { parentPort } from "node:worker_threads";
 import { existsSync, readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { buildPerformanceAnalyticsPayload } from "./performance-analytics.js";
-import { buildOrderAnalysisFromFacts } from "./order-analysis.js";
+import { buildOrderAnalysisFromFacts, prepareOrderAnalysis } from "./order-analysis.js";
 import { aggregateSystemShopDaily, buildShopDailyOrderDrilldown } from "./shop-daily-report.js";
 import { readPartitionIndex, readPartitionRows } from "./performance-partitions.js";
 
@@ -92,16 +92,29 @@ function queryPerformance(message) {
   };
 }
 
+// Retain only the last authorized scope. Rebuild on snapshot or permission changes.
+// Options must cover the full scope even when a query spans just one day.
+let lastOrderScope;
 function queryOrderAnalysis(message) {
   const startedAt = Date.now();
   const scopes = message.scopes || {};
-  const scoped = hasDataScope(scopes);
-  const scopedFacts = scoped ? facts.filter((row) => withinScope(row, scopes)) : facts;
-  const visibleShopKeys = scoped
-    ? [...new Set(scopedFacts.map((row) => text(row.shopKey)).filter(Boolean))]
-    : null;
+  const key = JSON.stringify([scopes, message.scope, message.onlyRussia]);
+  if (!lastOrderScope || lastOrderScope.key !== key || lastOrderScope.facts !== facts) {
+    const scoped = hasDataScope(scopes);
+    const allowed = scoped ? facts.filter((row) => withinScope(row, scopes)) : facts;
+    const prepared = prepareOrderAnalysis(allowed, message.scope, message.onlyRussia !== false);
+    const visibleShopKeys = scoped ? [...new Set(allowed.map((row) => text(row.shopKey)).filter(Boolean))] : null;
+    const indexed = prepared.sourceRows.every((row) => /^\d{4}-\d{2}-\d{2}$/.test(row.orderDate));
+    lastOrderScope = { key, facts, prepared, indexed, visibleShopKeys, count: allowed.length };
+  }
+  const { prepared, indexed, visibleShopKeys, count } = lastOrderScope;
+  const { sourceRows } = prepared;
+  const from = text(message.filters?.dateFrom);
+  const to = text(message.filters?.dateTo);
+  const start = indexed && from ? lowerBound(sourceRows, from) : 0;
+  const end = indexed && to ? upperBound(sourceRows, to) : sourceRows.length;
   const payload = buildOrderAnalysisFromFacts({
-    facts: scopedFacts,
+    prepared: { ...prepared, sourceRows: sourceRows.slice(start, end) },
     filters: message.filters || {},
     onlyRussia: message.onlyRussia !== false,
     scope: message.scope || "",
@@ -111,7 +124,8 @@ function queryOrderAnalysis(message) {
     payload,
     visibleShopKeys,
     workerQueryDurationMs: Date.now() - startedAt,
-    scannedFactCount: scopedFacts.length,
+    scannedFactCount: count,
+    rangedFactCount: Math.max(0, end - start),
   };
 }
 
@@ -168,14 +182,25 @@ function queryShopDailyOrders(message) {
   };
 }
 
-// 分区缓存：key -> { hash, rows }。刷新时只重新读取哈希变化的分区。
-const partitionCache = new Map();
+// One order can span dates, so the partition key alone cannot order the rows.
+let partitionCache = new Map();
+let partitionRows;
+
+function groupByDate(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    const date = text(row.orderDate);
+    if (!groups.has(date)) groups.set(date, []);
+    groups.get(date).push(row);
+  }
+  return groups;
+}
 
 function loadPartitions(partitionDir) {
   const startedAt = Date.now();
   const index = readPartitionIndex(partitionDir);
   const entries = Object.entries(index.partitions || {});
-  if (!entries.length) throw new Error("经营分析分区尚未生成，请稍后重试。");
+  if (!entries.length && !(index.updatedAt && index.staticHash && !Array.isArray(index.partitions))) throw new Error("经营分析分区尚未生成，请稍后重试。");
   let reloaded = 0;
   const next = new Map();
   for (const [key, meta] of entries) {
@@ -185,15 +210,32 @@ function loadPartitions(partitionDir) {
       next.set(key, cached);
       continue;
     }
-    next.set(key, { hash, rows: readPartitionRows(partitionDir, key, hash) });
+    next.set(key, { hash, groups: groupByDate(readPartitionRows(partitionDir, key, hash)) });
     reloaded += 1;
   }
-  partitionCache.clear();
-  for (const [key, value] of next) partitionCache.set(key, value);
-  const rows = [];
-  for (const value of partitionCache.values()) for (const row of value.rows) rows.push(row);
-  rows.sort((left, right) => text(left.orderDate).localeCompare(text(right.orderDate)));
-  return { rows, stats: { partitionCount: entries.length, reloadedPartitionCount: reloaded, durationMs: Date.now() - startedAt } };
+  const previousKeys = [...partitionCache.keys()];
+  const unchanged = partitionRows && !reloaded && next.size === partitionCache.size &&
+    entries.every(([key], index) => key === previousKeys[index]);
+  if (!unchanged) {
+    // Keep stable partition and line order within each date. Only sort distinct dates.
+    const dates = new Map();
+    for (const { groups } of next.values()) {
+      for (const [date, batch] of groups) {
+        if (!dates.has(date)) dates.set(date, []);
+        dates.get(date).push(batch);
+      }
+    }
+    const rows = [];
+    for (const date of [...dates.keys()].sort()) {
+      for (const batch of dates.get(date)) for (const row of batch) rows.push(row);
+    }
+    partitionCache = next;
+    partitionRows = rows;
+  }
+  return { rows: partitionRows, stats: {
+    partitionCount: entries.length, reloadedPartitionCount: reloaded,
+    reusedDateIndex: Boolean(unchanged), durationMs: Date.now() - startedAt,
+  } };
 }
 
 function initialize(message = {}) {
@@ -208,10 +250,11 @@ function initialize(message = {}) {
     }
     initialFacts = Array.isArray(snapshot.facts) ? snapshot.facts : [];
   }
+  lastOrderScope = undefined;
   dataVersion = text(message.dataVersion);
   facts = initialFacts || [];
   dailyVisibleShopCache.clear();
-  facts.sort((left, right) => text(left.orderDate).localeCompare(text(right.orderDate)));
+  if (!message.partitionDir || Array.isArray(message.facts)) facts.sort((left, right) => text(left.orderDate).localeCompare(text(right.orderDate)));
   exchangeRates = Array.isArray(message.exchangeRates) ? message.exchangeRates : [];
   packagingFeeRules = Array.isArray(message.packagingFeeRules) ? message.packagingFeeRules : [];
   parentPort.postMessage({ type: "ready", dataVersion, factCount: facts.length });
@@ -239,6 +282,7 @@ parentPort.on("message", (message = {}) => {
       } catch {
         loaded = loadPartitions(message.partitionDir);
       }
+      lastOrderScope = undefined;
       facts = loaded.rows;
       dailyVisibleShopCache.clear();
       dataVersion = text(message.dataVersion);

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import initSqlJs from "sql.js";
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initPerformanceAnalyticsStore } from "../server/performance-analytics-db.js";
@@ -173,6 +174,43 @@ const cancelled = reconcileMiaoshouPerformance({
 assert.equal(cancelled.reconciliation.activationEligible, false);
 assert.equal(cancelled.reconciliation.cancelledOutboundOrders, 1);
 
+// A known zero and an absent fee must not collapse into one value.
+function withFees(fields) {
+  const copy = structuredClone(packagePayload);
+  const info = copy.data.orderPackageList[0].orderInfo;
+  delete info.actualShippingCost;
+  delete info.commissionFee;
+  Object.assign(info, fields);
+  return normalizeMiaoshouPackages(copy);
+}
+const zeroFees = withFees({ commissionFee: "0", actualShippingCost: 0, estimatedShippingFee: 9 });
+const absentFees = withFees({ commissionFee: "", actualShippingCost: null });
+function allocatedFees(source) {
+  return reconcileMiaoshouPerformance({
+    facts, orders: source.orders, items: source.items, returns, requestedSource: "miaoshou",
+    syncState: { status: "success", lastSuccessAt: "2026-08-04T00:00:00.000Z" },
+  }).facts;
+}
+assert.ok(allocatedFees(zeroFees).every(row => row.miaoshouLogisticsAmount === 0 && row.miaoshouCommissionAmount === 0));
+assert.ok(allocatedFees(absentFees).every(row => row.miaoshouLogisticsAmount === null && row.miaoshouCommissionAmount === null));
+const input = {
+  products: { catalog: ["SKU-A", "SKU-B"].map(sku => ({ sku, country: "ID", directCostPrice: 1, directCostCurrency: "CNY" })) },
+  exchangeRates: ["IDR", "CNY"].map(currency => ({ currency, effectiveDate: "2026-01-01", rateToCny: 1 })),
+  filters: { dateFrom: "2026-08-01", dateTo: "2026-08-01" },
+};
+for (const source of [zeroFees, absentFees]) {
+  const rows = allocatedFees(source);
+  const expected = source === zeroFees ? rows.length : 0;
+  const materializedFacts = materializePerformanceFacts({ ...input, facts: rows });
+  for (const payload of [buildPerformanceAnalyticsPayload({ ...input, facts: rows }),
+    buildPerformanceAnalyticsPayload({ ...input, materializedFacts })]) {
+    assert.equal(payload.totals.profitCoveredLines, rows.length);
+    assert.equal(payload.totals.contributionCoveredLines, expected);
+    assert.equal(payload.quality.missingTransactionFeeLines, rows.length - expected);
+    assert.equal(payload.totals.contributionSalesCny, expected ? 90 : 0);
+  }
+}
+
 const temporaryDirectory = mkdtempSync(join(tmpdir(), "tongzhou-miaoshou-performance-"));
 try {
   const dbPath = join(temporaryDirectory, "analytics.sqlite");
@@ -214,6 +252,36 @@ try {
   assert.equal(snapshot.returns[0].refundAmount, 10);
   assert.equal(snapshot.cancellations[0].finalized, true);
   assert.equal(reopened.getMiaoshouPerformanceSyncState().status, "success");
+
+  const feePath = join(temporaryDirectory, "fee-roundtrip.sqlite");
+  const feeStore = await initPerformanceAnalyticsStore(feePath);
+  feeStore.upsertMiaoshouPerformance({ orders: [
+    { ...zeroFees.orders[0], identity: "zero", platformOrderSn: "zero" }, { ...absentFees.orders[0], identity: "missing", platformOrderSn: "missing" },
+  ] });
+  feeStore.flush();
+  const stored = (await initPerformanceAnalyticsStore(feePath)).listMiaoshouPerformance().orders;
+  assert.equal(stored.find(row => row.identity === "zero").actualShippingCost, 0);
+  assert.equal(stored.find(row => row.identity === "zero").commissionFee, 0);
+  assert.equal(stored.find(row => row.identity === "missing").actualShippingCost, null);
+  assert.equal(stored.find(row => row.identity === "missing").commissionFee, null);
+  // Simulate the previous schema where an absent fee was persisted as zero.
+  const SQL = await initSqlJs();
+  const legacy = new SQL.Database(readFileSync(feePath));
+  legacy.run("ALTER TABLE miaoshou_performance_orders DROP COLUMN fee_mask");
+  legacy.run("PRAGMA user_version = 4");
+  const legacyPath = join(temporaryDirectory, "legacy.sqlite");
+  writeFileSync(legacyPath, legacy.export());
+  legacy.close();
+  const upgraded = await initPerformanceAnalyticsStore(legacyPath);
+  const oldFree = upgraded.listMiaoshouPerformance().orders.find(order => order.identity === "zero");
+  assert.equal(oldFree.commissionFee, null);
+  assert.equal(oldFree.actualShippingCost, null);
+  assert.equal(oldFree.estimatedShippingFee, 9);
+  upgraded.upsertMiaoshouPerformance({ orders: [{ ...zeroFees.orders[0], identity: "zero", platformOrderSn: "zero" }] });
+  upgraded.flush();
+  const verified = (await initPerformanceAnalyticsStore(legacyPath)).listMiaoshouPerformance().orders;
+  assert.equal(verified.find(order => order.identity === "zero").commissionFee, 0);
+  assert.equal(verified.find(order => order.identity === "missing").commissionFee, null);
 
   const calls = { packages: 0, returns: 0, cancellations: 0 };
   const inputs = { packages: [], returns: [], cancellations: [] };

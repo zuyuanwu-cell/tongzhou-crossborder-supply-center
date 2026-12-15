@@ -126,6 +126,10 @@ const materializedPayload = buildPerformanceAnalyticsPayload({
 });
 assert.deepEqual(materializedPayload.totals, payload.totals);
 assert.deepEqual(materializedPayload.quality, payload.quality);
+assert.deepEqual(materializedPayload.profitReview, payload.profitReview);
+assert.equal(payload.profitReview.affected, 3);
+assert.equal(payload.profitReview.reasons.find(r => r.reason === "毛利亏损").items[0].loss, 25.8);
+assert.equal(payload.profitReview.reasons.find(r => r.reason === "缺产品成本").lines, 2);
 assert.equal(payload.totals.salesCny, 175.5);
 assert.equal(payload.totals.productCostCny, 28.4);
 assert.equal(payload.totals.packagingFeeCny, 9.8);
@@ -261,6 +265,8 @@ assert.equal(missingRevenueCostPayload.totals.profitSalesCny, 0);
 assert.equal(missingRevenueCostPayload.totals.profitCogsCny, 0);
 assert.equal(missingRevenueCostPayload.totals.estimatedProfitCny, 0);
 assert.equal(missingRevenueCostPayload.quality.invalidSalesAmountLines, 1);
+assert.equal(missingRevenueCostPayload.profitReview.affected, 1);
+assert.equal(missingRevenueCostPayload.profitReview.reasons.length, 2);
 
 const multiLineOrderPayload = buildPerformanceAnalyticsPayload({
   facts: [

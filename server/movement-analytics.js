@@ -1,3 +1,7 @@
+import { collectIssue } from "./movement-review.js";
+import { leadTimeDays, statusFor, suggestionFor } from "../shared/movement-rules.js";
+import { safeTimezone } from "./date-time.js";
+
 function firstText(...values) {
   return values.find((value) => typeof value === "string" && value.trim())?.trim() || "";
 }
@@ -23,12 +27,37 @@ function normalizeCountryName(country) {
   return value;
 }
 
-function dateKey(value) {
-  const literalDate = firstText(value).match(/^(\d{4}-\d{2}-\d{2})/);
-  if (literalDate) return literalDate[1];
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toISOString().slice(0, 10);
+// Build the calendar once per snapshot, not once per SKU or order.
+export function movementCalendar(todayKey, timezone) {
+  const formatter = new Intl.DateTimeFormat("sv-SE", { timeZone: safeTimezone(timezone) });
+  const dates = Array.from({ length: 90 }, (_, i) => shiftDateKey(todayKey, -i));
+  const ages = new Map(dates.map((day, age) => [day, age]));
+  const trendDays = dates.slice(0, 30).reverse();
+  const cache = new Map();
+  const validDates = new Map();
+  function dayOf(value) {
+    if (!value) return "";
+    const source = String(value).trim();
+    if (/^\d{4}-\d{2}-\d{2}(?:$|[ T])/.test(source)) {
+      const date = source.slice(0, 10);
+      let valid = validDates.get(date);
+      if (valid === undefined) {
+        const time = Date.parse(date);
+        valid = Number.isFinite(time) && new Date(time).toISOString().startsWith(date);
+        if (validDates.size < 4096) validDates.set(date, valid);
+      }
+      if (!valid) return "";
+      if (!/(?:Z|[+-]\d{2}:?\d{2})$/i.test(source)) {
+        return source.length === 10 || Number.isFinite(Date.parse(source)) ? date : "";
+      }
+    }
+    if (cache.has(source)) return cache.get(source);
+    const time = new Date(value);
+    const day = Number.isFinite(time.getTime()) ? formatter.format(time) : "";
+    if (cache.size < 4096) cache.set(source, day);
+    return day;
+  }
+  return { ages, dayOf, trend: (sales) => trendDays.map((day) => sales[day] || 0) };
 }
 
 function localDateKey(date = new Date()) {
@@ -59,33 +88,6 @@ function daysBetween(from, to) {
   return Math.floor((end.getTime() - start.getTime()) / 86400000);
 }
 
-function leadTimeDays(country) {
-  const normalized = normalizeCountryName(country);
-  if (/俄罗斯/.test(normalized)) return 55;
-  if (/印度尼西亚/.test(normalized)) return 35;
-  if (/马来西亚|越南/.test(normalized)) return 30;
-  return 35;
-}
-
-function statusFor({ availableQty, sales7, sales30, sales90, dailyWeighted, daysCover, leadDays }) {
-  if (availableQty <= 0 && (sales7 > 0 || sales30 > 0 || sales90 > 0)) return "缺货";
-  if (dailyWeighted > 0 && daysCover <= leadDays + 10) return "补货预警";
-  if (availableQty > 0 && sales30 === 0) return "滞销";
-  if (availableQty > 0 && sales90 <= 2) return "滞销";
-  if (dailyWeighted > 0 && daysCover > 90) return "慢销";
-  if (sales90 === 0 && availableQty <= 0) return "无动销数据";
-  return "健康";
-}
-
-function suggestionFor(status, item) {
-  if (status === "缺货") return "立即核查库存，确认是否有在途或可调拨库存。";
-  if (status === "补货预警") return `建议按 ${item.targetCoverDays} 天覆盖量安排补货，参考补货量 ${item.replenishQty}。`;
-  if (status === "慢销") return "库存覆盖过高，建议暂停补货并评估促销或调价。";
-  if (status === "滞销") return "近 30 天动销不足，建议检查渠道曝光、价格和是否清仓。";
-  if (status === "无动销数据") return "暂无订单出库数据，先确认订单接口或 SKU 映射。";
-  return "库存和销量处于可控区间。";
-}
-
 function buildProductKeys(product) {
   const country = normalizeCountryName(product.country);
   const sku = firstText(product.sku);
@@ -107,7 +109,7 @@ function inventoryKeys(item) {
     normalizedCountrySku || (country && sku ? `${country}-${sku}` : ""),
     country && sku ? `${country}-${sku}` : "",
     country && sku && !sku.startsWith("TZKJ-") ? `${country}-TZKJ-${skuSuffix(sku)}` : "",
-    sku,
+    !country ? sku : "",
   ].filter(Boolean);
 }
 
@@ -214,11 +216,11 @@ function addYesterdayWarehouseEvidence(target, record, field, quantity) {
   row[field] += firstNumber(quantity);
 }
 
-function salesWindows(dailySales, todayKey) {
+function salesWindows(dailySales, ages) {
   const windows = { sales3: 0, sales7: 0, sales15: 0, sales30: 0, sales60: 0, sales90: 0 };
   for (const [day, quantity] of Object.entries(dailySales)) {
-    const age = daysBetween(day, todayKey);
-    if (age < 0 || age >= 90) continue;
+    const age = ages.get(day);
+    if (age === undefined) continue;
     if (age < 3) windows.sales3 += quantity;
     if (age < 7) windows.sales7 += quantity;
     if (age < 15) windows.sales15 += quantity;
@@ -229,17 +231,9 @@ function salesWindows(dailySales, todayKey) {
   return windows;
 }
 
-function sparklineFromDaily(dailySales, todayKey) {
-  return Array.from({ length: 30 }, (_, index) => {
-    const date = new Date(`${todayKey}T00:00:00.000Z`);
-    date.setUTCDate(date.getUTCDate() - (29 - index));
-    const key = date.toISOString().slice(0, 10);
-    return dailySales[key] || 0;
-  });
-}
-
 export function buildMovementPayload(productPayload, warehousePayload, ordersPayload = {}, options = {}) {
   const todayKey = firstText(options.todayKey, localDateKey());
+  const calendar = movementCalendar(todayKey, options.timezone);
   const evidenceDate = firstText(options.evidenceDate, shiftDateKey(todayKey, -1));
   const yesterdaySnapshot = options.yesterdaySnapshot?.date === evidenceDate ? options.yesterdaySnapshot : null;
   const orderSyncDateKey = firstText(
@@ -311,7 +305,8 @@ export function buildMovementPayload(productPayload, warehousePayload, ordersPay
 
   for (const inventory of warehousePayload.inventory || []) {
     const keys = inventoryKeys(inventory);
-    let item = keys.map((key) => itemsByKey.get(key)).find(Boolean);
+    const country = normalizeCountryName(inventory.country);
+    let item = keys.map((key) => itemsByKey.get(key)).find((entry) => entry && (!country || entry.country === country));
     if (!item) {
       const base = keys.map((key) => baseByKey.get(key)).find(Boolean);
       const imageUrl = firstText(base?.imageUrl) || keys.map((key) => imageByKey.get(key)).find(Boolean) || "";
@@ -346,37 +341,55 @@ export function buildMovementPayload(productPayload, warehousePayload, ordersPay
     const identity = `${normalizeCountryName(inventory.country) || item.country}-${firstText(inventory.sku, inventory.countrySku)}`;
     addSkuCandidate(inventory.sku, item, identity);
     addSkuCandidate(inventory.countrySku, item, identity);
-    if (item.source === "warehouse_only") addInventory(item, inventory);
+    if (item.source === "warehouse_only") {
+      addInventory(item, inventory);
+      if (options.reviewInventory) collectIssue(options.reviewGroups, "catalog", inventory,
+        firstText(item.sku, item.countrySku), item.country, firstNumber(inventory.availableQty));
+    }
   }
 
-  const ageByDay = new Map();
+  const attribution = { unmatchedRows: 0, unmatchedQty: 0, countryConflicts: 0, invalidDates: 0 };
   for (const order of ordersPayload.orders || []) {
     const sku = firstText(order.sku);
     const country = normalizeCountryName(order.country);
-    const day = dateKey(order.shippedAt || order.createdAt);
-    if (!sku || !day) continue;
-    const keys = [
-      country && sku ? `${country}-${sku}` : "",
-      country && sku ? `${country}-TZKJ-${skuSuffix(sku)}` : "",
-      !country ? sku : "",
-    ].filter(Boolean);
-    const item = keys.map((key) => itemsByKey.get(key)).find(Boolean) || uniqueSkuCandidate(sku);
-    if (!item) continue;
+    const day = calendar.dayOf(order.shippedAt || order.createdAt);
     const quantity = firstNumber(order.quantity);
+    if (!day) {
+      attribution.invalidDates++;
+      collectIssue(options.reviewGroups, "date", order, sku, country, quantity);
+      continue;
+    }
+    const item = !sku ? null : country
+      ? itemsByKey.get(`${country}-${sku}`) || itemsByKey.get(`${country}-TZKJ-${skuSuffix(sku)}`)
+      : uniqueSkuCandidate(sku);
+    if (!item || (country && item.country !== country)) {
+      if (calendar.ages.has(day)) {
+        attribution.unmatchedRows++;
+        attribution.unmatchedQty += quantity;
+        const candidates = itemsBySku.get(sku.toLowerCase());
+        const conflict = country && candidates?.size && ![...candidates.values()].some(entry => entry.country === country);
+        collectIssue(options.reviewGroups, !sku ? "missing" : conflict ? "conflict" : "unmatched",
+          order, sku, country, quantity, day, candidates);
+        if (conflict) {
+          attribution.countryConflicts++;
+          for (const candidate of candidates.values()) candidate.dataGap ||= "country_conflict";
+        }
+      }
+      continue;
+    }
     item.dailySales[day] = (item.dailySales[day] || 0) + quantity;
     if (day === evidenceDate) {
       item.yesterdayOutboundQty += quantity;
       addYesterdayWarehouseEvidence(item, order, "yesterdayOutboundQty", quantity);
     }
-    if (!ageByDay.has(day)) ageByDay.set(day, daysBetween(day, todayKey));
-    const age = ageByDay.get(day);
-    if (age >= 0 && age < 90) addWarehouseSale(item, order, day);
+    if (calendar.ages.has(day)) addWarehouseSale(item, order, day);
   }
 
   if (yesterdaySnapshot) {
     for (const row of yesterdaySnapshot.rows || []) {
       const keys = inventoryKeys(row);
-      const item = keys.map((key) => itemsByKey.get(key)).find(Boolean) || uniqueSkuCandidate(row.sku);
+      const country = normalizeCountryName(row.country);
+      const item = country ? keys.map((key) => itemsByKey.get(key)).find((entry) => entry?.country === country) : uniqueSkuCandidate(row.sku);
       if (!item) continue;
       const lockedQty = firstNumber(row.lockedQty);
       item.yesterdayReservedQty += lockedQty;
@@ -385,7 +398,7 @@ export function buildMovementPayload(productPayload, warehousePayload, ordersPay
   }
 
   const items = baseItems.map((item) => {
-    const windows = salesWindows(item.dailySales, todayKey);
+    const windows = salesWindows(item.dailySales, calendar.ages);
     const avgDaily3 = windows.sales3 / 3;
     const avgDaily7 = windows.sales7 / 7;
     const avgDaily30 = windows.sales30 / 30;
@@ -460,10 +473,10 @@ export function buildMovementPayload(productPayload, warehousePayload, ordersPay
         formula: "7日均销×50% + 30日均销×30% + 90日均销×20%",
         includesInTransit: false,
       },
-      trend30: sparklineFromDaily(item.dailySales, todayKey),
+      trend30: calendar.trend(item.dailySales),
       salesWarehouseBreakdown: item.salesWarehouseBreakdown
         .map((row) => {
-          const warehouseWindows = salesWindows(row.dailySales || {}, todayKey);
+          const warehouseWindows = salesWindows(row.dailySales || {}, calendar.ages);
           const warehouseAvgDaily3 = warehouseWindows.sales3 / 3;
           const warehouseAvgDaily7 = warehouseWindows.sales7 / 7;
           const warehouseAvgDaily30 = warehouseWindows.sales30 / 30;
@@ -478,7 +491,7 @@ export function buildMovementPayload(productPayload, warehousePayload, ordersPay
             avgDaily30: warehouseAvgDaily30,
             avgDaily90: warehouseAvgDaily90,
             dailyWeighted: warehouseDailyWeighted,
-            trend30: sparklineFromDaily(row.dailySales || {}, todayKey),
+            trend30: calendar.trend(row.dailySales || {}),
           };
         })
         .sort((a, b) => b.sales90 - a.sales90),
@@ -501,6 +514,7 @@ export function buildMovementPayload(productPayload, warehousePayload, ordersPay
       reservedAvailable: yesterdayReservedAvailable,
       reservedSnapshotAt: yesterdaySnapshot?.capturedAt || "",
     },
+    attribution,
     orderDataAvailable: Boolean(ordersPayload.syncedAt && (ordersPayload.orders || []).length),
     orderDataComplete: Boolean(ordersPayload.syncedAt)
       && !ordersIncomplete,
@@ -605,8 +619,9 @@ function movementDiagnosticGuidance(row) {
   };
 }
 
-export function buildMovementDiagnostics(productPayload, warehousePayload, ordersPayload = {}, warehouses = []) {
-  const todayKey = localDateKey();
+export function buildMovementDiagnostics(productPayload, warehousePayload, ordersPayload = {}, warehouses = [], options = {}) {
+  const todayKey = options.todayKey || localDateKey();
+  const calendar = movementCalendar(todayKey, options.timezone);
   const itemsByKey = new Set();
   const skuCandidates = new Map();
   const registerSku = (sku, identity) => {
@@ -624,7 +639,7 @@ export function buildMovementDiagnostics(productPayload, warehousePayload, order
     registerSku(product.countrySku, identity);
   }
   for (const inventory of warehousePayload.inventory || []) {
-    const identity = `${inventory.warehouseId || ""}-${firstText(inventory.sku, inventory.countrySku)}`;
+    const identity = `${normalizeCountryName(inventory.country)}-${firstText(inventory.sku, inventory.countrySku)}`;
     for (const key of inventoryKeys(inventory)) itemsByKey.add(key);
     registerSku(inventory.sku, identity);
     registerSku(inventory.countrySku, identity);
@@ -725,7 +740,6 @@ export function buildMovementDiagnostics(productPayload, warehousePayload, order
     recordSkuWindowRow(unmatchedSkuByWarehouse, row, order, sku, day, null);
   };
 
-  const ageByDay = new Map();
   for (const order of ordersPayload.orders || []) {
     const row = ensureRow(order.warehouseId, order);
     row.orderRows += 1;
@@ -754,9 +768,8 @@ export function buildMovementDiagnostics(productPayload, warehousePayload, order
     skuSet.add(sku.toLowerCase());
     orderSkuByWarehouse.set(row.warehouseId, skuSet);
 
-    const day = dateKey(order.shippedAt || order.createdAt);
-    if (!ageByDay.has(day)) ageByDay.set(day, day ? daysBetween(day, todayKey) : Number.POSITIVE_INFINITY);
-    const age = ageByDay.get(day);
+    const day = calendar.dayOf(order.shippedAt || order.createdAt);
+    const age = calendar.ages.get(day) ?? (day ? daysBetween(day, todayKey) : Number.POSITIVE_INFINITY);
     if (!day || age < 0 || age >= 90) {
       row.outOfWindowOrderRows += 1;
       recordSkuWindowRow(outOfWindowSkuByWarehouse, row, order, sku, day, age);
@@ -770,8 +783,8 @@ export function buildMovementDiagnostics(productPayload, warehousePayload, order
       country && sku ? `${country}-TZKJ-${skuSuffix(sku)}` : "",
       !country ? sku : "",
     ].filter(Boolean);
-    const directMatched = keys.some((key) => itemsByKey.has(key));
-    const fallbackMatched = !directMatched && (skuCandidates.get(sku.toLowerCase())?.size === 1);
+    const directMatched = Boolean(country) && keys.some((key) => itemsByKey.has(key));
+    const fallbackMatched = !country && !directMatched && (skuCandidates.get(sku.toLowerCase())?.size === 1);
     if (directMatched || fallbackMatched) {
       row.matchedOrderRows += 1;
       if (fallbackMatched) row.skuFallbackMatchedRows += 1;

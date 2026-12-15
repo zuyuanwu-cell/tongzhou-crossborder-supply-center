@@ -28,6 +28,10 @@ import { buildProductionTimelines } from "./production-timeline.js";
 import { sampleCatalogRecords, sampleProductBaseRecords } from "./sample-data.js";
 import { JIANYUN_FORMS } from "./field-mapping.js";
 import { WAREHOUSE_CONNECTIONS, WMS_PROVIDERS } from "./warehouse-config.js";
+import { canReview, createReviewStore, reviewTeam } from "./review-tasks.js";
+import { attachReview, reviewPage, reviewIndex } from "./movement-review.js";
+import { movementPage, movementExport } from "../shared/movement-page.js";
+import { runMovementQuery } from "./movement-query.js";
 import { buildMovementDiagnostics, buildMovementPayload } from "./movement-analytics.js";
 import { buildMovementSnapshotRows, movementSnapshotTotals } from "./movement-snapshot.js";
 import { excludeMovementWarehouses, isExcludedWarehouseRecord, projectMovementPayload, resolveExcludedWarehouseIdentifiers, scopeMovementSources } from "./movement-access.js";
@@ -120,7 +124,7 @@ import { createExchangeRateSyncService } from "./exchange-rate-sync.js";
 import { applyShopDirectoryProfile, buildShopDirectory, normalizeShopDirectorySettings, normalizeShopUrl, resolveShopScope, summarizeShopOrders } from "./shop-directory.js";
 import { changeUserShopAccess, describeUserShopAccess } from "./user-shop-access.js";
 import { containsQuestionMarkEncodingDamage, decodeShopDirectoryCsv, parseShopDirectoryCsv } from "./shop-directory-file.js";
-import { buildDashboardMarketSnapshot, buildWarehouseDataState, summarizeDataHealth, summarizeOrderAmounts } from "./dashboard-summary.js";
+import { buildDashboardMarketSnapshot, buildWarehouseDataState, summarizeDataHealth, createDashboardRollup, compactDashboard } from "./dashboard-summary.js";
 import { replaceWarehouseOrderRows, selectWarehouseOrderSnapshot } from "./order-cache-policy.js";
 import { recoverInterruptedOrderSyncJobs } from "./order-sync-job-state.js";
 import { withTransientRetry } from "./transient-retry.js";
@@ -189,6 +193,18 @@ const warehouseRentSyncIds = new Set(String(process.env.WMS_RENT_SYNC_WAREHOUSE_
 const warehouseRentCodes = new Map(String(process.env.WMS_RENT_WAREHOUSE_CODES || "").split(",")
   .map((binding) => binding.split("=").map((part) => part.trim()))
   .filter(([id, code, extra]) => id && /^[A-Za-z0-9_-]+$/.test(code || "") && extra === undefined));
+const reviewStore = createReviewStore(resolve(cacheDir, "movement-review"));
+const reviewProof = new WeakMap();
+function currentReviewTeam(req, auth, payload, writing = false) {
+  const current = getAuth(req);
+  const accessChanged = movementAccessKey(current) !== movementAccessKey(auth);
+  if (!canReview(current.user) || current.user.id !== auth.user.id || accessChanged ||
+      (writing && (payload.riskSnapshot?.cached || reviewProof.get(payload) !== derivedResponseKey("movement-review", current)))) {
+    throw Object.assign(new Error("数据或权限已变化，请刷新清单。"), { statusCode: 409 });
+  }
+  return reviewTeam(current.user, current.role === "admin" ? cachedUsers.users.map(publicAccessUser) : []);
+}
+
 const distDir = resolve(process.cwd(), "dist");
 const productCachePath = resolve(cacheDir, "products.json");
 const warehouseCachePath = resolve(cacheDir, "warehouse-sync.json");
@@ -981,6 +997,7 @@ function derivedResponseKey(kind, auth = directAuth) {
   return JSON.stringify({
     kind,
     revision: derivedDataRevision,
+    businessDay: kind === "dashboard" ? dateKeyInTimezone(new Date(), inventorySnapshotTimezone) : kind.startsWith("movement") ? dateKeyInTimezone(new Date(), movementHistoryTimezone) : undefined,
     role: accessUser.role || auth.role || "anonymous",
     permissions: [...(accessUser.permissions || [])].sort(),
     scopes: normalizeDataScopes(accessUser.dataScopes),
@@ -2339,6 +2356,9 @@ function buildOperatingSummaryMarkdown(options = {}) {
   const summary = buildDashboardSummary(directAuth);
   const stockup = buildCurrentStockupPayload({ notify: false, reason: "operating_summary" });
   const counts = summary.counts || {};
+  const sales = counts.salesAmount90Display;
+  const salesText = sales?.amountsByCurrency?.map(({ currency, amount }) =>
+    `${currency} ${amount.toLocaleString("zh-CN", { maximumFractionDigits: 2 })}`).join(" / ") || "待核对";
   const stockupCounts = stockup.counts || {};
   const failedWarehouses = summary.sync?.failedWarehouses || [];
   const diagnosticIssues = (summary.movementDiagnostics || []).filter((item) => !item.ok || item.failed || item.running);
@@ -2357,8 +2377,8 @@ function buildOperatingSummaryMarkdown(options = {}) {
     [
       "**核心指标**",
       `- 可售库存：${wecomNumber(counts.totalInventory)}`,
-      `- 今日出库订单：${wecomNumber(counts.todayOrders)}`,
-      `- 90 天出库明细：${wecomNumber(counts.orderCount90)}，销售金额 ${wecomNumber(counts.salesAmount90)}`,
+      `- 今日出库明细：${wecomNumber(counts.todayOrders)} 行`,
+      `- 90 天出库明细：${wecomNumber(counts.orderCount90)}，销售金额 ${salesText}${sales?.excludedLines ? `（${sales.excludedLines} 行未纳入）` : ""}`,
       `- 动销风险 SKU：${wecomNumber(counts.riskSku)}（缺货 ${wecomNumber(counts.stockout)} / 补货 ${wecomNumber(counts.replenish)} / 慢销 ${wecomNumber(counts.slow)} / 滞销 ${wecomNumber(counts.stagnant)}）`,
     ].join("\n"),
     [
@@ -6194,9 +6214,16 @@ function scopeOrderSyncJob(job, scoped) {
 }
 
 const readMovementRiskCache = createMovementRiskCache();
+function movementAccessKey(auth) {
+  const { revision, ...access } = JSON.parse(derivedResponseKey("movement-review", auth));
+  return JSON.stringify(access);
+}
 
-async function movementRiskResponse(auth, diagnostics = false) {
+async function movementRiskResponse(auth, diagnostics = false, reviewRequested = false) {
   const user = auth?.user || directAuth.user;
+  const includeReview = !diagnostics && reviewRequested && canReview(user);
+  const reviewInventory = includeReview && hasPermission(user, "movement_inventory");
+  const proof = derivedResponseKey("movement-review", auth);
   const dataScopes = normalizeDataScopes(user.dataScopes);
   const excludedWarehouseIds = stockupExcludedWarehouseIds();
   const todayKey = dateKeyInTimezone(new Date(), movementHistoryTimezone);
@@ -6214,13 +6241,13 @@ async function movementRiskResponse(auth, diagnostics = false) {
   const products = cachedProducts;
   const warehouse = cachedWarehouseSync;
   const revision = [movementOrderFileRevision, products, warehouse, todayKey, capturedAt];
-  const key = JSON.stringify([diagnostics, dataScopes, connections, [...excludedIdentifiers].sort()]);
+  const key = JSON.stringify([diagnostics, includeReview, reviewInventory, dataScopes, connections, [...excludedIdentifiers].sort()]);
   const response = await readMovementRiskCache(key, revision, () => {
     const snapshot = capturedAt ? movementHistoryStore.getLatestSnapshot(snapshotFilters) : null;
     return {
       orderCachePath, products, warehouse, connections, dataScopes, excludedWarehouseIds, diagnostics,
       options: {
-        todayKey, evidenceDate, timezone: movementHistoryTimezone,
+        todayKey, evidenceDate, timezone: movementHistoryTimezone, includeReview, reviewInventory,
         yesterdaySnapshot: snapshot ? {
           ...snapshot,
           rows: filterMovementHistoryRows(snapshot.rows || [], {}, user, { applyStockupExclusions: true }),
@@ -6231,13 +6258,35 @@ async function movementRiskResponse(auth, diagnostics = false) {
   if (diagnostics) return { ok: true, warehouseDiagnostics: response.payload.map((item) => ({
     ...item, providerName: providerName(item.providerId), latestOrderSyncJob: orderSyncJobWarehouseDigest(latestJob, item.warehouseId),
   })) };
+  const { reviewGroups, ...body } = response.payload;
+  const snapshotId = createHash("sha256").update(movementInstance)
+    .update(key).update(movementAccessKey(auth)).update(body.generatedAt).digest("hex");
   const payload = {
-    ...response.payload,
+    ...body,
+    snapshotId,
     filters: { excludedWarehouseIds },
     riskSnapshot: { cached: response.cached, refreshing: response.refreshing },
   };
   const decorated = movementSyncStatus(payload, { ...scoped, orders: { results: payload.orderSyncResults } }, latestJob, []);
-  return projectMovementPayload(decorated, user);
+  const projected = attachReview(projectMovementPayload(decorated, user), reviewGroups);
+  reviewProof.set(projected, proof);
+  return projected;
+}
+
+// Coalesce identical reads, and serialize distinct cold scopes to bound memory.
+const movementInstance = randomBytes(16).toString("hex");
+const movementReads = new Map();
+let movementQueue = Promise.resolve();
+function readDashboardMovement(auth) {
+  const key = derivedResponseKey("movement", auth);
+  const cached = cachedDerivedResponse(key);
+  if (cached) return cached;
+  if (movementReads.has(key)) return movementReads.get(key);
+  const task = movementQueue.then(() => movementResponsePayload(auth, { background: true }))
+    .finally(() => movementReads.delete(key));
+  movementReads.set(key, task);
+  movementQueue = task.catch(() => {});
+  return task;
 }
 
 function movementResponsePayload(auth = directAuth, options = {}) {
@@ -6263,32 +6312,45 @@ function movementResponsePayload(auth = directAuth, options = {}) {
   const evidenceDate = dateKeyInTimezone(new Date(Date.now() - 24 * 60 * 60 * 1000), movementHistoryTimezone);
   const yesterdaySnapshot = movementHistoryStore.getLatestSnapshot({ date: evidenceDate, timezone: movementHistoryTimezone });
   const orderSyncedAt = new Date(scoped.orders.syncedAt || "");
-  const payload = buildMovementPayload(scoped.products, scoped.warehouse, scoped.orders, {
+  const calculationOptions = {
+    reviewGroups: hasPermission(user, "movement_sync") && hasPermission(user, "movement_warehouse") ? new Map() : undefined,
+    reviewInventory: hasPermission(user, "movement_inventory"),
     todayKey,
+    timezone: movementHistoryTimezone,
     evidenceDate,
     orderSyncDateKey: Number.isNaN(orderSyncedAt.getTime()) ? "" : dateKeyInTimezone(orderSyncedAt, movementHistoryTimezone),
     yesterdaySnapshot: yesterdaySnapshot ? {
       ...yesterdaySnapshot,
       rows: filterMovementHistoryRows(yesterdaySnapshot.rows || [], {}, user, { applyStockupExclusions }),
     } : null,
-  });
+  };
+  const connections = scoped.connections.map((connection) => ({
+    id: connection.id,
+    name: connection.name,
+    country: connection.country,
+    providerId: connection.providerId,
+    hasCredentials: hasWarehouseCredentials(connection),
+  }));
+  const context = { scoped, user, applyStockupExclusions, cacheKey };
+  if (options.background && ((scoped.orders.orders?.length || 0) >= 10000 || (scoped.products.catalog?.length || 0) >= 1000)) {
+    return runMovementQuery({ products: scoped.products, warehouse: scoped.warehouse, orders: scoped.orders, connections, options: calculationOptions })
+      .then(({ payload, diagnostics, reviewGroups }) => {
+        if (cacheKey !== derivedResponseKey("movement", auth)) throw new Error("数据已更新，请重新读取库存风险。");
+        return finishMovementResponse(context, payload, diagnostics, reviewGroups);
+      });
+  }
+  const payload = buildMovementPayload(scoped.products, scoped.warehouse, scoped.orders, calculationOptions);
+  const diagnostics = buildMovementDiagnostics(scoped.products, scoped.warehouse, scoped.orders, connections, calculationOptions);
+  return finishMovementResponse(context, payload, diagnostics, calculationOptions.reviewGroups);
+}
+
+function finishMovementResponse({ scoped, user, applyStockupExclusions, cacheKey }, payload, diagnostics, reviewGroups) {
   payload.filters = {
     ...(payload.filters || {}),
     excludedWarehouseIds: applyStockupExclusions ? stockupExcludedWarehouseIds() : [],
   };
   const latestJob = scopeOrderSyncJob(latestOrderSyncJob(), scoped);
-  const warehouseDiagnostics = buildMovementDiagnostics(
-    scoped.products,
-    scoped.warehouse,
-    scoped.orders,
-    scoped.connections.map((connection) => ({
-      id: connection.id,
-      name: connection.name,
-      country: connection.country,
-      providerId: connection.providerId,
-      hasCredentials: hasWarehouseCredentials(connection),
-    })),
-  ).map((item) => ({
+  const warehouseDiagnostics = diagnostics.map((item) => ({
     ...item,
     providerName: providerName(item.providerId),
     latestOrderSyncJob: orderSyncJobWarehouseDigest(latestJob, item.warehouseId),
@@ -6362,7 +6424,43 @@ function movementSyncStatus(payload, scoped, latestJob, warehouseDiagnostics) {
   };
 }
 
-function buildDashboardSummary(auth) {
+function dashboardSources(auth) {
+  return scopeMovementSources({
+    products: cachedProducts, warehouse: cachedWarehouseSync, orders: cachedOrdersSync, connections: warehouseConnections,
+  }, auth.user || directAuth.user);
+}
+
+const dashboardReads = new Map();
+async function readDashboard(auth) {
+  const key = derivedResponseKey("dashboard", auth);
+  const cached = cachedDerivedResponse(key);
+  if (cached) return cached;
+  if (dashboardReads.has(key)) return dashboardReads.get(key);
+  const computeActivity = async () => {
+    const scoped = dashboardSources(auth);
+    const rollup = createDashboardRollup(dateKeyInTimezone(new Date(), inventorySnapshotTimezone), inventorySnapshotTimezone);
+    const orders = scoped.orders.orders;
+    for (let i = 0; i < orders.length; i++) {
+      if (i && i % 2000 === 0) await new Promise(resolve => setImmediate(resolve));
+      rollup.add(orders[i]);
+    }
+    return { scoped, totals: rollup.finish() };
+  };
+  const task = (async () => {
+    const [movement, activity] = await Promise.all([
+      hasPermission(auth, "movement") ? readDashboardMovement(auth) : null,
+      computeActivity(),
+    ]);
+    if (key !== derivedResponseKey("dashboard", auth)) {
+      throw Object.assign(new Error("经营数据已更新，请重新读取。"), { statusCode: 409 });
+    }
+    return buildDashboardSummary(auth, { ...activity, movement });
+  })().finally(() => dashboardReads.delete(key));
+  dashboardReads.set(key, task);
+  return task;
+}
+
+function buildDashboardSummary(auth, prepared) {
   const cacheKey = derivedResponseKey("dashboard", auth);
   const cached = cachedDerivedResponse(cacheKey);
   if (cached) return cached;
@@ -6370,22 +6468,18 @@ function buildDashboardSummary(auth) {
   const canViewOperations = hasPermission(auth, "dashboard");
   const canViewSync = hasPermission(auth, "movement_sync") || hasPermission(auth, "order_sync_run");
   const canViewInventory = hasPermission(auth, "inventory");
-  const movementPayload = hasPermission(auth, "movement") ? movementResponsePayload(auth) : null;
-  const scoped = scopeMovementSources({
-    products: cachedProducts,
-    warehouse: cachedWarehouseSync,
-    orders: cachedOrdersSync,
-    connections: warehouseConnections,
-  }, auth.user || directAuth.user);
+  const movementPayload = prepared ? prepared.movement : hasPermission(auth, "movement") ? movementResponsePayload(auth) : null;
+  const scoped = prepared?.scoped || dashboardSources(auth);
   const orderResults = scoped.orders.results || [];
   const warehouseResults = scoped.warehouse.results || [];
-  const visibleOrders = scoped.orders.orders || [];
   const visibleCatalog = products.catalog || [];
-  const orderCount90 = canViewOperations ? visibleOrders.length : 0;
-  const todayKey = dateKeyInTimezone(new Date(), inventorySnapshotTimezone);
-  const todayOrders = canViewOperations ? visibleOrders.filter((order) => String(order.shippedAt || order.createdAt || "").slice(0, 10) === todayKey) : [];
-  const salesAmount90 = canViewOperations ? visibleOrders.reduce((sum, order) => sum + numberOrZero(order.salesAmount), 0) : 0;
-  const salesSummary = canViewOperations ? summarizeOrderAmounts(visibleOrders) : summarizeOrderAmounts([]);
+  let totals = prepared?.totals;
+  if (!totals) {
+    const rollup = createDashboardRollup(dateKeyInTimezone(new Date(), inventorySnapshotTimezone), inventorySnapshotTimezone);
+    if (canViewOperations) for (const row of scoped.orders.orders) rollup.add(row);
+    totals = rollup.finish();
+  }
+  const { activity, amounts: salesSummary, lines90: orderCount90 } = totals;
   const warehouseDataStates = scoped.connections.map((connection) => {
     const inventoryResult = warehouseResults.find((item) => item.warehouseId === connection.id);
     const orderResult = canViewOperations ? orderResults.find((item) => item.warehouseId === connection.id) : null;
@@ -6397,11 +6491,25 @@ function buildDashboardSummary(auth) {
     });
   });
   const dataHealth = summarizeDataHealth(warehouseDataStates);
+  const generatedAt = new Date().toISOString();
+  const available = Boolean(cachedOrdersSync.syncedAt || cachedWarehouseSync.syncedAt || cachedProducts.syncedAt);
+  const previous = orderResults.some(row => row.usingPreviousSuccessfulData);
+  const linkedLines = scoped.connections.reduce((sum, connection) => sum + totals.warehouse(connection.id).month.lines, 0);
+  const complete = linkedLines === activity.daily.reduce((sum, day) => sum + day.lines, 0) &&
+    dataHealth.complete && cachedOrdersSync.syncedAt && cachedWarehouseSync.syncedAt &&
+    !previous && !activity.invalidDates;
   return cacheDerivedResponse(cacheKey, {
     ok: true,
-    generatedAt: new Date().toISOString(),
+    generatedAt, activity,
+    dataContext: {
+      generatedAt, effectiveAt: cachedOrdersSync.syncedAt || cachedWarehouseSync.syncedAt || cachedProducts.syncedAt || generatedAt,
+      timezone: inventorySnapshotTimezone, source: "derived", scopeKey: "dashboard",
+      scopeLabel: "授权范围 · " + inventorySnapshotTimezone, filters: {},
+      completeness: !available ? "unavailable" : complete ? "complete" : "partial",
+      coverage: { completed: dataHealth.completeCount, total: dataHealth.warehouseCount, unit: "warehouse" },
+      isEstimate: false, usingPreviousSuccess: previous,
+    },
     internal: canViewInternalCatalog(auth),
-    user: publicAccessUser(auth.user),
     marketSnapshot: buildDashboardMarketSnapshot(
       performanceAnalyticsStore.listExchangeRates(),
       performanceExchangeRateSync.status(),
@@ -6409,9 +6517,9 @@ function buildDashboardSummary(auth) {
     counts: {
       visibleCatalog: visibleCatalog.length,
       totalInventory: canViewInventory ? visibleCatalog.reduce((sum, product) => sum + numberOrZero(product.stockQty), 0) : 0,
-      todayOrders: todayOrders.length,
+      todayOrders: activity.daily.at(-1).lines,
       orderCount90,
-      salesAmount90,
+      salesAmount90: salesSummary.excludedLines ? null : salesSummary.displayValue,
       salesAmount90Display: salesSummary,
       riskSku: movementPayload
         ? numberOrZero(movementPayload.counts.stockout) + numberOrZero(movementPayload.counts.replenish) + numberOrZero(movementPayload.counts.slow) + numberOrZero(movementPayload.counts.stagnant)
@@ -6453,6 +6561,7 @@ function buildDashboardSummary(auth) {
         inventoryCount: canViewInventory ? (result?.inventoryCount || 0) : 0,
         orderCount: canViewOperations ? (orderResult?.orderCount || 0) : 0,
         dataState,
+        activity: totals.warehouse(connection.id),
       };
     }),
   });
@@ -6631,6 +6740,7 @@ function performanceMaterializationContext(exchangeRates, packagingFeeRules, mia
   const metadata = performanceAnalyticsStore.getMetadata();
   const miaoshouSyncState = performanceAnalyticsStore.getMiaoshouPerformanceSyncState();
   const sourceSignature = JSON.stringify({
+    feeBasis: "explicit-fees-v1",
     // 只看内容，不看同步时间：WMS 每 10 分钟同步一次，大多数时候数据没变，不应触发全量重算。
     orders: arrayContentVersion(cachedOrdersSync.orders || []),
     orderRows: (cachedOrdersSync.orders || []).length,
@@ -6839,13 +6949,13 @@ function omitPerformanceFields(row, { revenue, cost, profit }) {
   if (!row || typeof row !== "object") return row;
   const projected = { ...row };
   if (!revenue) {
-    for (const field of ["amountsByCurrency", "salesCny", "contributionRate", "revenueCoverageRate", "rateToCny", "rateEffectiveDate", "salesAmount", "currency"]) delete projected[field];
+    for (const field of ["revenueCoveredLines", "amountsByCurrency", "salesCny", "contributionRate", "revenueCoverageRate", "rateToCny", "rateEffectiveDate", "salesAmount", "currency"]) delete projected[field];
   }
   if (!cost) {
-    for (const field of ["unitCostCny", "unitCostOriginal", "costCurrency", "costRateToCny", "costRateEffectiveDate", "costSource", "costCountry", "costBatchId", "costEffectiveAt", "futureCostFallback", "productCostCny", "packagingFeeOrderCny", "packagingFeeCny", "cogsCny", "profitProductCostCny", "profitPackagingFeeCny", "profitCogsCny", "packagingRuleConfigured", "packagingRuleApplied", "commissionFeeCny", "logisticsFeeCny", "operatingCostCny", "contributionOperatingCostCny", "costCoverageRate", "productCostCoverageRate", "packagingCoverageRate", "costCovered", "productCostCovered", "packagingCostCovered", "transactionCostCovered"]) delete projected[field];
+    for (const field of ["costCoveredLines", "unitCostCny", "unitCostOriginal", "costCurrency", "costRateToCny", "costRateEffectiveDate", "costSource", "costCountry", "costBatchId", "costEffectiveAt", "futureCostFallback", "productCostCny", "packagingFeeOrderCny", "packagingFeeCny", "cogsCny", "profitProductCostCny", "profitPackagingFeeCny", "profitCogsCny", "packagingRuleConfigured", "packagingRuleApplied", "commissionFeeCny", "logisticsFeeCny", "operatingCostCny", "contributionOperatingCostCny", "costCoverageRate", "productCostCoverageRate", "packagingCoverageRate", "costCovered", "productCostCovered", "packagingCostCovered", "transactionCostCovered"]) delete projected[field];
   }
   if (!profit) {
-    for (const field of ["profitSalesCny", "estimatedProfitCny", "contributionSalesCny", "contributionProfitCny", "grossMargin", "contributionMargin", "profitCoverageRate", "contributionCoverageRate", "profitCovered", "contributionCovered"]) delete projected[field];
+    for (const field of ["profitCoveredLines", "contributionCoveredLines", "profitSalesCny", "estimatedProfitCny", "contributionSalesCny", "contributionProfitCny", "grossMargin", "contributionMargin", "profitCoverageRate", "contributionCoverageRate", "profitCovered", "contributionCovered"]) delete projected[field];
   }
   return projected;
 }
@@ -6874,6 +6984,7 @@ function projectPerformanceAnalyticsPayload(payload, auth, exchangeRates = []) {
     delete quality.missingCostLines;
     delete quality.futureCostFallbackLines;
     delete quality.missingPackagingRuleLines;
+    delete quality.missingTransactionFeeLines;
     delete quality.costCoverageRate;
     delete quality.productCostCoverageRate;
     delete quality.packagingCoverageRate;
@@ -6889,6 +7000,7 @@ function projectPerformanceAnalyticsPayload(payload, auth, exchangeRates = []) {
   }
   return {
     ...payload,
+    profitReview: profit ? payload.profitReview : undefined,
     permissions: { revenue, cost, profit, manageRates: hasPermission(auth, "performance_manage") && revenue, manageCosts: hasPermission(auth, "performance_manage") && cost, manageTransactionSource: hasPermission(auth, "performance_manage") && revenue },
     metadata: safeMetadata,
     totals: omitPerformanceFields(payload.totals, projection),
@@ -9851,7 +9963,7 @@ function agentSourceForType(type, auth) {
         dateFrom: "最近90天",
         dateTo: String(dashboard.generatedAt || "").slice(0, 10),
         orderCount: numberOrZero(counts.orderCount90),
-        salesAmountCny: numberOrZero(counts.salesAmount90),
+        salesAmountCny: counts.salesAmount90Display?.displayCurrency === "CNY" ? counts.salesAmount90 : null,
         riskSkuCount: numberOrZero(counts.riskSku),
         healthyWarehouseCount: numberOrZero(health.healthy),
         warningWarehouseCount: numberOrZero(health.warning),
@@ -10657,7 +10769,9 @@ async function handleRequest(req, res) {
         sendJson(res, 403, { ok: false, message: "当前账号没有经营总览权限。" });
         return;
       }
-      sendJson(res, 200, buildDashboardSummary(auth));
+      const summary = await readDashboard(auth);
+      const response = url.searchParams.get("view") === "overview" ? compactDashboard(summary) : summary;
+      sendJson(res, 200, { ...response, user: publicAccessUser(auth.user) });
       return;
     }
 
@@ -15831,7 +15945,10 @@ async function handleRequest(req, res) {
       return;
     }
 
-    if (url.pathname === "/api/performance-analytics/supplemental-costs" && req.method === "PATCH") {
+    const costPath = "/api/performance-analytics/supplemental-costs";
+    const previewCosts = url.pathname === costPath + "/preview" && req.method === "POST";
+    const confirmCosts = url.pathname === costPath + "/confirm" && req.method === "POST";
+    if (previewCosts || confirmCosts || (url.pathname === costPath && req.method === "PATCH")) {
       const auth = getAuth(req);
       if (!hasPermission(auth, "performance_manage") || !hasPermission(auth, "performance_cost")) {
         sendJson(res, 403, { ok: false, message: "维护经营补录成本需要经营分析维护及经营成本权限。" });
@@ -15891,11 +16008,36 @@ async function handleRequest(req, res) {
         return;
       }
       const actor = auth.user?.displayName || auth.user?.username || auth.user?.id || "管理员";
-      const supplementalProductCosts = performanceAnalyticsStore.upsertSupplementalProductCosts(normalizedRows, actor);
-      clearPerformanceAnalyticsResponseCache();
-      void warmPerformanceAnalyticsMaterialization();
-      appendActionLog(auth, "导入经营补录成本", "performance_supplemental_cost", normalizedRows.map((row) => `${row.sku}/${row.countryKey}`).join(",").slice(0, 1000), { count: normalizedRows.length });
-      sendJson(res, 200, { ok: true, importedCount: normalizedRows.length, supplementalProductCosts, updatedAt: new Date().toISOString() });
+      let changes = normalizedRows;
+      if (previewCosts || confirmCosts) {
+        const previous = performanceAnalyticsStore.lookupSupplementalCosts(normalizedRows);
+        const previewToken = createHash("sha256")
+          .update(JSON.stringify([auth.user.id, normalizedRows, previous])).digest("hex");
+        const actions = normalizedRows.map((row, index) => {
+          const before = previous[index];
+          if (!before) return "新增";
+          if (before.enabled !== row.enabled) return row.enabled ? "启用" : "停用";
+          return ["unitCostCny", "note", "productName", "countryName"].some(key => before[key] !== row[key])
+            ? "更新" : "不变";
+        });
+        if (previewCosts) {
+          sendJson(res, 200, { ok: true, previewToken, previous, actions });
+          return;
+        }
+        if (body.previewToken !== previewToken) {
+          sendJson(res, 409, { ok: false, message: "成本记录或文件内容已变化，请重新选择 CSV 校对。本次未写入。" });
+          return;
+        }
+        changes = normalizedRows.filter((_, index) => actions[index] !== "不变");
+      }
+      let supplementalProductCosts;
+      if (changes.length) {
+        supplementalProductCosts = performanceAnalyticsStore.upsertSupplementalProductCosts(changes, actor, !confirmCosts);
+        clearPerformanceAnalyticsResponseCache();
+        void warmPerformanceAnalyticsMaterialization();
+        appendActionLog(auth, "导入经营补录成本", "performance_supplemental_cost", changes.map((row) => `${row.sku}/${row.countryKey}`).join(",").slice(0, 1000), { count: changes.length });
+      }
+      sendJson(res, 200, { ok: true, importedCount: changes.length, supplementalProductCosts, updatedAt: new Date().toISOString() });
       return;
     }
 
@@ -16908,18 +17050,64 @@ async function handleRequest(req, res) {
       return;
     }
 
+    if (url.pathname === "/api/movement/review-tasks" && req.method === "POST") {
+      const auth = getAuth(req);
+      if (!canReview(auth.user)) {
+        sendJson(res, 403, { ok: false, message: "当前账号没有校对权限。" });
+        return;
+      }
+      const input = await parseRequestBody(req);
+      const payload = await movementRiskResponse(auth, false, true);
+      if (input?.snapshotId !== payload.snapshotId) {
+        sendJson(res, 409, { ok: false, message: "校对清单已更新，请刷新后重试。" });
+        return;
+      }
+      const result = await reviewStore.save(auth.user, reviewIndex(payload), input,
+        () => currentReviewTeam(req, auth, payload, true));
+      sendJson(res, 200, result);
+      return;
+    }
+
     if (url.pathname === "/api/movement" && req.method === "GET") {
       const auth = getAuth(req);
       if (!hasPermission(auth, "movement")) {
         sendJson(res, 403, { ok: false, message: "当前账号没有动销监控权限。" });
         return;
       }
-      const view = url.searchParams.get("view");
-      if (view === "diagnostics" && !hasPermission(auth, "movement_sync")) {
-        sendJson(res, 403, { ok: false, message: "当前账号没有查看库存风险诊断的权限。" });
+      const query = Object.fromEntries(url.searchParams);
+      if (query.view === "risk" || query.view === "diagnostics") {
+        if (query.view === "diagnostics" && !hasPermission(auth, "movement_sync")) {
+          sendJson(res, 403, { ok: false, message: "当前账号没有查看库存风险诊断的权限。" });
+          return;
+        }
+        sendJson(res, 200, await movementRiskResponse(auth, query.view === "diagnostics"));
         return;
       }
-      sendJson(res, 200, view === "risk" || view === "diagnostics" ? await movementRiskResponse(auth, view === "diagnostics") : movementResponsePayload(auth));
+      const review = query.mode === "review" || query.mode === "review-export";
+      if ((review && (!hasPermission(auth, "movement_sync") || !hasPermission(auth, "movement_warehouse"))) ||
+          (["risks", "review-export"].includes(query.mode) && !hasPermission(auth, "movement_export")) ||
+          (query.mode === "diagnostics" && !hasPermission(auth, "movement_sync"))) {
+        sendJson(res, 403, { ok: false, message: "当前账号没有相应的导出或诊断权限。" });
+        return;
+      }
+      const payload = query.mode ? await movementRiskResponse(auth, false, true) : await readDashboardMovement(auth);
+      if (review || query.mode === "risks" || query.mode === "diagnostics") {
+        if (query.snapshotId !== payload.snapshotId) {
+          sendJson(res, 409, { ok: false, message: "库存或权限已更新，请刷新清单后重试。" });
+          return;
+        }
+        if (review) {
+          const records = await reviewStore.read(auth.user);
+          sendJson(res, 200, reviewPage(payload, query, records, currentReviewTeam(req, auth, payload)));
+          return;
+        }
+        const details = query.mode === "risks"
+          ? { risks: movementExport(payload, query) }
+          : { warehouseDiagnostics: (await movementRiskResponse(auth, true)).warehouseDiagnostics };
+        sendJson(res, 200, { ok: true, snapshotId: payload.snapshotId, ...details });
+        return;
+      }
+      sendJson(res, 200, query.mode === "page" ? movementPage(payload, query) : payload);
       return;
     }
 
@@ -17132,7 +17320,7 @@ server.listen(port, () => {
     recoverOrphanedOrderSyncJobs("服务重启时发现上次订单同步尚未结束，已关闭旧任务并等待自动重试。");
     registerBackgroundSyncTasks();
     syncScheduler.start();
-    setTimeout(() => { void movementRiskResponse(directAuth).catch((error) => console.warn("[movement-risk] prewarm:", error.message)); }, 1000).unref();
+    setTimeout(() => { void movementRiskResponse(directAuth, false, true).catch((error) => console.warn("[movement-risk] prewarm:", error.message)); }, 1000).unref();
     collaborationBridge.start();
     setImmediate(() => {
       void analyticsSummaryStore.sync();

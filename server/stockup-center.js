@@ -16,6 +16,7 @@ function firstText(...values) {
 }
 
 function shouldRecommend(item) {
+  if (item.dataGap === "country_conflict") return false;
   return firstNumber(item.replenishQty) > 0 || ["缺货", "补货预警"].includes(item.status);
 }
 

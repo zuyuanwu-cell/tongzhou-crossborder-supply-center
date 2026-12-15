@@ -13,10 +13,6 @@ function matchesWarehouseConnectionScope(connection, scopes) {
   return identifiers.some((identifier) => scopes.warehouseIds.includes(identifier));
 }
 
-function matchesMovementScope(record, scopes) {
-  return matchesWarehouseScope(record, scopes) && isWithinDataScope(record, scopes);
-}
-
 function normalizedWarehouseIdentifiers(values = []) {
   return new Set((values || [])
     .map((value) => String(value || "").trim())
@@ -81,7 +77,15 @@ export function excludeMovementWarehouses({ products, warehouse, orders, connect
 
 export function scopeMovementSources({ products, warehouse, orders, connections }, user) {
   const scopes = normalizeDataScopes(user?.dataScopes);
-  const catalog = (products?.catalog || []).filter((item) => isWithinDataScope(item, scopes));
+  // Normalize each permission list once for this snapshot, never once per order.
+  const countries = new Set(scopes.countries);
+  const skus = new Set(scopes.skus);
+  const matchesProduct = (item) => {
+    if (countries.size && !countries.has(String(item?.country || "").trim())) return false;
+    return !skus.size || [item?.sku, item?.skuNo, item?.countrySku]
+      .some(value => skus.has(String(value || "").trim().toUpperCase()));
+  };
+  const catalog = (products?.catalog || []).filter(matchesProduct);
   const visibleSkus = new Set(catalog.flatMap((item) => [item.sku, item.skuNo, item.countrySku])
     .map((value) => String(value || "").toUpperCase())
     .filter(Boolean));
@@ -93,10 +97,12 @@ export function scopeMovementSources({ products, warehouse, orders, connections 
   const scopedConnections = (connections || []).filter((item) => matchesWarehouseConnectionScope(item, scopes) && isWithinDataScope(item, countryScope));
   const visibleWarehouseIds = new Set(scopedConnections.map((item) => item.id));
   const filterWarehouseRecord = (item) => {
-    if (!matchesMovementScope(item, scopes)) return false;
+    if (!matchesWarehouseScope(item, scopes) || !matchesProduct(item)) return false;
     if (!scopes.warehouseIds.length) return true;
     return visibleWarehouseIds.has(item.warehouseId);
   };
+  const scopedRows = (rows = []) => countries.size || skus.size || scopes.warehouseIds.length
+    ? rows.filter(filterWarehouseRecord) : rows.slice();
   const filterWarehouseResult = (item) => {
     if (!matchesWarehouseScope(item, scopes)) return false;
     if (!scopes.warehouseIds.length && !scopes.countries.length) return true;
@@ -108,13 +114,13 @@ export function scopeMovementSources({ products, warehouse, orders, connections 
     products: { ...products, catalog, productBase },
     warehouse: {
       ...warehouse,
-      products: (warehouse?.products || []).filter(filterWarehouseRecord),
-      inventory: (warehouse?.inventory || []).filter(filterWarehouseRecord),
+      products: scopedRows(warehouse?.products || []),
+      inventory: scopedRows(warehouse?.inventory || []),
       results: (warehouse?.results || []).filter(filterWarehouseResult),
     },
     orders: {
       ...orders,
-      orders: (orders?.orders || []).filter(filterWarehouseRecord),
+      orders: scopedRows(orders?.orders || []),
       results: (orders?.results || []).filter(filterWarehouseResult),
     },
     connections: scopedConnections,
@@ -154,6 +160,7 @@ export function projectMovementPayload(payload, user) {
     "lockedQty",
     "inTransitQty",
     "totalQty",
+    "estimatedStockoutDate",
     "daysCover",
     "leadDays",
     "targetCoverDays",

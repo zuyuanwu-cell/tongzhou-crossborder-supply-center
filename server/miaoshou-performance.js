@@ -77,6 +77,18 @@ function packageRows(payload) {
   return Array.isArray(data) ? data : [];
 }
 
+// Zero is an explicit fee. Missing, malformed or negative amounts need review.
+export function optionalFee(value) {
+  if ((typeof value !== "string" && typeof value !== "number") || !text(value)) return null;
+  const amount = Number(value);
+  return Number.isFinite(amount) && amount >= 0 ? amount : null;
+}
+
+function allocateFee(value, weights) {
+  const fee = optionalFee(value);
+  return fee === null ? weights.map(() => null) : allocate(fee, weights);
+}
+
 function mergeMeaningful(current, candidate) {
   if (candidate === undefined || candidate === null || candidate === "") return current;
   if (current === undefined || current === null || current === "") return candidate;
@@ -115,9 +127,9 @@ export function normalizeMiaoshouPackages(payload) {
       productAmount: number(info.productAmount),
       orderAmount: number(info.orderAmount),
       payAmount: number(info.payAmount),
-      estimatedShippingFee: number(info.estimatedShippingFee),
-      actualShippingCost: number(info.actualShippingCost),
-      commissionFee: number(info.commissionFee),
+      estimatedShippingFee: optionalFee(info.estimatedShippingFee),
+      actualShippingCost: optionalFee(info.actualShippingCost),
+      commissionFee: optionalFee(info.commissionFee),
       escrowAmount: number(info.escrowAmount),
       discountAmount: number(info.discountAmount),
       exchangeRate: number(info.exchangeRate),
@@ -562,8 +574,8 @@ export function reconcileMiaoshouPerformance({
     const grossAllocations = allocate(grossAmount, weights);
     const refundAllocations = allocate(refundAmount, weights);
     const netAllocations = allocate(netAmount, weights);
-    const commissionAllocations = allocate(order.commissionFee, weights);
-    const logisticsAllocations = allocate(order.actualShippingCost || order.estimatedShippingFee, weights);
+    const commissionAllocations = allocateFee(order.commissionFee, weights);
+    const logisticsAllocations = allocateFee(order.actualShippingCost ?? order.estimatedShippingFee, weights);
     const settlementAllocations = allocate(order.escrowAmount, weights);
     const paidDate = miaoshouBusinessDate(order.paidAt || order.orderStartedAt, order.site || groupFacts[0].country);
     entries.forEach(({ index }, lineIndex) => {
@@ -674,8 +686,8 @@ export function reconcileMiaoshouPerformance({
       const grossAllocations = allocate(grossAmount, weights);
       const refundAllocations = allocate(refundAmount, weights);
       const netAllocations = allocate(netAmount, weights);
-      const commissionAllocations = allocate(order.commissionFee, weights);
-      const logisticsAllocations = allocate(order.actualShippingCost || order.estimatedShippingFee, weights);
+      const commissionAllocations = allocateFee(order.commissionFee, weights);
+      const logisticsAllocations = allocateFee(order.actualShippingCost ?? order.estimatedShippingFee, weights);
       const settlementAllocations = allocate(order.escrowAmount, weights);
       lines.forEach((item, lineIndex) => {
         output.push({
