@@ -1,7 +1,7 @@
 import { parentPort } from "node:worker_threads";
 import { existsSync, readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
-import { buildPerformanceAnalyticsPayload } from "./performance-analytics.js";
+import { buildPerformanceAnalyticsPayload, normalizedCountryKey, summarizeProfitRisk } from "./performance-analytics.js";
 import { buildOrderAnalysisFromFacts, prepareOrderAnalysis } from "./order-analysis.js";
 import { aggregateSystemShopDaily, buildShopDailyOrderDrilldown } from "./shop-daily-report.js";
 import { readPartitionIndex, readPartitionRows } from "./performance-partitions.js";
@@ -15,19 +15,24 @@ function text(value) {
   return String(value ?? "").trim();
 }
 
-function withinScope(row, scopes = {}) {
-  const warehouseIds = Array.isArray(scopes.warehouseIds) ? scopes.warehouseIds : [];
-  const countries = Array.isArray(scopes.countries) ? scopes.countries : [];
-  const skus = Array.isArray(scopes.skus) ? scopes.skus : [];
-  const shopKeys = Array.isArray(scopes.shopKeys) ? scopes.shopKeys : [];
-  if (warehouseIds.length && !warehouseIds.includes(text(row.warehouseId))) return false;
-  if (countries.length && !countries.includes(text(row.country))) return false;
-  if (scopes.shopScopeApplied === true && !shopKeys.includes(text(row.shopKey))) return false;
-  if (skus.length) {
-    const rowSkus = [row.sku, row.skuNo, row.countrySku].map((value) => text(value).toUpperCase()).filter(Boolean);
-    if (!rowSkus.some((sku) => skus.includes(sku))) return false;
+// Compile membership tests once per worker message, including an explicitly empty shop scope.
+const scopeIndexes = new WeakMap();
+function withinScope(row, scopes) {
+  let index = scopeIndexes.get(scopes);
+  if (!index) {
+    const keys = list => new Set(Array.isArray(list) ? list : []);
+    index = { warehouses: keys(scopes.warehouseIds), countries: keys(scopes.countries),
+      shops: keys(scopes.shopKeys), skus: keys(scopes.skus) };
+    scopeIndexes.set(scopes, index);
   }
-  return true;
+  if (index.warehouses.size && !index.warehouses.has(text(row.warehouseId))) return false;
+  if (index.countries.size && !index.countries.has(text(row.country))) return false;
+  if (scopes.shopScopeApplied === true && !index.shops.has(text(row.shopKey))) return false;
+  if (!index.skus.size) return true;
+  return [row.sku, row.skuNo, row.countrySku].some(value => {
+    const sku = text(value).toUpperCase();
+    return sku && index.skus.has(sku);
+  });
 }
 
 function hasDataScope(scopes = {}) {
@@ -58,24 +63,69 @@ function upperBound(rows, date) {
   return low;
 }
 
-function dateSlice(filters = {}) {
+function dateSlice(filters = {}, source = facts) {
   const from = text(filters.dateFrom);
   const to = text(filters.dateTo);
-  const start = from ? lowerBound(facts, from) : 0;
-  const end = to ? upperBound(facts, to) : facts.length;
-  return facts.slice(start, end);
+  const start = from ? lowerBound(source, from) : 0;
+  const end = to ? upperBound(source, to) : source.length;
+  return source.slice(start, end);
+}
+
+// One scoped scan per visible page. Keep gross profit and contribution separate.
+function stockupProfit(items, filters, scopes, scoped) {
+  const grouped = new Map();
+  for (const item of items) {
+    const key = JSON.stringify([item.sku, item.country]);
+    grouped.set(key, { total: 0, missing: 0, negative: 0, gross: null, contribution: null });
+  }
+  const skus = new Set(items.map(item => item.sku));
+  for (const row of dateSlice(filters)) {
+    const sku = text(row.sku).toUpperCase();
+    if (!skus.has(sku)) continue;
+    const group = grouped.get(JSON.stringify([sku, normalizedCountryKey(row.country)]));
+    if (!group || (scoped && !withinScope(row, scopes))) continue;
+    group.total++;
+    const allocated = row.salesAmountScope === "miaoshou_order_allocated";
+    const profit = allocated ? row.contributionProfitCny : row.estimatedProfitCny;
+    if (!(allocated ? row.contributionCovered : row.profitCovered) || !Number.isFinite(profit)) {
+      group.missing++;
+      continue;
+    }
+    if (profit < 0) group.negative++;
+    const metric = allocated ? "contribution" : "gross";
+    const bucket = group[metric] ||= { lines: 0, amount: 0, sales: 0 };
+    bucket.sales += row.salesCny;
+    bucket.lines++;
+    bucket.amount += profit;
+  }
+  for (const group of grouped.values()) {
+    for (const bucket of [group.gross, group.contribution]) {
+      if (!bucket) continue;
+      bucket.margin = bucket.sales > 0 ? bucket.amount / bucket.sales : null;
+      delete bucket.sales;
+      bucket.amount = Math.round(bucket.amount * 100) / 100;
+    }
+  }
+  return { items: items.map(item => grouped.get(JSON.stringify([item.sku, item.country]))) };
 }
 
 function queryPerformance(message) {
   const startedAt = Date.now();
   const scopes = message.scopes || {};
   const scoped = hasDataScope(scopes);
+  if (message.queryType === "stockup-profit") {
+    return { payload: stockupProfit(message.params.items, message.filters, scopes, scoped) };
+  }
+  if (message.queryType === "profit-risk") {
+    const ranged = dateSlice(message.filters);
+    const visible = scoped ? ranged.filter(row => withinScope(row, scopes)) : ranged;
+    return { payload: summarizeProfitRisk(visible) };
+  }
   const scopedAllFacts = scoped ? facts.filter((row) => withinScope(row, scopes)) : facts;
   const visibleShopKeys = scoped
     ? [...new Set(scopedAllFacts.map((row) => text(row.shopKey)).filter(Boolean))]
     : null;
-  const rangedFacts = dateSlice(message.filters);
-  const queryFacts = scoped ? rangedFacts.filter((row) => withinScope(row, scopes)) : rangedFacts;
+  const queryFacts = dateSlice(message.filters, scopedAllFacts);
   const payload = buildPerformanceAnalyticsPayload({
     materializedFacts: queryFacts,
     exchangeRates,

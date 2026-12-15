@@ -217,7 +217,9 @@ export async function initShopDailyReportStore(dbPath) {
   if (!metricColumns.has("field_sources")) db.run("ALTER TABLE shop_daily_metrics ADD COLUMN field_sources TEXT");
   db.run("PRAGMA user_version = 2");
 
+  let revision = 0;
   function persist() {
+    revision++;
     const temporaryPath = `${dbPath}.tmp`;
     writeFileSync(temporaryPath, Buffer.from(db.export()));
     renameSync(temporaryPath, dbPath);
@@ -471,6 +473,7 @@ export async function initShopDailyReportStore(dbPath) {
   }
 
   return {
+    get revision() { return revision; },
     getFeeRules,
     setFeeRules,
     listMetrics,

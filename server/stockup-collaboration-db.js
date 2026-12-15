@@ -577,6 +577,7 @@ export async function initStockupCollaborationStore(dbPath) {
       FOREIGN KEY(request_line_id) REFERENCES stockup_request_lines(id),
       FOREIGN KEY(product_ref_id) REFERENCES stockup_product_refs(id)
     );
+    CREATE INDEX IF NOT EXISTS idx_stockup_purchase_lines_sku ON stockup_purchase_order_lines(UPPER(TRIM(sku_snapshot)));
     CREATE INDEX IF NOT EXISTS idx_stockup_purchase_lines_request ON stockup_purchase_order_lines(request_id,request_line_id);
     CREATE INDEX IF NOT EXISTS idx_stockup_purchase_lines_product ON stockup_purchase_order_lines(product_ref_id,status);
 

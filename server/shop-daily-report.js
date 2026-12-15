@@ -159,6 +159,10 @@ export function normalizeShopFeeRules(rules) {
 
 export function resolveShopFeeRule(rules, shop = {}) {
   const byId = new Map(normalizeShopFeeRules(rules).map((rule) => [rule.id, rule]));
+  return lookupFeeRule(byId, shop);
+}
+
+function lookupFeeRule(byId, shop) {
   const countryKey = normalizedCountryKey(shop.country);
   const platform = normalizedPlatform(shop.platform);
   return byId.get(`shop:${text(shop.shopKey || shop.key)}`)
@@ -188,11 +192,14 @@ export function buildRateLookup(exchangeRates = []) {
 function marketRateToCny(lookup, currency, date) {
   if (!currency) return 0;
   if (["CNY", "RMB"].includes(currency)) return 1;
-  let matched = null;
-  for (const value of lookup.get(currency) || []) {
-    if (!date || value.effectiveDate <= date) matched = value;
-    else break;
+  const values = lookup.get(currency) || [];
+  let lo = 0, hi = values.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (!date || values[mid].effectiveDate <= date) lo = mid + 1;
+    else hi = mid;
   }
+  const matched = values[lo - 1];
   // 当日之前没有汇率时，退回最早的一条，避免整行无法换算。
   return matched?.rateToCny || lookup.get(currency)?.[0]?.rateToCny || 0;
 }
@@ -306,6 +313,23 @@ function shopIdentity(shop) {
   };
 }
 
+const sumFields = Object.keys(emptySums());
+
+export function formatDailyRow(row) {
+  const values = emptySums();
+  for (const key of sumFields) values[key] = row[key] ?? 0;
+  const sums = withRatios(values, { singleCurrency: row.payLocal !== null });
+  const { days: _days, ...ratios } = sums;
+  return {
+    ...row,
+    ...ratios,
+    payLocal: row.payLocal === null ? null : round(row.payLocal, 0),
+    realSalesLocal: row.realSalesLocal === null ? null : round(row.realSalesLocal, 0),
+    reviewAmountLocal: round(row.reviewAmountLocal, 0),
+    reviewReceivedLocal: round(row.reviewReceivedLocal, 0),
+  };
+}
+
 /**
  * @param {object} input
  * @param {Array} input.shops            店铺目录（经营贡献的店铺归属），用于名称、国家、平台、项目组
@@ -318,6 +342,7 @@ function shopIdentity(shop) {
  * @param {object} input.filters         dateFrom/dateTo/shopKey/projectGroup/country/platform
  */
 export function buildShopDailyReport({
+  deferDetails = false,
   shops = [],
   systemDaily = [],
   metrics = [],
@@ -330,6 +355,8 @@ export function buildShopDailyReport({
   const dateFrom = text(filters.dateFrom);
   const dateTo = text(filters.dateTo);
   const normalizedRules = normalizeShopFeeRules(rules);
+  const ruleIndex = new Map(normalizedRules.map(rule => [rule.id, rule]));
+  const shopRules = new Map();
   const rateLookup = buildRateLookup(exchangeRates);
   const shopByKey = new Map();
   for (const shop of Array.isArray(shops) ? shops : []) {
@@ -419,7 +446,11 @@ export function buildShopDailyReport({
       : entry.metrics;
     if (salesChannelFilter && !matchingMetrics.length) continue;
 
-    const rule = resolveShopFeeRule(normalizedRules, shop);
+    let rule = shopRules.get(entry.shopKey);
+    if (!rule) {
+      rule = lookupFeeRule(ruleIndex, shop);
+      shopRules.set(entry.shopKey, rule);
+    }
     const metric = mergeChannelMetrics(matchingMetrics);
     const system = entry.system || {};
     const currency = text(metric.currency).toUpperCase() || text(system.currency).toUpperCase() || currencyForCountry(shop.country) || "CNY";
@@ -683,21 +714,14 @@ export function buildShopDailyReport({
   const incomplete = summarize(rows.filter((row) => row.dataStatus === "incomplete"), "incomplete");
   quality.standaloneShopCount = new Set(rows.filter((row) => row.standaloneShop).map((row) => row.shopKey)).size;
 
-  const publicRows = rows.map((row) => {
-    const sums = withRatios({ ...emptySums(), ...Object.fromEntries(Object.keys(emptySums()).map((key) => [key, row[key] ?? 0])) }, { singleCurrency: row.payLocal !== null });
-    const { days: _days, ...ratios } = sums;
-    return {
-      ...row,
-      ...ratios,
-      payLocal: row.payLocal === null ? null : round(row.payLocal, 0),
-      realSalesLocal: row.realSalesLocal === null ? null : round(row.realSalesLocal, 0),
-      reviewAmountLocal: round(row.reviewAmountLocal, 0),
-      reviewReceivedLocal: round(row.reviewReceivedLocal, 0),
-    };
-  });
-  const tiktokRows = publicRows.filter((row) => normalizedPlatform(row.platform) === "tiktok");
+  // Summary requests do not need thousands of individual margin and ROI calculations.
+  const publicRows = deferDetails ? rows : rows.map(formatDailyRow);
+  const tiktokRows = publicRows.filter(row => normalizedPlatform(row.platform) === "tiktok");
   const sumTikTok = (field) => {
-    const supplied = tiktokRows.map((row) => nullableNumber(row[field])).filter((value) => value !== null);
+    // The public daily rows round these two fields before the TikTok rollup.
+    const roundDaily = deferDetails && (field === "payCny" || field === "orderCount");
+    const supplied = tiktokRows.map(row => nullableNumber(roundDaily ? round(row[field], 2) : row[field]))
+      .filter(value => value !== null);
     return supplied.length ? round(supplied.reduce((sum, value) => sum + value, 0), 2) : null;
   };
   const latestStockByShop = new Map();

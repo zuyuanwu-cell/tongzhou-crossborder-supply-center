@@ -44,6 +44,13 @@ try {
   assert.throws(() => service.createPurchaseOrder({ supplierName: "错误超量采购", paidTotalCny: 15, lines: [{ requestLineId: stockedRequest.lines[0].id, quantity: 3, merchandiseAmount: 15 }] }, context), (error) => error?.code === "purchase_quantity_exceeds_request");
   const stockedPurchase = service.createPurchaseOrder({ supplierName: "缺口采购", paidTotalCny: 10, lines: [{ requestLineId: stockedRequest.lines[0].id, quantity: 2, merchandiseAmount: 10 }] }, context, "stocked-purchase").purchaseOrder;
   assert.equal(stockedPurchase.lines[0].quantity, 2);
+  const pendingStock = () => service.pendingPurchases([{ sku: "STOCKED-001", country: "ID" }],
+    { countries: ["印度尼西亚"], skus: ["STOCKED-001"], warehouseIds: ["id-jkt-1"] })[0];
+  assert.equal(pendingStock().quantities[0].quantity, 2);
+  service.recordPurchaseEvent(stockedPurchase.id, { lineId: stockedPurchase.lines[0].id, action: "cancel", quantity: 1 }, context);
+  assert.equal(pendingStock().quantities[0].quantity, 1);
+  service.recordPurchaseEvent(stockedPurchase.id, { lineId: stockedPurchase.lines[0].id, action: "receive", quantity: 1 }, context);
+  assert.equal(pendingStock().orders, 0);
 
   // Once V3 routing is active, procurement must be backed by a live purchase
   // allocation. Inactive/superseded route rows must never create an orphan PO.
@@ -118,6 +125,13 @@ try {
   assert.equal(correctedPurchase.lines[0].allocatedAmountCny, 80);
   const partlyReceived = service.recordPurchaseEvent(correctedPurchase.id, { lineId: correctedPurchase.lines[0].id, action: "receive", quantity: 19, note: "分批到货" }, context).purchaseOrder;
   assert.equal(partlyReceived.lines[0].receivedQty, 19);
+  const purchaseKey = { sku: partlyReceived.lines[0].sku.toUpperCase(), country: "ID" };
+  const openScopes = { warehouseIds: [], countries: [], skus: [] };
+  assert.deepEqual(service.pendingPurchases([purchaseKey, { ...purchaseKey, country: "MY" }], openScopes),
+    [{ orders: 1, quantities: [{ unit: "件", quantity: 1 }] }, { orders: 0, quantities: [] }]);
+  assert.deepEqual(service.pendingPurchases([purchaseKey], { ...openScopes, countries: ["越南"] }), [null]);
+  assert.deepEqual(service.pendingPurchases([purchaseKey], { ...openScopes, skus: ["OTHER"] }), [null]);
+  assert.equal(service.pendingPurchases([purchaseKey], { ...openScopes, warehouseIds: ["other"] })[0].orders, 0);
   const purchaseProgress = service.getRequest(request.id, context).lines[0];
   assert.equal(purchaseProgress.purchaseOrderedQty, 20);
   assert.equal(purchaseProgress.purchaseReceivedQty, 19);

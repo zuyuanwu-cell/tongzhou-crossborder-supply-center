@@ -1,3 +1,4 @@
+import { normalizedCountryKey } from "./performance-analytics.js";
 import { randomUUID } from "node:crypto";
 import { allocatePurchaseOrder, temporarySku, validateInspectionLine } from "./stockup-v2-domain.js";
 
@@ -377,6 +378,41 @@ export function createStockupV2Service({ store, inventoryGateway = {}, getReques
       }
       if (storedKey) store.run("INSERT INTO stockup_idempotency (key,user_id,response_json,created_at) VALUES (?,?,?,?)", [storedKey, actor.id, JSON.stringify({ purchaseOrderId: orderId }), now]);
       return { ok: true, idempotentReplay: false, purchaseOrder: purchaseFromRow(store.first("SELECT * FROM stockup_purchase_orders WHERE id=?", [orderId])) };
+    });
+  }
+
+  // Aggregate before returning to the UI. Never expose supplier, price or voucher data.
+  function pendingPurchases(items, scopes) {
+    const countries = new Set(scopes.countries.map(normalizedCountryKey));
+    const allowed = item => (!countries.size || countries.has(item.country))
+      && (!scopes.skus.length || scopes.skus.includes(item.sku));
+    const skus = [...new Set(items.filter(allowed).map(item => item.sku))];
+    const groups = new Map();
+    if (skus.length) {
+      const rows = store.all(`SELECT UPPER(TRIM(l.sku_snapshot)) AS sku, r.destination_country, r.destination_warehouse_id,
+        l.unit, l.purchase_order_id, SUM(l.quantity - l.received_qty - l.cancelled_qty) AS remaining
+        FROM stockup_purchase_order_lines l JOIN stockup_requests r ON r.id = l.request_id
+        WHERE UPPER(TRIM(l.sku_snapshot)) IN (${skus.map(() => "?").join(",")})
+          AND l.quantity > l.received_qty + l.cancelled_qty
+          AND l.status <> 'cancelled' AND r.status <> 'cancelled'
+        GROUP BY 1, 2, 3, 4, 5`, skus);
+      for (const row of rows) {
+        if (scopes.warehouseIds.length && !scopes.warehouseIds.includes(row.destination_warehouse_id)) continue;
+        const key = JSON.stringify([row.sku, normalizedCountryKey(row.destination_country)]);
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(row);
+      }
+    }
+    return items.map(item => {
+      if (!allowed(item)) return null;
+      const rows = groups.get(JSON.stringify([item.sku, item.country])) || [];
+      const units = new Map();
+      for (const row of rows) {
+        const unit = text(row.unit) || "单位未填";
+        units.set(unit, money((units.get(unit) || 0) + number(row.remaining)));
+      }
+      return { orders: new Set(rows.map(row => row.purchase_order_id)).size,
+        quantities: Array.from(units, ([unit, quantity]) => ({ unit, quantity })) };
     });
   }
 
@@ -918,6 +954,7 @@ export function createStockupV2Service({ store, inventoryGateway = {}, getReques
     listForwarders,
     listDispatchDocuments,
     listProductRefs,
+    pendingPurchases,
     listPurchaseOrders,
     updatePurchaseOrder,
     updateRequestLineProcurement,

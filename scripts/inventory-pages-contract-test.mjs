@@ -18,6 +18,16 @@ const main = readFileSync(new URL("../src/main.tsx", import.meta.url), "utf8");
 assert.equal(/React\.lazy\(\(\) => import\("\.\/InventoryValuePage"\)/.test(main), true);
 assert.equal(/React\.lazy\(\(\) => import\("\.\/OverseasInventoryReconciliationPage"\)/.test(main), true);
 assert.equal(/React\.lazy\(\(\) => import\("\.\/WarehouseCollaborationCenter"\)/.test(main), true);
+// The full inventory risk view must be the initial view, even on a new device.
+assert.match(main, /const \[compactColumns, setCompactColumns\] = React\.useState\(false\)/);
+assert.ok(main.includes('compactColumns ? "movement-table risk-compact" : "movement-table risk-full"'));
+for (const days of [3, 7, 15, 30, 60, 90]) {
+  assert.ok(main.includes('sortKey="sales' + days + '"'), "Missing sales sort for " + days);
+  assert.ok(main.includes('value={item.sales' + days + '}'), "Missing sales value for " + days);
+}
+for (const marker of ["item.avgDaily7", "item.avgDaily30", "values={item.trend30}", "DaysCoverInsight item={item}"]) {
+  assert.ok(main.includes(marker), "Missing inventory risk metric " + marker);
+}
 const collaboration = readFileSync(new URL("../src/WarehouseCollaborationCenter.tsx", import.meta.url), "utf8");
 assert.equal(/React\.lazy\(\(\) => import\("\.\/AfterSalesCenter"\)/.test(collaboration), true);
 

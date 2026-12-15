@@ -289,6 +289,13 @@ async function main() {
     || typeof overseasReconciliation.outboundOrderReconciliation?.summary?.shippedQty !== "number") {
     throw new Error(`Overseas inventory reconciliation payload is incomplete: ${JSON.stringify(overseasReconciliation).slice(0, 700)}`);
   }
+  const reviewPath = "/api/overseas-inventory-reconciliation?period=month&anchorDate=2026-08-31&view=quality";
+  const review = await expectJson(reviewPath, { headers: authHeaders });
+  const outside = await expectJson(reviewPath + "&warehouseId=__absent__", { headers: authHeaders });
+  if (review.items.length > 20 || review.returnFacts || review.outboundOrderReconciliation ||
+    review.count !== overseasReconciliation.summary.anomalySkuCount || outside.warehouses || outside.items.length ||
+    (await fetch(baseUrl + reviewPath)).status !== 403) throw new Error("Inventory review scope or summary mismatch");
+  console.log("[ok] inventory review summary, warehouse filter and access");
   const anonymousOverseasReconciliation = await fetch(`${baseUrl}/api/overseas-inventory-reconciliation`);
   if (anonymousOverseasReconciliation.status !== 403) {
     throw new Error(`Anonymous overseas inventory reconciliation was not blocked: ${anonymousOverseasReconciliation.status}`);
@@ -689,6 +696,11 @@ async function main() {
   }
   console.log("[ok] /api/order-analysis");
 
+  const anonymousRisk = await fetch(baseUrl + "/api/dashboard-summary/profit-risk");
+  if (![401, 403].includes(anonymousRisk.status)) throw new Error("unauthenticated dashboard profit risk");
+  const refreshStatus = await expectJson("/api/performance-analytics/refresh-status", { headers: authHeaders });
+  if (typeof refreshStatus.running !== "boolean" || typeof refreshStatus.stage !== "string") throw new Error("invalid analytics job status");
+  console.log("[ok] lightweight analytics job status");
   const performance = await expectJson("/api/performance-analytics?dateFrom=2026-08-28&dateTo=2026-08-28", { headers: authHeaders });
   if (!performance.reconciliation?.rowCountMatched || performance.shopDirectory?.matchedShopCount !== 1) {
     throw new Error(`/api/performance-analytics did not reconcile WMS facts or match the Miaoshou alias: ${JSON.stringify(performance).slice(0, 800)}`);
@@ -705,6 +717,10 @@ async function main() {
   if (!Array.isArray(performance.supplementalProductCosts)) {
     throw new Error("/api/performance-analytics did not expose the supplemental product cost ledger.");
   }
+  const summaryRisk = await expectJson("/api/dashboard-summary/profit-risk", { headers: authHeaders });
+  if (summaryRisk.state !== "ready" || summaryRisk.missing + summaryRisk.negative > summaryRisk.total ||
+      !Number.isInteger(summaryRisk.total)) throw new Error("invalid dashboard profit risk summary");
+  console.log("[ok] dashboard profit risk and access control");
   const invalidSupplementalCostImport = await fetch(`${baseUrl}/api/performance-analytics/supplemental-costs`, {
     method: "PATCH",
     headers: { ...authHeaders, "Content-Type": "application/json" },
@@ -1004,6 +1020,23 @@ async function main() {
   if (shopDailySummary.rows.length !== 0 || shopDailySummary.rowCount !== 1 || shopDailySummary.shops.length !== shopDaily.shops.length || shopDailySummary.totals.payCny !== shopDaily.totals.payCny) {
     throw new Error(`/api/shop-daily-report rows=0 should keep summary and omit rows: ${JSON.stringify({ rows: shopDailySummary.rows.length, rowCount: shopDailySummary.rowCount })}`);
   }
+  const dailyPath = "/api/shop-daily-report?dateFrom=2026-08-28&dateTo=2026-08-28";
+  const dailyPage = suffix => expectJson(dailyPath + suffix, { headers: authHeaders });
+  const [firstDay, pastEnd, expanded, absent, otherStatus] = await Promise.all([
+    dailyPage("&page=1&pageSize=1&status=" + dailyRow.dataStatus),
+    dailyPage("&page=2&pageSize=1"),
+    dailyPage("&detailShop=" + encodeURIComponent(shop.key)),
+    dailyPage("&detailShop=__not_visible__"),
+    dailyPage("&page=1&status=" + (dailyRow.dataStatus === "complete" ? "incomplete" : "complete")),
+  ]);
+  if (!firstDay.reportVersion || firstDay.reportVersion !== shopDailySummary.reportVersion ||
+      firstDay.reportVersion === shopDailyBaseline.reportVersion || firstDay.total !== 1 ||
+      JSON.stringify(firstDay.rows) !== JSON.stringify(shopDaily.rows) ||
+      JSON.stringify(expanded.rows) !== JSON.stringify(shopDaily.rows) ||
+      pastEnd.rows.length || absent.rows.length || otherStatus.rows.length || firstDay.shops) {
+    throw new Error("Daily pagination, status, scope or snapshot invalidation failed");
+  }
+  console.log("[ok] shop daily paging, scoped expansion and snapshot invalidation");
   const systemPerformance = await expectJson("/api/system/performance", { headers: authHeaders });
   if (!systemPerformance.routes?.some((route) => route.route === "GET /api/shop-daily-report") || !Array.isArray(systemPerformance.persist)) {
     throw new Error(`/api/system/performance missing request timing: ${JSON.stringify(systemPerformance).slice(0, 600)}`);
@@ -1090,6 +1123,25 @@ async function main() {
   await expectJson("/api/stockup", { headers: authHeaders });
   const dashboardStockup = await expectJson("/api/stockup?view=dashboard", { headers: authHeaders });
   const productionStockup = await expectJson("/api/stockup?view=production", { headers: authHeaders });
+  const checkOptions = {
+    method: "POST", headers: { ...authHeaders, "Content-Type": "application/json" },
+    body: JSON.stringify({ items: [{ sku: "test-check", country: "印尼" }] }),
+  };
+  const checkPath = "/api/stockup/recommendations/check";
+  const noCapitalAuth = await fetch(baseUrl + "/api/stockup/capital");
+  if (![401, 403].includes(noCapitalAuth.status)) throw new Error("stockup capital disclosed without login");
+  const capitalReview = await expectJson("/api/stockup/capital", { headers: authHeaders });
+  if (!Array.isArray(capitalReview.quotes) || !Array.isArray(capitalReview.slow) || capitalReview.knownValue < capitalReview.slowValue) throw new Error("invalid inventory capital analysis");
+  console.log("[ok] stockup capital and reference costs");
+  const stockCheck = await expectJson(checkPath, checkOptions);
+  if (stockCheck.purchases?.length !== 1 || !stockCheck.profit?.state) throw new Error("stockup checks missing");
+  const deniedCheck = await fetch(baseUrl + checkPath, { method: "POST", body: checkOptions.body });
+  if (![401, 403].includes(deniedCheck.status)) throw new Error("stockup checks accessible without authentication");
+  const staleCheck = await fetch(baseUrl + "/api/stockup/recommendations/accept", {
+    ...checkOptions, body: JSON.stringify({ recommendation: { sku: "INVALID-TEST", country: "ID", netReplenishQty: 0, replenishQty: 100 } }),
+  });
+  if (staleCheck.status !== 409) throw new Error("invalid recommendation submitted");
+  console.log("[ok] stockup purchase and profit checks, outdated recommendation rejected");
   const recommendationStockup = await expectJson("/api/stockup?view=stockup-recommendations&inboundLimit=25", { headers: authHeaders });
   if (dashboardStockup.view !== "dashboard" || dashboardStockup.recommendations.length || dashboardStockup.inboundOrders.length) {
     throw new Error("/api/stockup dashboard projection returned unnecessary detail rows.");

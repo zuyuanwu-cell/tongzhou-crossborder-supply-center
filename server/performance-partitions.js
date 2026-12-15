@@ -1,7 +1,7 @@
 // 经营事实按天分区物化。
 //
 // 对账后的事实按「订单最早日期」分区（同一订单的所有行落在同一分区，保证打包费按整单计算）。
-// 每个分区的哈希 = 全局规则版本 + 截至分区最大日期的汇率 + 分区内事实内容。
+// 每个分区的哈希 = 全局规则版本 + 截至分区最大日期的汇率 + 分区内事实内容和对应补录成本。
 // 哈希不变的分区直接复用上次的物化结果，只重算变化的日期；同时为每个分区产出日汇总，
 // 供汇总接口和 PostgreSQL 汇总表使用。
 
@@ -95,8 +95,11 @@ export function buildRateChain(exchangeRates = []) {
   };
 }
 
-export function partitionContentHash(partition, { staticHash, rateHashUpTo }) {
-  const lines = partition.facts.map((fact) => JSON.stringify(fact));
+export function partitionContentHash(partition, { staticHash, rateHashUpTo, costForFact }) {
+  const lines = partition.facts.map(fact => {
+    const cost = costForFact?.(fact);
+    return JSON.stringify(cost ? [fact, cost] : fact);
+  });
   lines.sort();
   const hash = createHash("sha1");
   hash.update(`${PARTITION_SCHEMA_VERSION}|${staticHash}|${rateHashUpTo(partition.maxDate || partition.key)}|${lines.length}`);
@@ -322,7 +325,7 @@ export function readPartitionSummary(root, key, hash) {
 /**
  * 分区物化主流程。materialize(facts) 必须是逐行独立的纯函数（打包费按整单计算，整单在同一分区内）。
  */
-export function materializeWithPartitions({ facts = [], cacheDirectory = "", staticHash = "", exchangeRates = [], materialize, forceFull = false, loadReusedRows = true } = {}) {
+export function materializeWithPartitions({ facts = [], cacheDirectory = "", staticHash = "", exchangeRates = [], materialize, costForFact, onStage, forceFull = false, loadReusedRows = true } = {}) {
   if (typeof materialize !== "function") throw new Error("materializeWithPartitions 缺少 materialize 回调");
   const startedAt = Date.now();
   const cache = createPartitionCache(cacheDirectory);
@@ -335,7 +338,7 @@ export function materializeWithPartitions({ facts = [], cacheDirectory = "", sta
   const dirty = [];
   const reused = [];
   for (const partition of partitions.values()) {
-    const hash = partitionContentHash(partition, { staticHash, rateHashUpTo });
+    const hash = partitionContentHash(partition, { staticHash, rateHashUpTo, costForFact });
     const before = previous.partitions?.[partition.key];
     if (usable && before?.hash === hash && existsSync(cache.root ? partitionRowsPath(cache.root, partition.key, hash) : "")) {
       try {
@@ -349,6 +352,7 @@ export function materializeWithPartitions({ facts = [], cacheDirectory = "", sta
     }
     dirty.push({ partition, hash });
   }
+  onStage?.("计算变更订单");
   const dirtyFacts = dirty.flatMap(({ partition }) => partition.facts);
   const materializedDirty = dirtyFacts.length ? materialize(dirtyFacts) : [];
   // 物化结果按订单身份归回分区。
@@ -360,6 +364,7 @@ export function materializeWithPartitions({ facts = [], cacheDirectory = "", sta
     if (!rowsByPartition.has(key)) rowsByPartition.set(key, []);
     rowsByPartition.get(key).push(row);
   }
+  onStage?.("保存日期分区");
   const rebuiltKeys = [];
   for (const { partition, hash } of dirty) {
     const rows = rowsByPartition.get(partition.key) || [];

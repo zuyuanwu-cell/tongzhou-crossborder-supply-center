@@ -3506,10 +3506,12 @@ export type PerformanceSupplementalProductCost = {
 };
 
 export type ProfitReviewData = {
+  missingCurrencies?: string[];
+  unmatched?: ProfitReviewData["reasons"][number];
   affected: number;
   reasons: Array<{
     reason: string; lines: number; count: number;
-    items: Array<{ sku: string; country: string; lines: number; quantity: number; first: string; last: string; loss: number }>;
+    items: Array<{ sku: string; country: string; currency?: string; lines: number; quantity: number; first: string; last: string; loss: number }>;
   }>;
 };
 
@@ -4579,6 +4581,16 @@ export async function downloadSystemBackup(id: string) {
   return response.blob();
 }
 
+export type DashboardProfitRisk = { state: "updating" | "unavailable" } | {
+  state: "ready"; materializedAt: string; filters: { dateFrom: string; dateTo: string };
+  topLosses?: { sku: string; country: string; metric: string; lines: number; loss: number }[];
+  total: number; missing: number; missingCost: number; negative: number; grossLoss: number; contributionLoss: number;
+};
+
+export function fetchDashboardProfitRisk(signal: AbortSignal) {
+  return requestJson<DashboardProfitRisk>("/api/dashboard-summary/profit-risk", { signal });
+}
+
 export function fetchDashboardSummary(signal?: AbortSignal) {
   return requestJson<DashboardSummaryPayload>("/api/dashboard-summary?view=overview", { signal });
 }
@@ -5331,6 +5343,10 @@ export type CostPreviewData = {
   previewToken: string;
 };
 
+export function getPerformanceRefreshStatus(signal: AbortSignal) {
+  return requestJson<{ running: boolean; stage: string }>("/api/performance-analytics/refresh-status", { signal });
+}
+
 export function previewSupplementalCosts(rows: PerformanceSupplementalProductCost[]) {
   return requestJson<CostPreviewData>("/api/performance-analytics/supplemental-costs/preview", {
     method: "POST", body: JSON.stringify({ rows }),
@@ -5604,6 +5620,42 @@ export function lockStockupCostVersion(input: { shipmentRecordId: string; versio
 
 export function syncStockupOrders() {
   return requestJson<StockupPayload>("/api/stockup/sync", { method: "POST" });
+}
+
+export type StockupCapital = {
+  date: string; orderSyncedAt: string; inventorySyncedAt: string; complete: boolean;
+  knownValue: number; slowValue: number; missing: number; evaluated: number; uncertain: number;
+  quotes: Array<{ sku: string; country: string; unit: string; unitCost: number | null; source: string }>;
+  slow: Array<{ sku: string; country: string; status: string; unit: string; availableQty: number;
+    sales30: number; sales90: number; daysCover: number | null; value: number | null }>;
+};
+
+export type CapitalOverview = Omit<StockupCapital, "quotes"> & {
+  slowCount: number; slowMissing: number; urgentCount: number;
+  urgent: Pick<StockupCapital["slow"][number], "sku" | "country" | "status" | "daysCover" | "sales30" | "unit">[];
+};
+
+export function fetchCapitalOverview(signal: AbortSignal) {
+  return requestJson<CapitalOverview>("/api/stockup/capital?view=overview", { signal });
+}
+
+export function fetchStockupCapital(signal: AbortSignal) {
+  return requestJson<StockupCapital>("/api/stockup/capital", { signal });
+}
+
+type StockupProfitBucket = { lines: number; amount: number; margin: number | null } | null;
+export type StockupChecks = {
+  purchases: Array<{ orders: number; quantities: { unit: string; quantity: number }[] } | null> | null;
+  profit: null | { state: "updating" | "unavailable" } | {
+    state: "ready"; materializedAt: string; filters: { dateFrom: string; dateTo: string };
+    items: { total: number; missing: number; negative: number; gross: StockupProfitBucket; contribution: StockupProfitBucket }[];
+  };
+};
+
+export function checkStockupRecommendations(items: { sku: string; country: string }[], signal: AbortSignal) {
+  return requestJson<StockupChecks>("/api/stockup/recommendations/check", {
+    method: "POST", body: JSON.stringify({ items }), signal,
+  });
 }
 
 export function acceptStockupRecommendation(input: { recommendationKey?: string; recommendation: StockupRecommendation; note?: string }) {
@@ -7670,6 +7722,7 @@ export type ShopReviewOrder = {
 export type ShopDailyShopOption = { value: string; label: string; country: string; platform: string; projectGroup: string; standalone?: boolean };
 
 export type ShopDailyReportPayload = {
+  reportVersion?: string;
   ok: boolean;
   generatedAt: string;
   dataVersion: string;
@@ -7805,6 +7858,16 @@ export function fetchShopDailyReport(input: { dateFrom?: string; dateTo?: string
   if (options.rows === false) params.set("rows", "0");
   const query = params.toString() ? `?${params.toString()}` : "";
   return requestJson<ShopDailyReportPayload>(`/api/shop-daily-report${query}`, { signal });
+}
+
+export function fetchDailyRows(filters: Parameters<typeof fetchShopDailyReport>[0],
+  options: { page?: number; pageSize?: number; status?: string; detailShop?: string }, signal: AbortSignal) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries({ ...filters, ...options })) {
+    if (value) params.set(key, String(value));
+  }
+  return requestJson<{ rows: ShopDailyRow[]; reportVersion?: string; total?: number }>(
+    "/api/shop-daily-report?" + params, { signal });
 }
 
 export function fetchShopDailyOrders(input: { dateFrom: string; dateTo: string; shopKey: string; platform?: string; search?: string; page?: number; pageSize?: number }, signal?: AbortSignal) {
@@ -8174,4 +8237,12 @@ export function fetchCollectorReleases(signal?: AbortSignal) {
 
 export function updateCollectorRollout(patch: { version?: string; mode?: CollectorRolloutMode; canaryNodeIds?: string[]; autoPromoteMinutes?: number }) {
   return requestJson<CollectorReleasePayload>("/api/collector/releases/rollout", { method: "PATCH", body: JSON.stringify(patch) });
+}
+
+export function fetchInventoryReview(from: string, to: string, warehouseId: string, signal: AbortSignal) {
+  const query = new URLSearchParams({ from, to, warehouseId, period: "custom", view: "quality" });
+  return requestJson<{
+    from: string; to: string; complete: boolean; count: number; warehouses: number;
+    items: Pick<OverseasReconciliationSkuRow, "warehouseName" | "sku" | "actualInventoryQty" | "theoreticalInventoryQty" | "varianceQty">[];
+  }>("/api/overseas-inventory-reconciliation?" + query, { signal });
 }

@@ -132,7 +132,7 @@ export function buildStockupPayload(movementPayload, stockupSync = {}, outsourci
   const recommendations = (movementPayload.items || [])
     .filter(shouldRecommend)
     .map((item) => {
-      const skuKeys = [item.sku, item.countrySku, item.id].map(normalizeSkuKey).filter(Boolean);
+      const skuKeys = [...new Set([item.sku, item.countrySku, item.id].map(normalizeSkuKey).filter(Boolean))];
       const outsourcingMatches = skuKeys.map((key) => outsourcingBySku.get(key)).filter(Boolean);
       const outsourcingInProductionQty = outsourcingMatches.reduce((sum, match) => sum + match.qty, 0);
       const outsourcingOrders = outsourcingMatches.flatMap((match) => match.orders);

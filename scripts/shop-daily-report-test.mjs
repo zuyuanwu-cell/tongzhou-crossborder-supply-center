@@ -6,6 +6,7 @@ import {
   aggregateSystemShopDaily,
   buildShopDailyOrderDrilldown,
   buildShopDailyReport,
+  formatDailyRow,
   normalizeShopFeeRules,
   parseReportDate,
   parseShopDailyImport,
@@ -109,6 +110,11 @@ const report = buildShopDailyReport({
   exchangeRates: [{ currency: "IDR", effectiveDate: "2026-01-01", rateToCny: 1 / 2300 }],
   filters: { dateFrom: "2026-06-01", dateTo: "2026-06-30" },
 });
+const lazyReport = buildShopDailyReport({ shops, metrics, rules, deferDetails: true,
+  exchangeRates: [{ currency: "IDR", effectiveDate: "2026-01-01", rateToCny: 1 / 2300 }],
+  filters: report.filters });
+assert.deepEqual({ ...lazyReport, rows: lazyReport.rows.map(formatDailyRow) }, report,
+  "延后逐日明细计算必须与完整报表一致，包括 TikTok 汇总、汇率和利润");
 const alpha = report.rows.find((row) => row.shopKey === shopA.key && row.date === "2026-06-01");
 const rate = 2400;
 const R = 8181960 / rate;
@@ -241,6 +247,7 @@ try {
   const store = await initShopDailyReportStore(dbPath);
   store.upsertMetrics([{ shopKey: shopA.key, date: "2026-06-01", values: { visitors: 100, impressions: 1000 } }], { source: "ziniao", updatedBy: "collector" });
   store.upsertMetrics([{ shopKey: shopA.key, date: "2026-06-01", values: { adOnsite: 5000 } }], { source: "import", updatedBy: "运营" });
+  assert.equal(store.revision, 2);
   let stored = store.listMetrics({ dateFrom: "2026-06-01", dateTo: "2026-06-01" });
   assert.equal(stored.length, 1);
   assert.equal(stored[0].visitors, 100, "后写入推广费不覆盖已采集流量");
@@ -258,6 +265,7 @@ try {
   assert.equal(store.listReviewOrders({})[0].amount, 12000);
   const savedRules = store.setFeeRules([{ scope: "default", commissionRate: 0.2 }], "财务");
   assert.equal(savedRules[0].commissionRate, 0.2);
+  assert.equal(store.revision, 5, "修改测评和费率必须使已有日报失效");
   store.close();
 
   const reopened = await initShopDailyReportStore(dbPath);

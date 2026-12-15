@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { materializePerformanceFacts } from "../server/performance-analytics.js";
+import { materializePerformanceFacts, supplementalDependency } from "../server/performance-analytics.js";
 import { materializeWithPartitions, partitionFacts, summarizePartitionRows } from "../server/performance-partitions.js";
 import { createAnalyticsSummaryStore } from "../server/analytics-summary-store.js";
 import { miaoshouBusinessDate, reconcileMiaoshouPerformance } from "../server/miaoshou-performance.js";
@@ -42,6 +42,33 @@ assert.equal(split.has("2026-06-04"), false);
 
 const directory = mkdtempSync(join(tmpdir(), "perf-partitions-"));
 try {
+  const orders = [
+    fact("2026-06-01", "S1", "M", 1, 20000),
+    fact("2026-06-02", "S2", "M", 1, 20000),
+    fact("2026-06-03", "S3", "M", 1, 20000, { country: "越南" }),
+    fact("2026-06-04", "S4", "M", 1, 20000),
+    fact("2026-06-05", "S5", "SKU-A", 2, 50000),
+    fact("2026-06-06", "S5", "N", 1, 30000),
+  ];
+  const cost = { sku: "M", countryKey: "ID", effectiveDate: "2026-06-02", unitCostCny: 4 };
+  const later = { ...cost, effectiveDate: "2026-06-04", unitCostCny: 8 };
+  function checkCosts(costs, expected) {
+    const calculate = subset => materializePerformanceFacts({ facts: subset, products, exchangeRates: baseRates, supplementalProductCosts: costs });
+    const result = materializeWithPartitions({
+      facts: orders, cacheDirectory: join(directory, "costs"), staticHash: "v1", exchangeRates: baseRates,
+      costForFact: supplementalDependency(costs), materialize: calculate,
+    });
+    assert.deepEqual(result.rebuiltKeys, expected);
+    assert.deepEqual(canonical(result.rows), canonical(calculate(orders)));
+  }
+  checkCosts([later], orders.slice(0, 5).map(item => item.orderDate));
+  checkCosts([cost, later], ["2026-06-02"]);
+  checkCosts([{ ...cost, note: "备注修改" }, later], []);
+  checkCosts([{ ...cost, unitCostCny: 5 }, later], ["2026-06-02"]);
+  checkCosts([{ ...cost, enabled: false }, later], ["2026-06-02"]);
+  checkCosts([later, { ...cost, sku: "N", effectiveDate: "2026-06-06" }], ["2026-06-05"]);
+  checkCosts([], ["2026-06-04", "2026-06-05"]);
+
   const cacheDirectory = join(directory, "partitions");
   const first = materializeWithPartitions({ facts, cacheDirectory, staticHash: "s1", exchangeRates: baseRates, materialize: materialize(baseRates) });
   assert.equal(first.stats.partitionCount, 3);

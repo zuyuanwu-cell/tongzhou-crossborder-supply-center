@@ -2,7 +2,7 @@ import { parentPort, workerData } from "node:worker_threads";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { reconcileMiaoshouPerformance } from "./miaoshou-performance.js";
-import { materializePerformanceFacts } from "./performance-analytics.js";
+import { materializePerformanceFacts, supplementalDependency } from "./performance-analytics.js";
 import { initPerformanceAnalyticsStore } from "./performance-analytics-db.js";
 import { applyShopDirectoryProfile } from "./shop-directory.js";
 import { createHash } from "node:crypto";
@@ -10,6 +10,9 @@ import { materializeWithPartitions, PARTITION_SCHEMA_VERSION } from "./performan
 
 async function run() {
   const startedAt = Date.now();
+  const onStage = stage => {
+    if (workerData.reportProgress) parentPort.postMessage({ stage });
+  };
   const store = await initPerformanceAnalyticsStore(workerData.dbPath);
   let orderSnapshot = null;
   if (workerData.orderCachePath && existsSync(workerData.orderCachePath)) {
@@ -26,6 +29,7 @@ async function run() {
   const facts = sourceFacts
     .map((fact) => applyShopDirectoryProfile(fact, workerData.shopDirectory || {}));
   const miaoshouSnapshot = store.listMiaoshouPerformance();
+  onStage("核对交易来源");
   const hybrid = reconcileMiaoshouPerformance({
     facts,
     ...miaoshouSnapshot,
@@ -35,17 +39,19 @@ async function run() {
     shopDirectory: workerData.shopDirectory || null,
     syncState: workerData.syncState || {},
   });
-  // 产品、打包费、补录成本属于全局规则，变化时全部分区重算；汇率按分区日期单独计入哈希。
+  onStage("检查日期分区");
   const staticHash = createHash("sha1").update(JSON.stringify([
     PARTITION_SCHEMA_VERSION,
     workerData.products || {},
     workerData.packagingFeeRules || [],
-    workerData.supplementalProductCosts || [],
+    "cost-by-fact-v1",
   ])).digest("hex").slice(0, 20);
   const partitioned = materializeWithPartitions({
     facts: hybrid.facts,
     cacheDirectory: workerData.partitionDir || "",
     staticHash,
+    onStage,
+    costForFact: supplementalDependency(workerData.supplementalProductCosts),
     exchangeRates: workerData.exchangeRates || [],
     forceFull: workerData.forceFullMaterialization === true,
     loadReusedRows: !workerData.partitionDir,
