@@ -8663,3 +8663,22 @@ export function fetchInventoryReview(from: string, to: string, warehouseId: stri
     items: Pick<OverseasReconciliationSkuRow, "warehouseName" | "sku" | "actualInventoryQty" | "theoreticalInventoryQty" | "varianceQty">[];
   }>("/api/overseas-inventory-reconciliation?" + query, { signal });
 }
+
+type PerformanceScheduler = NonNullable<DashboardSummaryPayload["sync"]["scheduler"]>;
+export type SystemPerformanceSnapshot = {
+  scheduler?: Omit<PerformanceScheduler,"tasks"> & {
+    tasks: Array<PerformanceScheduler["tasks"][number] & { waiting: boolean; rerunQueued: boolean }>;
+  };
+  dailyReads?: { hits: number; joined: number; builds: number; pending: number };
+  diskFreeGb: number | null;
+  cpuSeconds: number;
+  uptimeSeconds: number;
+  memoryMb: { rss: number };
+  eventLoop: { p99Ms: number } | null;
+  routes: Array<{ route: string; count: number; p95Ms: number; errors: number }>;
+  slowThresholdMs: number;
+};
+
+export function fetchSystemPerformance(signal: AbortSignal) {
+  return requestJson<SystemPerformanceSnapshot>("/api/system/performance?limit=8", { signal });
+}

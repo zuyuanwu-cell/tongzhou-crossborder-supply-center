@@ -3,6 +3,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeIpAddress } from "./client-ip.js";
 import { Worker } from "node:worker_threads";
 import { createReadStream, mkdirSync, readFileSync, existsSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { gunzipSync } from "node:zlib";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { basename, extname, relative, resolve } from "node:path";
@@ -7098,6 +7101,7 @@ function phaseTimer(timing) {
 
 // Keep a bounded set of authorized snapshots. Paging, export and expansion reuse
 // the same calculations. Read permissions and resolve the shop scope on every request.
+const dailyReads = { hits: 0, joined: 0, builds: 0 };
 const dailySnapshots = new Map();
 const dailyPending = new Map();
 const dailyEpoch = randomBytes(12).toString("hex");
@@ -7121,10 +7125,17 @@ async function buildShopDailyReportResponse(params = {}, auth = directAuth, timi
   for (const [key, entry] of dailySnapshots) {
     if (now - entry.at > dailySnapshotTtlMs) dailySnapshots.delete(key);
   }
-  let snapshot = dailySnapshots.get(reportVersion)?.value;
-  if (!snapshot) {
+  const cached = dailySnapshots.get(reportVersion);
+  let snapshot = cached?.value;
+  if (snapshot) {
+    dailyReads.hits++;
+    dailySnapshots.delete(reportVersion);
+    dailySnapshots.set(reportVersion, cached);
+  } else {
     let pending = dailyPending.get(reportVersion);
+    if (pending) dailyReads.joined++;
     if (!pending) {
+      dailyReads.builds++;
       pending = calculateDailySnapshot(params, auth, t, permissions, range, prepared)
         .finally(() => dailyPending.delete(reportVersion));
       dailyPending.set(reportVersion, pending);
@@ -7147,14 +7158,19 @@ async function buildShopDailyReportResponse(params = {}, auth = directAuth, timi
     const page = Math.max(1, Math.trunc(Number(params.page)) || 1);
     const pageSize = Math.min(200, Math.max(1, Math.trunc(Number(params.pageSize)) || 50));
     const start = (page - 1) * pageSize;
-    const selected = [];
-    let total = 0;
-    for (const row of rows) {
-      if (params.detailShop && row.shopKey !== params.detailShop) continue;
-      if (params.status && row.dataStatus !== params.status) continue;
-      if (params.detailShop || (total >= start && total < start + pageSize)) selected.push(projectShopDailyRow(formatDailyRow(row), permissions));
-      total++;
+    // Keep indexes local to the authorized snapshot. Never cache formatted fields.
+    let matching = rows;
+    if (params.detailShop) {
+      snapshot.byShop ??= indexDailyRows(rows, "shopKey");
+      matching = snapshot.byShop.get(params.detailShop) || [];
+      if (params.status) matching = matching.filter(row => row.dataStatus === params.status);
+    } else if (params.status) {
+      snapshot.byStatus ??= indexDailyRows(rows, "dataStatus");
+      matching = snapshot.byStatus.get(params.status) || [];
     }
+    const total = matching.length;
+    const selected = (params.detailShop ? matching : matching.slice(start, start + pageSize))
+      .map(row => projectShopDailyRow(formatDailyRow(row), permissions));
     return { ok: true, reportVersion, total, page, pageSize, rows: selected };
   }
   const rowsIncluded = String(params.rows ?? "1") !== "0";
@@ -7169,6 +7185,37 @@ async function buildShopDailyReportResponse(params = {}, auth = directAuth, timi
     allowRecollect: permissions.view, allowReviewReceipt: permissions.edit && permissions.revenue,
   }));
   return { ...summary, coverage, reportVersion, rowsIncluded, rows: rowsIncluded ? rows.map(row => projectShopDailyRow(formatDailyRow(row), permissions)) : [] };
+}
+
+function indexDailyRows(rows, field) {
+  const groups = new Map();
+  for (const row of rows) {
+    const key = row[field];
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  return groups;
+}
+
+const execFileAsync = promisify(execFile);
+
+async function availableDiskGb(path) {
+  try {
+    if (typeof fsPromises.statfs === "function") {
+      const { bavail, bsize } = await fsPromises.statfs(path);
+      return Math.round(bavail * bsize / 1073741824 * 10) / 10;
+    }
+    if (process.platform === "linux") {
+      const { stdout } = await execFileAsync("df", ["-Pk", "--", path], {
+        env: { ...process.env, LC_ALL: "C" }, timeout: 3000, maxBuffer: 4096,
+      });
+      const availableKb = Number(stdout.trim().split(/\r?\n/).at(-1).trim().split(/\s+/)[3]);
+      return Number.isFinite(availableKb) ? Math.round(availableKb / 1048576 * 10) / 10 : null;
+    }
+  } catch {
+    // A disk read failure must not hide the other diagnostics.
+  }
+  return null;
 }
 
 async function calculateDailySnapshot(params, auth, t, permissions, range, prepared) {
@@ -10592,9 +10639,14 @@ async function handleRequest(req, res) {
         sendJson(res, 200, { ok: true });
         return;
       }
+      const diskFreeGb = await availableDiskGb(cacheDir);
       const memory = process.memoryUsage();
       sendJson(res, 200, {
         ok: true,
+        scheduler: syncScheduler.status(),
+        dailyReads: { ...dailyReads, pending: dailyPending.size },
+        diskFreeGb,
+        cpuSeconds: Math.round((process.cpuUsage().user + process.cpuUsage().system) / 1e6),
         node: process.version,
         uptimeSeconds: Math.round(process.uptime()),
         memoryMb: { rss: Math.round(memory.rss / 1048576), heapUsed: Math.round(memory.heapUsed / 1048576), external: Math.round(memory.external / 1048576) },

@@ -1,3 +1,4 @@
+import { SystemPerformance } from "./SystemPerformance";
 import { DecisionBoard } from "./DecisionBoard";
 import { InventoryReview, ReviewDelta } from "./QualityReview";
 import { CostPreview, ProfitReview, RiskStrip, useDashboardRisk } from "./ProfitReview";
@@ -3059,6 +3060,7 @@ function Dashboard({
   syncing: boolean;
   resourceState: CoreResourceState;
 }) {
+  const [diagnosticsOpen, setDiagnosticsOpen] = React.useState(false);
   const [heatmapPeriod, setHeatmapPeriod] = React.useState<HeatmapPeriod>("day");
   const [attentionCopyMessage, setAttentionCopyMessage] = React.useState("");
   const dataHealth = summary?.sync.dataHealth;
@@ -3535,16 +3537,17 @@ function Dashboard({
         </section>
       </section>
 
-      <details className="panel dashboard-diagnostics">
+      <details className="panel dashboard-diagnostics" onToggle={event => setDiagnosticsOpen(event.currentTarget.open)}>
         <summary>
           <span className="dashboard-diagnostics-title"><Activity size={18} /><span><strong>系统诊断</strong><small>同步健康、通知配置与仓库连接状态</small></span></span>
           <span className="dashboard-diagnostics-status">
-            <span className={`status-pill ${schedulerFailedTasks.length ? "danger" : "good"}`}>{schedulerFailedTasks.length ? `${schedulerFailedTasks.length} 项同步异常` : "同步正常"}</span>
+            <span className={`status-pill ${schedulerFailedTasks.length ? "danger" : "good"}`}>{schedulerFailedTasks.length ? `${schedulerFailedTasks.length} 项同步异常` : !scheduler ? "状态待加载" : !scheduler.enabled ? "调度已暂停" : "同步正常"}</span>
             <span className={`status-pill ${wecomHealthTone}`}>{wecomHealthLabel}</span>
             <ChevronDown size={17} />
           </span>
         </summary>
         <div className="dashboard-diagnostics-body">
+          {diagnosticsOpen && currentUser.role === "admin" && <SystemPerformance />}
           <section className="dashboard-diagnostic-section">
             <div className="panel-heading dashboard-section-heading"><div><h3>同步健康度</h3><p>下一次自动更新：{nextAutoSync}</p></div></div>
             <div className="sync-health-grid">
