@@ -42,6 +42,7 @@ export function createSyncScheduler({
   const restoredTasks = restoredTaskMap(restoredState);
   const runningByLane = new Map();
   const runningPromises = new Map();
+  const waiting = new Set();
   let timer = null;
 
   function nowDate() {
@@ -142,7 +143,11 @@ export function createSyncScheduler({
 
   function launch(task) {
     const lane = task.lane;
-    if (laneRunning(lane) >= laneLimit(lane)) return false;
+    if (laneRunning(lane) >= laneLimit(lane)) {
+      waiting.add(task);
+      return false;
+    }
+    waiting.delete(task);
     const started = nowDate();
     task.running = true;
     task.status = "running";
@@ -189,16 +194,25 @@ export function createSyncScheduler({
         runningByLane.set(lane, Math.max(0, laneRunning(lane) - 1));
         runningPromises.delete(task.id);
         saveState();
+        // Drain only tasks blocked by this lane. Keep newly due work on its heartbeat.
+        if (timer && waiting.size) {
+          const next = [...waiting].filter(item => item.lane === lane && taskDue(item)).sort(compareDue)[0];
+          if (next) launch(next);
+        }
       });
     runningPromises.set(task.id, completion);
     return true;
+  }
+
+  function compareDue(left, right) {
+    return right.priority - left.priority || Date.parse(left.nextRunAt) - Date.parse(right.nextRunAt) || left.id.localeCompare(right.id);
   }
 
   async function tick() {
     const at = nowDate();
     const due = [...tasks.values()]
       .filter((task) => taskDue(task, at))
-      .sort((left, right) => right.priority - left.priority || Date.parse(left.nextRunAt) - Date.parse(right.nextRunAt) || left.id.localeCompare(right.id));
+      .sort(compareDue);
     let started = 0;
     for (const task of due) {
       if (launch(task)) started += 1;
@@ -215,6 +229,7 @@ export function createSyncScheduler({
 
   function stop() {
     if (!timer) return;
+    waiting.clear();
     clearIntervalImpl(timer);
     timer = null;
   }
@@ -248,6 +263,7 @@ export function createSyncScheduler({
       intervalMs: task.intervalMs,
       status: task.running ? "running" : task.status,
       running: task.running,
+      waiting: waiting.has(task),
       rerunQueued: task.rerunRequested,
       lastStartedAt: task.lastStartedAt,
       lastCompletedAt: task.lastCompletedAt,
@@ -268,6 +284,7 @@ export function createSyncScheduler({
       generatedAt: nowDate().toISOString(),
       counts: {
         tasks: publicTasks.length,
+        waiting: waiting.size,
         running: publicTasks.filter((task) => task.running).length,
         failed: publicTasks.filter((task) => task.status === "failed").length,
       },

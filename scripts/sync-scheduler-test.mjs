@@ -100,4 +100,33 @@ const restored = createSyncScheduler({
 restored.register({ id: "products", label: "Products", intervalMs: 60 * 60_000, initialDelayMs: 5_000, run: async () => {} });
 assert.equal(restored.status().tasks[0].nextRunAt, restoredNextRunAt, "a future persisted schedule should survive restart");
 
+// A live scheduler should drain blocked tasks without waiting another heartbeat.
+for (const stopEarly of [false, true]) {
+  const hold = deferred();
+  const started = [];
+  const live = createSyncScheduler({
+    now: () => new Date(clock),
+    setIntervalImpl: () => ({}),
+    clearIntervalImpl: () => {},
+    laneLimits: { compute: 1 },
+  });
+  for (const priority of [1, 3, 2]) {
+    live.register({ id: String(priority), priority, lane: "compute", run: async () => {
+      started.push(priority);
+      if (priority === 3) await hold.promise;
+    } });
+  }
+  live.start();
+  await flush();
+  assert.deepEqual(started, [3]);
+  assert.equal(live.status().counts.waiting, 2);
+  assert.deepEqual(live.status().tasks.filter(t => t.waiting).map(t => t.id), ["1", "2"]);
+  if (stopEarly) live.stop();
+  hold.resolve();
+  await live.waitForIdle();
+  assert.deepEqual(started, stopEarly ? [3] : [3, 2, 1]);
+  assert.equal(live.status().counts.waiting, 0);
+  live.stop();
+}
+
 console.log("sync scheduler tests passed");

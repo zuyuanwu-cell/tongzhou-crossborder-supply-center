@@ -1,5 +1,6 @@
 import http from "node:http";
 import { Worker } from "node:worker_threads";
+import { statfs } from "node:fs/promises";
 import { createReadStream, mkdirSync, readFileSync, existsSync, statSync, writeFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
@@ -6360,6 +6361,7 @@ function phaseTimer(timing) {
 
 // Keep a bounded set of authorized snapshots. Paging, export and expansion reuse
 // the same calculations. Read permissions and resolve the shop scope on every request.
+const dailyReads = { hits: 0, joined: 0, builds: 0 };
 const dailySnapshots = new Map();
 const dailyPending = new Map();
 const dailyEpoch = randomBytes(12).toString("hex");
@@ -6383,10 +6385,17 @@ async function buildShopDailyReportResponse(params = {}, auth = directAuth, timi
   for (const [key, entry] of dailySnapshots) {
     if (now - entry.at > dailySnapshotTtlMs) dailySnapshots.delete(key);
   }
-  let snapshot = dailySnapshots.get(reportVersion)?.value;
-  if (!snapshot) {
+  const cached = dailySnapshots.get(reportVersion);
+  let snapshot = cached?.value;
+  if (snapshot) {
+    dailyReads.hits++;
+    dailySnapshots.delete(reportVersion);
+    dailySnapshots.set(reportVersion, cached);
+  } else {
     let pending = dailyPending.get(reportVersion);
+    if (pending) dailyReads.joined++;
     if (!pending) {
+      dailyReads.builds++;
       pending = calculateDailySnapshot(params, auth, t, permissions, range, prepared)
         .finally(() => dailyPending.delete(reportVersion));
       dailyPending.set(reportVersion, pending);
@@ -6409,18 +6418,33 @@ async function buildShopDailyReportResponse(params = {}, auth = directAuth, timi
     const page = Math.max(1, Math.trunc(Number(params.page)) || 1);
     const pageSize = Math.min(200, Math.max(1, Math.trunc(Number(params.pageSize)) || 50));
     const start = (page - 1) * pageSize;
-    const selected = [];
-    let total = 0;
-    for (const row of rows) {
-      if (params.detailShop && row.shopKey !== params.detailShop) continue;
-      if (params.status && row.dataStatus !== params.status) continue;
-      if (params.detailShop || (total >= start && total < start + pageSize)) selected.push(projectShopDailyRow(formatDailyRow(row), permissions));
-      total++;
+    // Keep indexes local to the authorized snapshot. Never cache formatted fields.
+    let matching = rows;
+    if (params.detailShop) {
+      snapshot.byShop ??= indexDailyRows(rows, "shopKey");
+      matching = snapshot.byShop.get(params.detailShop) || [];
+      if (params.status) matching = matching.filter(row => row.dataStatus === params.status);
+    } else if (params.status) {
+      snapshot.byStatus ??= indexDailyRows(rows, "dataStatus");
+      matching = snapshot.byStatus.get(params.status) || [];
     }
+    const total = matching.length;
+    const selected = (params.detailShop ? matching : matching.slice(start, start + pageSize))
+      .map(row => projectShopDailyRow(formatDailyRow(row), permissions));
     return { ok: true, reportVersion, total, page, pageSize, rows: selected };
   }
   const rowsIncluded = String(params.rows ?? "1") !== "0";
   return { ...summary, reportVersion, rowsIncluded, rows: rowsIncluded ? rows.map(row => projectShopDailyRow(formatDailyRow(row), permissions)) : [] };
+}
+
+function indexDailyRows(rows, field) {
+  const groups = new Map();
+  for (const row of rows) {
+    const key = row[field];
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  return groups;
 }
 
 async function calculateDailySnapshot(params, auth, t, permissions, range, prepared) {
@@ -9649,9 +9673,14 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 200, { ok: true });
         return;
       }
+      const disk = await statfs(cacheDir).catch(() => null);
       const memory = process.memoryUsage();
       sendJson(res, 200, {
         ok: true,
+        scheduler: syncScheduler.status(),
+        dailyReads: { ...dailyReads, pending: dailyPending.size },
+        diskFreeGb: disk ? Math.round(disk.bavail * disk.bsize / 1073741824 * 10) / 10 : null,
+        cpuSeconds: Math.round((process.cpuUsage().user + process.cpuUsage().system) / 1e6),
         node: process.version,
         uptimeSeconds: Math.round(process.uptime()),
         memoryMb: { rss: Math.round(memory.rss / 1048576), heapUsed: Math.round(memory.heapUsed / 1048576), external: Math.round(memory.external / 1048576) },

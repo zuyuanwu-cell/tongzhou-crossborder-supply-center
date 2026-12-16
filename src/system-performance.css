@@ -1,0 +1,11 @@
+.dashboard-diagnostics .system-perf { padding: 16px 20px; font-size: 13px; color: #26425e; }
+.system-perf header, .system-perf .perf-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.system-perf button { margin-left: auto; padding: 6px 12px; background: white; border: 1px solid #ccdbe7; border-radius: 7px; color: #185e84; cursor: pointer; }
+.system-perf small, .system-perf p { color: #52697f; font-size: 12px; }
+.system-perf .perf-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,200px),1fr)); gap: 8px; margin: 12px 0; }
+.perf-grid > div { background: #f3f7fb; padding: 12px; border-radius: 9px; }
+.system-perf .perf-grid strong { display: block; font-size: 17px; margin: 5px 0; color: #103f5e; }
+.system-perf .perf-row { padding: 8px 0; border-bottom: 1px solid #edf1f5; overflow-wrap: anywhere; }
+.system-perf .perf-row > :first-child { flex: 1 1 220px; min-width: 0; }
+.system-perf summary { cursor: pointer; margin-top: 12px; color: #185e84; }
+.system-perf .perf-slow, .system-perf [role=alert] { color: #a53c14; }

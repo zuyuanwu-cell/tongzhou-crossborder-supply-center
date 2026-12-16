@@ -1041,6 +1041,11 @@ async function main() {
   if (!systemPerformance.routes?.some((route) => route.route === "GET /api/shop-daily-report") || !Array.isArray(systemPerformance.persist)) {
     throw new Error(`/api/system/performance missing request timing: ${JSON.stringify(systemPerformance).slice(0, 600)}`);
   }
+  const { scheduler: taskStatus, dailyReads } = systemPerformance;
+  if (!taskStatus || taskStatus.counts.waiting !== taskStatus.tasks.filter(task => task.waiting).length ||
+      !dailyReads || !(dailyReads.hits >= 5) || !(dailyReads.builds >= 2) || dailyReads.pending !== 0) {
+    throw new Error("Missing scheduler queue or daily snapshot diagnostics");
+  }
   console.log("[ok] shop daily summary without rows, /api/system/performance");
 
   const movement = await expectJson("/api/movement", { headers: authHeaders });
