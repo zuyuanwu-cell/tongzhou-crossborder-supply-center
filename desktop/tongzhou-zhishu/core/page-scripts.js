@@ -195,7 +195,7 @@ return { href: location.href, results };
  * 在已登录的 Shopee 卖家中心生成并下载官方订单报表。
  * 登录参数只在页面进程里从同源请求继承，不会返回给 Node，也不会写入日志或配置。
  */
-function orderReportBody({ startDate, endDate, language = "en", maxBytes = 5 * 1024 * 1024 }) {
+function orderReportBody({ startDate, endDate, resumeId = "", language = "en", maxBytes = 5 * 1024 * 1024 }) {
   return `
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const resources = performance.getEntriesByType("resource").map((entry) => entry.name || "");
@@ -241,7 +241,8 @@ const readJson = async (pathname, params) => {
   if (code !== undefined && ![0, "0", 200, "200"].includes(code)) throw new Error((json && (json.message || json.msg)) || ("Shopee 订单报表接口错误 " + code));
   return json || {};
 };
-const created = await readJson("/api/v3/order/request_order_report", {
+const priorId = ${JSON.stringify(String(resumeId))};
+const created = priorId ? {report_id:priorId} : await readJson("/api/v3/order/request_order_report", {
   start_date: ${JSON.stringify(startDate)},
   end_date: ${JSON.stringify(endDate)},
   language: ${JSON.stringify(language)},
@@ -262,7 +263,7 @@ for (let attempt = 0; attempt < 60; attempt += 1) {
   report = null;
   await sleep(3000);
 }
-if (!report) throw new Error("等待 Shopee 订单报表生成超时。");
+if (!report) return { pending: true, reportId: String(reportId) };
 const response = await fetchWithRateLimit(apiUrl("/api/v3/settings/download_report/", { report_id: reportId }), "download_report");
 if (!response.ok) throw new Error("下载 Shopee 订单报表失败：HTTP " + response.status);
 const bytes = new Uint8Array(await response.arrayBuffer());

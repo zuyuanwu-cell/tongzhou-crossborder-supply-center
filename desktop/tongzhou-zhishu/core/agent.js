@@ -51,6 +51,9 @@ class NodeAgent {
     this.lastHeartbeat = null;
     this.lastError = "";
     this.progress = "";
+    this.activity = {};
+    this.probe = {};
+    this.managed = this.store.get()?.node?.managed === true;
     this.onUnauthorized = null;
     this.onScheduleChanged = null;
   }
@@ -62,7 +65,11 @@ class NodeAgent {
 
   start() {
     this.stop();
-    const tick = () => this.heartbeat().catch(() => {});
+    const tick = () => {
+      if (this.heartbeating) return;
+      this.heartbeating = true;
+      void this.heartbeat().catch(() => {}).finally(() => { this.heartbeating = false; });
+    };
     this.timers.push(setInterval(tick, this.intervalMs));
     this.timers.push(setInterval(() => this.flushLogs().catch(() => {}), this.logFlushMs));
     setTimeout(tick, 3000);
@@ -80,8 +87,19 @@ class NodeAgent {
     if (this.logQueue.length > 2000) this.logQueue.splice(0, this.logQueue.length - 2000);
   }
 
-  setProgress(message) {
-    this.progress = String(message || "").slice(0, 200);
+  setProgress(message, event = {}) {
+    const next = String(message || "").slice(0, 200);
+    const phase = event.phase === "order-report-cooldown" ? "rate_limit" : event.phase;
+    const at = Date.now();
+    const old = this.activity;
+    const changed = old.phase !== phase || next !== this.progress || old.storeId !== event.storeId;
+    this.activity = {
+      sequence: (old.sequence || 0) + Number(changed), phase, storeId: event.storeId,
+      at: changed ? at : old.at || at, waitUntil: event.waitUntil || "",
+      storeStartedAt: !event.storeId ? 0 : old.storeId !== event.storeId || old.phase === "rate_limit" ? at : old.storeStartedAt || at,
+      completed: event.index ?? old.completed ?? 0, total: event.total ?? old.total ?? 0,
+    };
+    this.progress = next;
   }
 
   storesForReport() {
@@ -95,7 +113,7 @@ class NodeAgent {
         enabled: store.enabled,
         shopName: target.shopName || "",
         shopKey: target.shopKey || "",
-        matched: !target.auto || Boolean(target.matched),
+        matched: (!this.managed || store.targets.length === 1) && (!target.auto || Boolean(target.matched)),
         lastStatus: store.last?.status || "",
         lastMessage: store.last?.message || "",
         failureCategory: store.last?.failureCategory || "",
@@ -127,16 +145,21 @@ class NodeAgent {
     return {
       version: this.version,
       commandProtocol: 1,
+      managed: this.managed,
       scopedShopCommands: true,
       shopeeRebateHistory: true,
       commandReceipts: this.commandInbox().map(({ id, status, runId, message }) => ({ id, status, runId, message })),
       hostname: os.hostname(),
       platforms: [...new Set(stores.map((store) => store.platform).filter(Boolean))],
       running: Boolean(running),
-      currentRun: running ? { id: running.id, commandId: running.commandId, startedAt: running.startedAt, progress: this.progress } : null,
+      currentRun: running ? { ...this.activity, id: running.id, commandId: running.commandId, startedAt: running.startedAt, progress: this.progress } : null,
       health: {
-        ziniaoCli: Boolean(this.cli.path) && !this.collector.nodeFailure,
-        ziniaoMessage: this.collector.nodeFailure?.message || (this.cli.path ? "" : "没有找到紫鸟 CLI"),
+        ...this.probe,
+        recovery: this.recovery || "",
+        scheduledAt: config.scheduledAt || "",
+        uploadPendingSince: this.store.uploadOutbox?.()[0]?.createdAt || "",
+        ziniaoCli: this.probe.bridge ? this.probe.bridge === "ok" : Boolean(this.cli.path) && !this.collector.nodeFailure,
+        ziniaoMessage: this.probe.message || this.collector.nodeFailure?.message || (this.cli.path ? "" : "没有找到紫鸟 CLI"),
         nodeFailure: this.collector.nodeFailure,
         zhongtai: true,
       },
@@ -161,6 +184,11 @@ class NodeAgent {
       if (error.status === 401 && this.onUnauthorized) this.onUnauthorized();
       return null;
     }
+    this.managed = response.managed === true;
+    if (this.store.get().node && Boolean(this.store.get().node.managed) !== this.managed) {
+      this.store.update(config => { config.node.managed = this.managed; });
+    }
+    this.onManaged?.(this.managed);
     this.applyWindowRecovery(response.node);
     this.applySchedule(response.schedule);
     this.applyQuality(response.quality);
@@ -283,7 +311,10 @@ class NodeAgent {
       while (true) {
         const command = this.commandInbox().find((item) => ["accepted", "running"].includes(item.status));
         if (!command) break;
+        if (this.managed && this.probe.bridge !== "ok" && command.type !== "refresh-stores") break;
+        if (this.shouldYield?.()) break;
         while (this.collector.running) await sleep(5000);
+        if (this.shouldYield?.()) break;
         this.updateCommands((items) => items.map((item) => item.id === command.id ? { ...item, status: "running" } : item));
         await this.execute(command);
       }
@@ -305,6 +336,29 @@ class NodeAgent {
         return;
       }
       if (command.type === "collect" || command.type === "collect-rebates") {
+        if (this.managed && command.source === "quality" && !command.targetShopKey) {
+          const prior = this.store.history().find(item => item.commandId === command.id);
+          if (prior && !prior.finishedAt && !prior.incremental && prior.rowCount) {
+            await this.collector.salvage(prior);
+          }
+          if (!command.createdAt || Date.now() - Date.parse(command.createdAt) > 86400000) {
+            await ack("rejected", { message: "旧补采任务已失效，等待中台重新核对缺口" });
+            return;
+          }
+          if (command.autoRepair) {
+            const binding = this.storesForReport().find(s => s.storeId === command.storeIds?.[0] && s.enabled && s.matched);
+            if (!binding?.shopKey || command.storeIds.length !== 1) {
+              await ack("rejected", { message: "绑定已变化，等待重新核对" });
+              return;
+            }
+            const checked = await client.agent("repair-check", { commandId: command.id, storeId: binding.storeId, shopKey: binding.shopKey });
+            command = { ...command, dates: command.dates.filter(date => checked.dates.includes(date)) };
+            if (!command.dates.length) {
+              await ack("done", { message: "数据已完整或命令已失效，跳过" });
+              return;
+            }
+          }
+        }
         await ack("running");
         const result = await this.runCollect({
           storeIds: command.storeIds || null, dates: command.dates || null, mode: command.mode || "upload",
@@ -342,10 +396,11 @@ class NodeAgent {
       // A final run snapshot can arrive after the active flusher observed an
       // empty queue but before its promise is cleared.  Re-check after joining
       // so a caller never returns while that newer snapshot is still pending.
-      if (this.pendingRuns.size) return this.flushRuns();
+      if (this.pendingRuns.size && !this.reportFailed) return this.flushRuns();
       return;
     }
     if (!this.pendingRuns.size) return;
+    this.reportFailed = false;
     this.flushingRuns = (async () => {
       const client = this.clientFactory();
       while (this.pendingRuns.size) {
@@ -356,6 +411,7 @@ class NodeAgent {
             // 同一运行在请求途中可能由“进行中”更新为“已完成”；只删除实际已发送的版本。
             if (this.pendingRuns.get(id) === run) this.pendingRuns.delete(id);
           } catch {
+            this.reportFailed = true;
             // 保留未上报版本，下次心跳继续补报。
             return;
           }
@@ -367,7 +423,7 @@ class NodeAgent {
     } finally {
       this.flushingRuns = null;
     }
-    if (this.pendingRuns.size) return this.flushRuns();
+    if (this.pendingRuns.size && !this.reportFailed) return this.flushRuns();
   }
 
   async flushLogs() {

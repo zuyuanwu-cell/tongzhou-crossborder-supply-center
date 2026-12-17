@@ -6,7 +6,8 @@ const { app, BrowserWindow, ipcMain, Tray, Menu, dialog, shell, safeStorage, nat
 const fs = require("node:fs");
 const path = require("node:path");
 
-const { ConfigStore } = require("./core/config");
+const { startGuardian, readState, startMissingClient } = require("./core/guardian");
+const { ConfigStore, writeAtomic } = require("./core/config");
 const { ZiniaoCli, installCli, CLI_VERSION } = require("./core/ziniao");
 const { ZhongtaiClient } = require("./core/zhongtai");
 const { Collector, defaultDates } = require("./core/collector");
@@ -164,6 +165,7 @@ const updater = new Updater({
 
 function relaunchApp() {
   quitting = true;
+  stopGuardian?.();
   miaoshouSession.destroy();
   // 窗口没显示（后台运行）时，重启后也保持在后台。
   const args = process.argv.slice(1).filter((arg) => arg !== "--hidden");
@@ -193,24 +195,101 @@ agent.onScheduleChanged = () => {
 };
 collector.onRunUpdate = (entry) => agent.reportRun(entry);
 
+const bootedAt = Date.now();
+let stopGuardian;
+let probeBusy = false;
+let failures = 0;
+let lastLaunch = 0;
+let protectedUntil = 0;
+async function probeBridge() {
+  if (probeBusy || !agent.managed) return;
+  probeBusy = true;
+  try {
+    await cli.probeBridge();
+    failures = 0;
+    agent.probe = { bridge: "ok", checkedAt: new Date().toISOString() };
+    if (collector.nodeFailure?.failureCategory === "bridge") collector.nodeFailure = null;
+  } catch (error) {
+    failures++;
+    const bridge = !cli.path ? "missing" : /登录|login/i.test(error.message) ? "login" : failures >= 3 ? "down" : "checking";
+    agent.probe = { bridge, checkedAt: new Date().toISOString(), message: bridge === "checking" ? "等待紫鸟连接复检" :
+      bridge === "login" ? "请登录紫鸟" : bridge === "missing" ? "未找到紫鸟 CLI" : "紫鸟 Bridge 连续三次不可达" };
+    if (bridge === "down" && Date.now() - lastLaunch > 30 * 60000) {
+      lastLaunch = Date.now();
+      startMissingClient(log);
+    }
+  } finally { probeBusy = false; }
+}
+
+agent.onManaged = managed => {
+  collector.managed = managed;
+  if (!managed) {
+    stopGuardian?.();
+    stopGuardian = null;
+    return;
+  }
+  if (!agent.probe.checkedAt) void probeBridge();
+  if (stopGuardian || process.platform !== "win32" || !app.isPackaged || Date.now() < protectedUntil) return;
+  const state = readState(dataDir);
+  collector.guardianState = state;
+  if (state.at) agent.recovery = new Date(state.at).toISOString() + " " + state.reason;
+  stopGuardian = startGuardian(dataDir, () => collector.running ?
+    { ...agent.activity, runId: collector.running.id, commandId: collector.running.commandId } : null, msg => {
+      if (msg.abort) {
+        log("warn", "采集阶段已超过10分钟无进展，正在中止当前紫鸟调用");
+        collector.skipStalled = true;
+        cli.interrupt?.();
+      }
+      if (msg.blocked || msg.failed) {
+        protectedUntil = Date.now() + 30 * 60000;
+        stopGuardian = null;
+        agent.recovery = msg.blocked ? "自动恢复达到上限，请检查云电脑" : "守护进程异常退出，请检查云电脑";
+        log("error", agent.recovery);
+      }
+    });
+};
 const schedulerStateFile = path.join(dataDir, "scheduler.json");
 const scheduler = new Scheduler({
-  getSchedule: () => store.get().schedule,
+  getSchedule: () => ({ ...store.get().schedule, managed: agent.managed }),
   log,
   state: (() => {
     try {
-      return JSON.parse(fs.readFileSync(schedulerStateFile, "utf8"));
+      const state = JSON.parse(fs.readFileSync(schedulerStateFile, "utf8"));
+      // Old versions marked a busy slot done before starting any run.
+      const today = new Date();
+      const prefix = [today.getFullYear(), String(today.getMonth()+1).padStart(2,"0"), String(today.getDate()).padStart(2,"0")].join("-");
+      const history = store.history();
+      state.done = (state.done || []).filter(key => !key.startsWith(prefix) ||
+        history.some(r => r.trigger === "schedule" && Date.parse(r.startedAt) >= new Date(key.replace(" ", "T")).getTime()));
+      return state;
     } catch {
       return { done: [] };
     }
   })(),
-  saveState: (state) => fs.writeFileSync(schedulerStateFile, JSON.stringify(state)),
-  run: () => startCollect({ mode: store.get().schedule.autoUpload ? "upload" : "preview", trigger: "schedule" }).catch((error) => log("error", `定时采集失败：${error.message}`)),
+  saveState: state => writeAtomic(schedulerStateFile, JSON.stringify(state)),
+  run: async keys => {
+    if ((!agent.lastHeartbeat && agent.enabled() && !agent.managed && Date.now() - bootedAt < 90000) || collector.running || Date.now() < protectedUntil || (agent.managed && agent.probe.bridge !== "ok")) return { deferred: true };
+    const mode = store.get().schedule.autoUpload ? "upload" : "preview";
+    const commandId = agent.managed ? "schedule-" + keys[0].replace(/[^0-9]/g, "") : "";
+    let ids = null;
+    if (agent.managed) {
+      const bindings = agent.storesForReport().filter(s => /shopee/i.test(s.platform) && s.enabled && s.matched && s.shopKey);
+      ids = bindings.filter(s => bindings.filter(v => v.shopKey === s.shopKey).length === 1).map(s => s.storeId);
+      if (!ids.length) return { deferred: true };
+    }
+    log("info", "定时采集开始 " + keys.join("、"));
+    const result = await startCollect({ mode, storeIds: ids, trigger: "schedule", commandId });
+    if (result.nodeFailure && !result.rowCount) protectedUntil = Date.now() + 5 * 60000;
+    return result;
+  },
 });
 
 // ---------------------------------------------------------------------------
 // 采集
 // ---------------------------------------------------------------------------
+agent.shouldYield = () => Date.now() < protectedUntil ||
+  (agent.managed && store.get().schedule.enabled && scheduler.pending.size > 0);
+collector.shouldYield = agent.shouldYield;
 
 async function startCollect({ storeIds = null, dates = null, mode = "upload", refresh = false, repair = false, rebateHistory = false, trigger = "manual", commandId = "", targetShopKey = "" } = {}) {
   if (collector.running) throw new Error("已有采集任务在运行");
@@ -221,6 +300,9 @@ async function startCollect({ storeIds = null, dates = null, mode = "upload", re
   mainWindow?.webContents.send("run-state", { running: true });
   updateTray();
   try {
+    agent.activity = { at: Date.now() };
+    agent.progress = "";
+    if (trigger === "schedule") store.update(config => { config.scheduledAt = new Date().toISOString(); });
     const result = await collector.collect({
       storeIds,
       dates,
@@ -233,7 +315,7 @@ async function startCollect({ storeIds = null, dates = null, mode = "upload", re
       targetShopKey,
       isUnderPressure: resources.isUnderPressure,
       onProgress: (event) => {
-        if (event.message) agent.setProgress(event.message);
+        if (event.message) agent.setProgress(event.message, event);
         mainWindow?.webContents.send("progress", event);
       },
     });
@@ -629,6 +711,7 @@ function createTray() {
 
 app.on("second-instance", showWindow);
 app.on("before-quit", () => {
+  stopGuardian?.();
   quitting = true;
   miaoshouSession.destroy();
 });
@@ -640,6 +723,8 @@ app.whenReady().then(() => {
   const hidden = process.argv.includes("--hidden");
   createWindow({ hidden });
   createTray();
+  if (agent.managed) agent.onManaged(true);
+  setInterval(probeBridge, 60000).unref();
   scheduler.start();
   agent.start();
   miaoshouKeeper.start();

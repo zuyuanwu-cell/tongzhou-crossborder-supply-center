@@ -186,6 +186,11 @@ class ZiniaoCli {
         windowsHide: true,
         env: { ...process.env, ...this.extraEnv, NO_COLOR: "1" },
       });
+      if (args[0] === "page" || args[0] === "zclaw" || (args[0] === "store" && args[1] === "open")) {
+        const interrupt = () => { try { child.kill(); } catch { /* already stopped */ } };
+        this.interrupt = interrupt;
+        child.once("close", () => { if (this.interrupt === interrupt) this.interrupt = null; });
+      }
       this.spawnCount += 1;
       let stdout = "";
       let stderr = "";

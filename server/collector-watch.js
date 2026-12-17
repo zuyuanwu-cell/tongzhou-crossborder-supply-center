@@ -18,7 +18,7 @@ export function assess(node, quality, now, apiOk = true) {
   const run = status.currentRun;
   const health = status.health || {};
   const rows = (quality?.lastEvaluation?.rows || []).filter(row => row.watched);
-  const stale = age(now, quality?.lastCycle?.at) > 45 * minute;
+  const stale = !rows.length || age(now, quality?.lastCycle?.at) > 45 * minute;
   const stores = (status.stores || []).filter(s => s.enabled && /shopee/i.test(s.platform));
   const names = new Map(stores.filter(s => s.matched && s.shopKey).map(s => [s.shopKey, clean(s.storeName)]));
   const yesterday = localDay(now - 86400000);
@@ -55,6 +55,7 @@ export function assess(node, quality, now, apiOk = true) {
   else {
     if (["down", "missing", "login"].includes(health.bridge) || (!health.bridge && health.ziniaoCli === false))
       issues.bridge = "紫鸟不可用，请检查客户端和登录状态";
+    if (/达到上限|守护进程异常/.test(health.recovery || "")) issues.guardian = "守护进程需要人工检查";
     if (status.managed && age(now, health.checkedAt) > 4 * minute) issues.probe = "紫鸟连接检测已停止";
     const waiting = run?.phase === "rate_limit" && Date.parse(run.waitUntil) > now && Date.parse(run.waitUntil) <= now + 6 * 3600000;
     if (run && !waiting && age(now, run.progressedAt || run.startedAt) >= 10 * minute)
@@ -67,6 +68,8 @@ export function assess(node, quality, now, apiOk = true) {
       issues.schedule = "14:30 定时采集未启动，请检查任务队列";
     if (health.nodeFailure && !issues.bridge && age(now, health.nodeFailure.at) < 30 * minute)
       issues.paused = "采集暂停，请检查 " + clean(health.nodeFailure.stage);
+    if (health.recovery && !issues.guardian && age(now, String(health.recovery).split(" ")[0]) < 30 * minute)
+      issues.restart = "自动恢复记录 " + clean(health.recovery);
     if (blockers.length) issues.manual = "待人工处理 " + blockers.length + " 家\n" + blockers.slice(0, 12).join("\n");
     if (!names.size) issues.binding = "没有可用的 Shopee 店铺绑定";
   }
@@ -132,6 +135,18 @@ function request(url, payload) {
   });
 }
 
+export function applyNotificationPolicy(state, cfg, now) {
+  // Never replay events generated while muted, including undelivered attempts.
+  state.notify = cfg.notify === true && Boolean(cfg.robotId && cfg.robotName);
+  if (state.notify) return true;
+  for (const item of state.queue.splice(0)) {
+    state.events.unshift({ key: item.key, kind: item.kind, at: new Date(item.at || now).toISOString(),
+      muted: true, ok: false, message: item.content.slice(0, 420) });
+  }
+  state.events.length = Math.min(100, state.events.length);
+  return false;
+}
+
 export async function deliver(state, send, now, save) {
   const failed = new Set();
   for (const item of state.queue.slice()) {
@@ -153,7 +168,7 @@ export async function deliver(state, send, now, save) {
 async function monitor() {
   const dir = resolve(process.env.CACHE_DIR || ".cache");
   const read = name => JSON.parse(readFileSync(resolve(dir, name + ".json"), "utf8"));
-  const cfg = read("collector-watch");
+  read("collector-watch");
   const file = resolve(dir, "collector-incidents.json");
   const state = existsSync(file) ? read("collector-incidents") : {};
   const save = () => {
@@ -163,15 +178,19 @@ async function monitor() {
   async function tick() {
     const apiOk = await request("http://127.0.0.1:8787/api/health").catch(() => false);
     state.failures = apiOk ? 0 : (state.failures || 0) + 1;
+    const cfg = read("collector-watch");
     const node = read("collector-center").nodes[cfg.primaryNodeId];
     state.name = node?.alias || "主采集节点";
     const now = Date.now();
     const report = assess(node, read("collector-quality/quality"), now, state.failures < 2);
     advance(state, report, now);
+    const enabled = applyNotificationPolicy(state, cfg, now);
     save();
+    if (!enabled) return;
     const robot = read("wecom-notifications").robots.find(r => r.enabled && r.id === cfg.robotId && r.name === cfg.robotName);
     await deliver(state, content => {
-      if (!robot?.webhookUrl) throw new Error("未绑定");
+      const live = read("collector-watch");
+      if (live.notify !== true || live.robotId !== cfg.robotId || !robot?.webhookUrl) throw new Error("未绑定");
       while (Buffer.byteLength(content) > 3900) content = content.slice(0, -30);
       return request(robot.webhookUrl, { msgtype: "markdown", markdown: { content } });
     }, now, save);

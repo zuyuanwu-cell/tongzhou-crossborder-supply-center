@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { assess, advance, deliver } from "../server/collector-watch.js";
+import { assess, advance, deliver, applyNotificationPolicy } from "../server/collector-watch.js";
 import { createCollectorQuality, addDays } from "../server/collector-quality.js";
 import { createCollectorCenter } from "../server/collector-center.js";
 
@@ -78,3 +78,10 @@ now += 60_000;
 beat();
 assert.equal(center.getNode(paired.node.id).currentRun.progressedAt,at);
 console.log("PASS: stale aliases 72 -> 4, coverage, receipts, cooldown, dedup, delivery retry and recovery");
+
+assert.equal(applyNotificationPolicy(state, {notify:false,robotId:"configured",robotName:"demo"},now),false);
+assert.equal(state.queue.length,0);
+assert.equal(state.events[0].muted, true);
+assert.equal(applyNotificationPolicy(state, {notify:true}, now), false);
+assert.equal(applyNotificationPolicy(state, {notify:true,robotId:"demo",robotName:"test"}, now),true);
+assert.equal(state.queue.length,0,"muted events never replay");

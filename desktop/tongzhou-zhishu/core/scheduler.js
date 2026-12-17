@@ -31,6 +31,8 @@ class Scheduler {
     this.log = log;
     this.intervalMs = intervalMs;
     this.done = new Set(state.done || []);
+    this.pending = new Set(state.pending || []);
+    this.busy = false;
     this.saveState = saveState;
     this.timer = null;
   }
@@ -46,17 +48,37 @@ class Scheduler {
     this.timer = null;
   }
 
+  persist() {
+    this.saveState({ done: [...this.done].slice(-60), pending: [...this.pending] });
+  }
+
   async tick(now = new Date()) {
     const schedule = this.getSchedule();
-    if (!schedule?.enabled) return null;
-    const due = dueSlots({ times: schedule.times, now, done: this.done });
-    if (!due.length) return null;
-    for (const key of due) this.done.add(key);
-    // 只保留最近 60 个记录。
-    this.done = new Set([...this.done].slice(-60));
-    this.saveState({ done: [...this.done] });
-    this.log("info", `定时采集开始（${due.join("、")}）`);
-    return this.runJob(due);
+    if (!schedule?.enabled || this.busy) return null;
+    const due = dueSlots({ times: schedule.times, now, done: this.done, graceMinutes: schedule.managed ? 1440 : 120 });
+    for (const key of due) this.pending.add(key);
+    const today = slotKey(now, "").trim();
+    for (const key of this.pending) {
+      if (!key.startsWith(today + " ") || !schedule.times.includes(key.slice(-5))) this.pending.delete(key);
+    }
+    if (!this.pending.size) return null;
+    const keys = [...this.pending];
+    this.persist();
+    this.busy = true;
+    try {
+      const result = await this.runJob(keys);
+      if (!result || result.deferred) return null;
+      if (result.nodeFailure && !result.rowCount) return null;
+      for (const key of keys) {
+        this.pending.delete(key);
+        this.done.add(key);
+      }
+      this.done = new Set([...this.done].slice(-60));
+      this.persist();
+      return result;
+    } finally {
+      this.busy = false;
+    }
   }
 }
 

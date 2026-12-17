@@ -15605,7 +15605,7 @@ async function handleRequest(req, res) {
 
       if (url.pathname === "/api/collector/nodes" && req.method === "GET") {
         const incidents = collectorWatch.primaryNodeId ? loadJsonCache(resolve(cacheDir, "collector-incidents.json")) : null;
-        const monitoring = incidents ? { nodeId: collectorWatch.primaryNodeId, checkedAt: incidents.checkedAt,
+        const monitoring = incidents ? { nodeId: collectorWatch.primaryNodeId, notify: incidents.notify === true, checkedAt: incidents.checkedAt,
           coverage: incidents.coverage, alerts: Object.values(incidents.open || {}).map(event => event.note),
           pending: incidents.queue?.length || 0, events: incidents.events?.slice(0, 20) || [] } : null;
         sendJson(res, 200, { ok: true, nodes: collectorCenter.listNodes(), monitoring, onlineWindowSeconds: 180, serverTime: new Date().toISOString() });

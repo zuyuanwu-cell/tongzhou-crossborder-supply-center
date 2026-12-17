@@ -347,6 +347,26 @@ class Collector {
     return job;
   }
 
+  async salvage(previous) {
+    const rows = this.store.resultRows(previous.id);
+    if (!rows.length) return;
+    const job = this.queueUpload(previous.id);
+    const upload = await this.attemptUploadJob(job, { force: true });
+    const final = { ...previous, finishedAt: new Date().toISOString(), status: "partial", upload };
+    this.store.updateHistory(previous.id, final);
+    this.onRunUpdate?.(final);
+  }
+
+  async uploadStore(entry, storeId, rows) {
+    if (!rows.length) return;
+    const suffix = require("node:crypto").createHash("sha256").update(storeId).digest("hex").slice(0, 18);
+    const runId = entry.id + "-" + suffix;
+    const id = this.uploadJobId(runId);
+    this.store.saveResultRows(runId, rows);
+    const job = this.store.upsertUploadJob({ id, runId, parentId: entry.id, storeId, status: "queued" });
+    return this.attemptUploadJob(job, { force: true });
+  }
+
   async attemptUploadJob(inputJob, { force = false, throwOnError = false } = {}) {
     let job = this.store.uploadOutbox().find((item) => item.id === inputJob?.id) || inputJob;
     if (!job?.runId) throw new Error("Invalid upload job");
@@ -419,6 +439,15 @@ class Collector {
         at: new Date().toISOString(),
       };
       this.store.removeUploadJob(job.id);
+      if (job.parentId) {
+        const parent = this.store.history().find(item => item.id === job.parentId);
+        if (parent?.finishedAt && !this.store.uploadOutbox().some(item => item.parentId === job.parentId)) {
+          const patch = { status: this.baseRunStatus(parent), upload: { ...upload, rowCount: parent.rowCount, written: parent.rowCount } };
+          this.store.updateHistory(parent.id, patch);
+          this.onRunUpdate?.({ ...parent, ...patch });
+        }
+        return upload;
+      }
       const run = (this.store.history() || []).find((item) => item.id === job.runId);
       const patch = { upload, status: this.baseRunStatus(run) };
       this.store.updateHistory(job.runId, patch);
@@ -542,7 +571,7 @@ class Collector {
       const open = await this.cli.windowIsOpen(lease.storeId, { identity: true });
       if (open) {
         const matchesLease = typeof open === "string" && open === pending.instance;
-        const dedicatedRecovery = this.config().node?.autoClosePendingWindow === true;
+        const dedicatedRecovery = !this.managed && this.config().node?.autoClosePendingWindow === true;
         if (!matchesLease && !dedicatedRecovery) {
           throw collectionError("WINDOW_UNCONFIRMED", "上一批窗口仍打开，无法确认窗口归属，请先关闭该店铺窗口", "window_close");
         }
@@ -552,6 +581,7 @@ class Collector {
         const recovery = matchesLease ? "已恢复并关闭上次采集的残留窗口" : "专用采集节点已按店铺编号关闭上次采集的残留窗口";
         this.log("info", `${lease.storeName}（${lease.storeId}）：${recovery}`);
       } else if (open === null) {
+        if (this.managed) throw collectionError("WINDOW_UNCONFIRMED", "无法确认窗口归属，已保留并等待人工核实", "window_close");
         await this.openCollectedWindow(lease, "", { recovering: true });
         await this.closeCollectedWindow(lease);
       }
@@ -953,8 +983,9 @@ class Collector {
     const until = Math.max(this.shopeeRateLimitUntil, gapUntil);
     const waitMs = Math.max(0, until - Date.now());
     if (!waitMs) return;
-    onProgress({ storeId, phase: "order-report-cooldown", message: `Shopee 报表接口冷却中，约 ${Math.ceil(waitMs / 60000)} 分钟后自动续跑` });
+    onProgress({ storeId, phase: "order-report-cooldown", waitUntil: new Date(until).toISOString(), message: `Shopee 报表接口冷却中，约 ${Math.ceil(waitMs / 60000)} 分钟后自动续跑` });
     await this.waitCancelable(waitMs);
+    onProgress({ storeId, phase: "order-report", message: "冷却结束，继续读取报表" });
   }
 
   async runReplayBatches({
@@ -1170,7 +1201,31 @@ class Collector {
         for (let attempt = 1; attempt <= maxAttempts && !downloaded; attempt += 1) {
           await this.waitForShopeeReportSlot({ storeId: store.storeId, onProgress });
           try {
-            downloaded = await this.cli.runInPage(store.storeId, orderReportBody(window), { timeoutMs: Math.max(timeoutMs, 5 * 60 * 1000) });
+            const ticketKey = JSON.stringify([store.storeId, target.shopKey, target.country, origin, window.startDate, window.endDate]);
+            const previous = this.config().reportTickets?.[ticketKey];
+            const resumeId = previous && Date.now() - previous.at < 6 * 3600000 ? previous.reportId : "";
+            const script = orderReportBody({ ...window, resumeId });
+            const read = () => this.cli.runInPage(store.storeId, script, { timeoutMs: Math.max(timeoutMs, 5 * 60 * 1000) });
+            try { downloaded = await read(); }
+            catch (error) {
+              if (resumeId && /生成订单报表失败|HTTP 404/.test(error.message)) {
+                this.store.update(config => { delete config.reportTickets[ticketKey]; });
+              }
+              if (!/没有可复用的登录请求上下文/.test(error.message)) throw error;
+              await this.cli.visit({ storeId: store.storeId, url: page });
+              await this.waitCancelable(this.waits.visit);
+              await this.ensurePage(store.storeId, platform, page);
+              downloaded = await read();
+            }
+            if (downloaded?.pending) {
+              this.store.update(config => {
+                config.reportTickets = Object.fromEntries(Object.entries(config.reportTickets || {})
+                  .filter(([,ticket]) => Date.now() - ticket.at < 6 * 3600000));
+                config.reportTickets[ticketKey] = { at: resumeId ? previous.at : Date.now(), reportId: downloaded.reportId };
+              });
+              throw new Error("等待 Shopee 订单报表生成超时，已保留任务编号供续查");
+            }
+            if (previous) this.store.update(config => { delete config.reportTickets[ticketKey]; });
             this.shopeeLastReportAt = Date.now();
             this.shopeeNextReportGapMs = this.nextShopeeReportGap();
             this.shopeeRateLimitStrikes = 0;
@@ -1837,8 +1892,13 @@ class Collector {
     const config = this.config();
     const selectedDates = requestedDates(dates);
     const previous = commandId ? this.store.history().find((item) => item.commandId === commandId) : null;
+    if (previous?.finishedAt && trigger === "schedule" && previous.nodeFailure && !previous.rowCount) {
+      // Keep the failed attempt for diagnostics. A fresh run may now own this slot.
+      this.store.updateHistory(previous.id, { commandId: "" });
+      return this.collect({ storeIds, dates, mode, trigger, commandId, isUnderPressure, onProgress });
+    }
     if (previous?.finishedAt) {
-      if (mode === "upload" && previous.rowCount && !previous.upload) this.queueUpload(previous.id);
+      if (!previous.incremental && mode === "upload" && previous.rowCount && !previous.upload) this.queueUpload(previous.id);
       if (mode === "upload" && !previous.upload?.ok) await this.flushUploadOutbox();
       const recovered = this.store.history().find((item) => item.id === previous.id) || previous;
       this.onRunUpdate?.(recovered);
@@ -1851,7 +1911,7 @@ class Collector {
     this.windowBlock = null;
     const { plan, skipped } = this.plan({
       storeIds,
-      requireShopeeMapping: rebateHistory || (trigger === "schedule" && mode === "upload" && (config.zhongtaiShops || []).length > 0),
+      requireShopeeMapping: rebateHistory || (this.managed && mode === "upload") || (trigger === "schedule" && mode === "upload" && (config.zhongtaiShops || []).length > 0),
     });
     if (targetShopKey) {
       const item = plan[0];
@@ -1879,12 +1939,19 @@ class Collector {
       startedAt,
       finishedAt: "",
       status: "running",
-      dates: selectedDates || defaultDates({ ...config.schedule, now: started }),
+      dates: selectedDates || defaultDates({ ...config.schedule, ...(this.managed && trigger === "schedule" ? { lookbackDays: 1, includeToday: false } : {}), now: started }),
       stores: (previous?.stores || []).filter((item) => item.failureCategory !== "deferred"),
       rowCount: 0,
       issues: previous?.issues || [],
       upload: null,
     };
+    entry.incremental = Boolean(this.managed && mode === "upload" && !rebateHistory);
+    const skippedHang = this.guardianState;
+    if (skippedHang?.stale && skippedHang.runId === entry.id && skippedHang.storeId &&
+        !entry.stores.some(s => s.storeId === skippedHang.storeId)) {
+      entry.stores.push({ storeId: skippedHang.storeId, status: "failed", failureCategory: "browser_session",
+        message: "采集无进展，守护程序已隔离该店", stage: "watchdog", rowCount: 0 });
+    }
     const completed = new Set(entry.stores.map((item) => item.storeId));
     const remaining = plan.filter((item) => !completed.has(item.store.storeId));
     const allRows = previous ? this.store.resultRows(runId).filter((row) => completed.has(row._storeId)) : [];
@@ -1914,6 +1981,15 @@ class Collector {
         entry.stores.push({ storeId, storeName, status: "skipped", message: reason, rowCount: 0, ...failure });
         if (failure.failureCategory === "mapping") this.log("warn", `${storeName}：${reason}`);
       }
+      if (entry.incremental && previous?.incremental) {
+        for (const id of completed) {
+          const saved = allRows.filter(row => row._storeId === id);
+          if (saved.length && !previous.stores.some(s => s.storeId === id && s.confirmed) &&
+              !this.store.uploadOutbox().some(job => job.parentId === runId && job.storeId === id)) {
+            await this.uploadStore(entry, id, saved);
+          }
+        }
+      }
       if (plan.length || this.config().pendingCollectionWindow) {
         try {
           await this.preflightBatch();
@@ -1924,6 +2000,18 @@ class Collector {
       }
       for (let index = 0; index < remaining.length; index += 1) {
         const item = remaining[index];
+        if (this.managed && mode === "upload" && this.store.uploadOutbox().some(job => job.storeId === item.store.storeId)) {
+          await this.flushUploadOutbox();
+          if (this.store.uploadOutbox().some(job => job.storeId === item.store.storeId)) {
+            entry.stores.push({ storeId: item.store.storeId, storeName: item.store.storeName, status: "failed",
+              failureCategory: "deferred", stage: "upload", message: "此店仍有待确认上传，暂缓重复采集" });
+            continue;
+          }
+        }
+        if (index && this.managed && trigger === "auto" && this.shouldYield?.()) {
+          entry.issues.push({ level: "warn", message: "已让出每日采集时段，未执行日期由中台重新核对" });
+          break;
+        }
         if (this.cancelRequested) {
           entry.stores.push({ storeId: item.store.storeId, storeName: item.store.storeName, status: "cancelled", message: "已取消", rowCount: 0 });
           continue;
@@ -1939,10 +2027,11 @@ class Collector {
         }
         const dateMap = { default: [] };
         for (const target of item.targets) {
-          dateMap[target.country] = selectedDates || defaultDates({ ...config.schedule, site: target.country, now: started });
+          dateMap[target.country] = selectedDates || defaultDates({ ...config.schedule, ...(this.managed && trigger === "schedule" ? { lookbackDays: 1, includeToday: false } : {}), site: target.country, now: started });
         }
-        dateMap.default = selectedDates || defaultDates({ ...config.schedule, now: started });
+        dateMap.default = selectedDates || defaultDates({ ...config.schedule, ...(this.managed && trigger === "schedule" ? { lookbackDays: 1, includeToday: false } : {}), now: started });
         onProgress({ index, total: remaining.length, storeId: item.store.storeId, phase: "start", message: `(${completed.size + index + 1}/${completed.size + remaining.length}) ${item.store.storeName}` });
+        this.skipStalled = false;
         const attempts = 1 + Math.max(0, Number(config.ziniao.retryPerStore) || 0);
         let result = null;
         let lastError = null;
@@ -1952,6 +2041,7 @@ class Collector {
           } catch (error) {
             lastError = error;
             const category = classifyFailure(error);
+            if (this.cancelRequested || this.skipStalled) break;
             if (category === "preopened" || category === "bridge" || category === "window" || this.windowBlock) break;
             this.log("warn", `${item.store.storeName} 第 ${attempt} 次采集失败：${error.message}`);
             if (["NOT_LOGGED_IN", "CAPTCHA"].includes(error.code) || error.retryable === false || error.batchCheckpointed) break;
@@ -1983,7 +2073,13 @@ class Collector {
           entry.issues.push({ level: failureCategory === "preopened" ? "warn" : "error", storeName: item.store.storeName, message, failureCategory, stage });
           sessionFailureCount = failureCategory === "browser_session" ? sessionFailureCount + 1 : 0;
           if (failureCategory === "bridge" || (failureCategory === "window" && !this.windowBlock)) block(lastError);
-          if (sessionFailureCount >= 2) block(collectionError("CDP_ERROR", "连续两家店铺的浏览器会话异常，请检查紫鸟后再试", stage, lastError));
+          if (sessionFailureCount >= 2) {
+            if (!this.managed) block(collectionError("CDP_ERROR", "连续两家店铺的浏览器会话异常，请检查紫鸟后再试", stage, lastError));
+            else {
+              try { await this.cli.probeBridge(); sessionFailureCount = 0; }
+              catch (error) { block(collectionError("BRIDGE_UNAVAILABLE", "紫鸟连接中断", "bridge_preflight", error)); }
+            }
+          }
         }
         if (this.windowBlock && !blocked) {
           const { pendingCollectionWindow, node } = this.config();
@@ -2007,6 +2103,12 @@ class Collector {
           status: "running",
           lastCheckpointAt: new Date().toISOString(),
         });
+        if (entry.incremental && result?.rows.length) {
+          onProgress({ phase: "upload", storeId: item.store.storeId, message: "正在逐店确认日报写入" });
+          const upload = await this.uploadStore(entry, item.store.storeId, result.rows);
+          entry.stores[entry.stores.length - 1].confirmed = upload?.ok === true;
+          this.store.updateHistory(runId, { stores: entry.stores });
+        }
         onProgress({ index: index + 1, total: remaining.length, storeId: item.store.storeId, phase: "done", message: `${item.store.storeName} 完成` });
       }
       entry.rowCount = allRows.length;
@@ -2033,8 +2135,15 @@ class Collector {
         this.store.updateHistory(runId, { upload: entry.upload, status: entry.status });
       } else if (rows.length && mode === "upload") {
         onProgress({ phase: "upload", message: `写入中台 ${rows.length} 行…` });
-        const job = this.queueUpload(runId);
-        entry.upload = await this.attemptUploadJob(job, { force: true, throwOnError: false });
+        if (entry.incremental) {
+          const pending = this.store.uploadOutbox().filter(job => job.parentId === runId);
+          entry.upload = pending.length
+            ? { ok: false, queued: true, needsAttention: pending.some(j => j.status === "needs_attention"), message: pending.length + " 家店铺等待确认上传" }
+            : { ok: true, rowCount: rows.length, written: rows.length, queued: false };
+        } else {
+          const job = this.queueUpload(runId);
+          entry.upload = await this.attemptUploadJob(job, { force: true, throwOnError: false });
+        }
         entry.status = entry.upload?.ok
           ? this.baseRunStatus(entry)
           : (entry.upload?.needsAttention ? "needs_attention" : "upload_failed");
@@ -2044,6 +2153,7 @@ class Collector {
             let sent = 0;
             for (const shot of allScreenshots) {
               try {
+                onProgress({ phase: "evidence", storeId: shot.storeId, message: "归档核验截图 " + (sent + 1) });
                 await client.agent("evidence/screenshot", shot);
                 sent += 1;
               } catch (error) {
@@ -2069,6 +2179,13 @@ class Collector {
     if (dryRun) {
       const result = await this.zhongtaiFactory().ingest(rows, { dryRun: true, runId });
       return { ok: true, dryRun: true, queued: false, rowCount: result.rowCount, written: result.written, shopCount: result.shopCount, errors: (result.errors || []).slice(0, 50), warnings: (result.warnings || []).slice(0, 50), at: new Date().toISOString() };
+    }
+    const parent = this.store.history().find(r => r.id === runId);
+    if (parent?.incremental) {
+      for (const job of this.store.uploadOutbox().filter(j => j.parentId === runId)) {
+        await this.attemptUploadJob(job, {force: true, throwOnError: true});
+      }
+      return this.store.history().find(r => r.id === runId)?.upload || { ok: false, message: "未找到上传记录" };
     }
     const job = this.queueUpload(runId, { source: "manual-retry" });
     return this.attemptUploadJob(job, { force: true, throwOnError: true });

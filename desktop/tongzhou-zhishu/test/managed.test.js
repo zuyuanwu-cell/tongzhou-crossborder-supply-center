@@ -1,0 +1,98 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { ConfigStore } = require("../core/config");
+const { Collector } = require("../core/collector");
+const { NodeAgent } = require("../core/agent");
+const { Scheduler } = require("../core/scheduler");
+const { stalled, recordRestart } = require("../core/guardian");
+const { orderReportBody } = require("../core/page-scripts");
+function setup(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zhishu-case-"));
+  t.after(() => fs.rmSync(dir, { recursive:true, force:true }));
+  return new ConfigStore(dir);
+}
+test("busy slot persists, retries across restart and starts once", async () => {
+  let saved, calls = 0;
+  const when = new Date(2026,11,17,14,30);
+  const opts = { getSchedule:()=>({enabled:true,times:["14:30"], managed:true}), saveState:s=>{saved=s;},
+    run:async()=>{calls++;return calls === 1 ? {deferred:true} : {status:"ok"};} };
+  await new Scheduler(opts).tick(when);
+  assert.equal(saved.pending.length,1);
+  assert.equal(saved.done.length,0);
+  const next = new Scheduler({...opts,state:saved});
+  const late = new Date(2026,11,17,18,31);
+  await Promise.all([next.tick(late),next.tick(late)]);
+  await next.tick(late);
+  assert.equal(calls,2);
+  assert.equal(saved.done.length,1);
+});
+test("watchdog respects rate limits and restart budget", t => {
+  const store = setup(t);
+  const now = Date.now();
+  const state = {at:now-610000, storeId:"s",runId:"r"};
+  assert.equal(stalled(state,now),true);
+  assert.equal(stalled({...state,phase:"rate_limit",waitUntil:new Date(now+1800000).toISOString()},now),false);
+  assert.deepEqual([0,1,2,3,1800001].map(i=>recordRestart(store.dir,"test",state,now+i)),[true,true,true,false,true]);
+});
+test("store results committed before next store, retry only failed shard", async t => {
+  const store = setup(t);
+  const received = [];
+  let offline = true;
+  const collector = new Collector({store,cli:{probeBridge:async()=>{}},zhongtaiFactory:()=>({
+    ingest:async(rows,{runId})=>{
+      received.push([rows[0].shopKey,runId]);
+      if(rows[0].shopKey==="a" && offline) throw new Error("network");
+      return {rowCount:rows.length,written:rows.length};
+    },
+  })});
+  collector.managed = true;
+  collector.plan = ()=>({skipped:[],plan:["a","b"].map(id=>({store:{storeId:id,storeName:id},targets:[{country:"ID"}]}))});
+  collector.collectStore = async ({store:s})=>{
+    if(s.storeId==="b") assert.equal(received.length,1);
+    return {rows:[{shopKey:s.storeId,_storeId:s.storeId,_checkpointKey:s.storeId,date:"2026-12-16",orderCount:1}],issues:[]};
+  };
+  const run = await collector.collect({mode:"upload",trigger:"schedule",commandId:"schedule-1"});
+  assert.equal(run.status,"upload_failed");
+  assert.equal(store.uploadOutbox().length,1);
+  assert.equal(store.hasCollectionCheckpoint("a"),false);
+  assert.equal(store.hasCollectionCheckpoint("b"),true);
+  offline=false;
+  await collector.flushUploadOutbox({force:true});
+  assert.deepEqual(received.map(r=>r[0]),["a","b","a"]);
+  assert.equal(received[0][1],received[2][1]);
+  assert.equal(store.history()[0].upload.ok,true);
+  assert.equal(store.uploadOutbox().length,0);
+  await collector.collect({mode:"upload",trigger:"schedule",commandId:"schedule-1"});
+  assert.equal(received.length,3);
+});
+test("revalidate command before opening shop, skip obsolete repair",async t=>{
+  const store = setup(t);
+  store.update(c=>{c.node={id:"n"};});
+  let calls=0;
+  const agent=new NodeAgent({store,cli:{},collector:{storeOverview:()=>[{storeId:"s",enabled:true,targets:[{shopKey:"k"}]}]},
+    runCollect:async()=>{calls++;},clientFactory:()=>({agent:async()=>({dates:[]})}),log:()=>{}});
+  agent.managed=true;
+  const cmd={id:"a",type:"collect",source:"quality",storeIds:["s"],dates:["2026-12-05"],autoRepair:true,createdAt:new Date().toISOString()};
+  agent.enqueueCommands([cmd]);
+  await agent.execute(cmd);
+  assert.equal(calls,0);
+  assert.equal(agent.commandInbox()[0].status,"done");
+});
+test("report ticket resumes without creating a second export",async()=>{
+  const AsyncFunction = Object.getPrototypeOf(async()=>{}).constructor;
+  const code=orderReportBody({startDate:"2026-12-01",endDate:"2026-12-02",resumeId:"saved-42"});
+  const urls=[];
+  const fetch=async url=>{
+    urls.push(url);
+    return {ok:true,status:200,json:async()=>({data:{status:2}}),headers:{get:()=>""},arrayBuffer:async()=>Buffer.from("xlsx")};
+  };
+  const result=await new AsyncFunction("location","performance","fetch",code)(
+    new URL("https://example.com/?SPC_CDS=test"),{getEntriesByType:()=>[]},fetch);
+  assert.equal(result.reportId,"saved-42");
+  assert.equal(urls.length,2);
+  assert.ok(urls.every(url=>url.includes("report_id=saved-42")));
+});
