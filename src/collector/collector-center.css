@@ -452,3 +452,34 @@
 .mr-table { min-width: 780px; }
 .mr-table th { white-space: nowrap; }
 .mr-table td:nth-child(2) { min-width: 150px; }
+
+.cc-watch {
+  min-width: 0;
+  border: 1px solid #d8e2ef;
+  border-radius: 10px;
+  padding: 14px 16px;
+  background: var(--panel, #fff);
+  font-size: 13px;
+}
+.cc-watch-title, .cc-watch-figures, .cc-watch-lists {
+  display: flex;
+  gap: 10px 24px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.cc-watch-title { color: var(--muted); font-size: 12px; }
+.cc-watch-title strong { color: var(--text); font-size: 15px; }
+.cc-watch-mode { margin-left: auto; }
+.cc-watch-figures { padding: 12px 0; font-variant-numeric: tabular-nums; }
+.cc-watch-figures b { font-size: 17px; margin: 0 2px; }
+.cc-watch-figures progress { display: block; width: 100%; height: 5px; margin-top: 4px; accent-color: #167450; }
+.cc-watch-warn { padding: 5px 0; color: #a63e15; }
+.cc-watch-lists { align-items: start; border-top: 1px solid #e1e8f2; padding-top: 10px; margin-top: 4px; }
+.cc-watch-lists summary { cursor: pointer; color: #1f529f; font-weight: 600; }
+.cc-watch-lists details[open] { flex: 1 0 100%; max-height: 260px; overflow-y: auto; }
+.cc-watch-lists details > div { padding: 7px 0; overflow-wrap: anywhere; border-bottom: 1px solid #edf1f6; }
+.cc-watch-lists p { white-space: pre-line; margin: 4px 0; }
+@media(max-width: 720px) {
+  .cc-watch-mode { margin-left: 0; }
+  .cc-watch-figures > * { flex-basis: 100%; }
+}

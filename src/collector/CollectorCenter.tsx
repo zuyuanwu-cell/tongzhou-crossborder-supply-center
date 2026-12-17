@@ -9,6 +9,7 @@ import {
   retryCollectorRun,
   sendCollectorCommand,
   updateCollectorNode,
+  type CollectorMonitoring,
   type CollectorLogLine,
   type CollectorNodeDetail,
   type CollectorNodeSummary,
@@ -80,6 +81,11 @@ function dateList(from: string, to: string) {
 function nodeState(node: CollectorNodeSummary) {
   if (node.disabled) return { label: "已停用", tone: "muted" };
   if (!node.online) return { label: "离线", tone: "bad" };
+  if (node.health?.bridge === "checking") return { label: "紫鸟复检中", tone: "info" };
+  if (node.health?.ziniaoCli === false) return { label: "紫鸟异常", tone: "bad" };
+  if (node.currentRun?.waitUntil && Date.parse(node.currentRun.waitUntil) > Date.now()) return { label: "限流等待", tone: "info" };
+  if (node.running && node.currentRun?.progressedAt && Date.now() - Date.parse(node.currentRun.progressedAt) >= 600000)
+    return { label: "采集停滞", tone: "bad" };
   if (node.running) return { label: "采集中", tone: "info" };
   return { label: "在线", tone: "good" };
 }
@@ -89,8 +95,43 @@ function RunTag({ status }: { status: string }) {
   return <span className={`cc-tag ${tone}`}>{label}</span>;
 }
 
+function WatchSummary({ monitor, primary, unavailable }: { monitor: CollectorMonitoring; primary?: CollectorNodeSummary; unavailable: boolean }) {
+  const data = monitor.coverage;
+  const stale = unavailable || data.stale || Date.now() - Date.parse(monitor.checkedAt) > 120000;
+  const pct = data.expected ? Math.round(data.complete / data.expected * 1000) / 10 : 0;
+  return <section className="cc-watch" aria-label="Shopee 采集监控">
+    <div className="cc-watch-title">
+      <strong>Shopee 日报 · {data.date}</strong>
+      <span>{primary?.name || "主采集节点"} · {stale ? "记录已过期" : primary ? nodeState(primary).label : "等待心跳"}</span>
+      <span>监控更新 {formatTime(monitor.checkedAt)}</span>
+      <span className="cc-watch-mode">{monitor.notify ? "企微通知已启用" : "仅站内记录 · 群推送已关闭"}</span>
+    </div>
+    <div className="cc-watch-figures">
+      <div><b>{data.complete} / {data.expected}</b> 店完整 · {pct}%<progress value={data.complete} max={data.expected || 1} /></div>
+      <span>缺失或异常 <b>{data.missing}</b> 店</span>
+      <span>等待出数 <b>{data.pending}</b> 店</span>
+      <span>历史缺口 <b>{data.history}</b> 个店铺日</span>
+      <span>绑定期待核 <b>{data.unknownHistory}</b> 个店铺日</span>
+    </div>
+    {stale && <div className="cc-watch-warn" role="status">当前显示上次记录，请检查数据服务和巡检进程。</div>}
+    {monitor.alerts.filter(x => !x.startsWith("待人工处理")).map(note => <div key={note} className="cc-watch-warn">{note}</div>)}
+    <div className="cc-watch-lists">
+      <details><summary>需人工处理 · {data.blockers.length}</summary>{data.blockers.map((s,i) => <div key={i}>{s}</div>)}</details>
+      <details><summary>待补明细 · {data.attention.length}</summary>{data.attention.map((s,i) => <div key={i}>{s}</div>)}</details>
+      <details><summary>办公电脑待交接 · {data.handover.length}</summary>{data.handover.map((s,i) => <div key={i}>{s}</div>)}</details>
+      <details><summary>告警与恢复记录 · {monitor.events.length}</summary>
+        {monitor.events.map((event,i) => <div key={i}><b>{formatTime(event.at)} · {event.muted ? "仅记录" : event.ok ? "已送达" : "发送失败"}</b>
+          <p>{event.message.replace(/\*\*/g, "").split("[打开采集中心]")[0]}</p></div>)}
+        {monitor.notify && monitor.pending > 0 && <span>{monitor.pending} 条待重试</span>}
+      </details>
+    </div>
+  </section>;
+}
+
 export function CollectorCenter({ canEdit = true }: { canEdit?: boolean }) {
   const [nodes, setNodes] = React.useState<CollectorNodeSummary[]>([]);
+  const [monitor, setMonitor] = React.useState<CollectorMonitoring | null>(null);
+  const [detailStale, setDetailStale] = React.useState(false);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState("");
   const [selectedId, setSelectedId] = React.useState("");
@@ -112,6 +153,7 @@ export function CollectorCenter({ canEdit = true }: { canEdit?: boolean }) {
     try {
       const result = await fetchCollectorNodes();
       setNodes(result.nodes);
+      setMonitor(result.monitoring || null);
       setError("");
       setSelectedId((current) => current || result.nodes[0]?.id || "");
     } catch (loadError) {
@@ -125,6 +167,7 @@ export function CollectorCenter({ canEdit = true }: { canEdit?: boolean }) {
     if (!nodeId) return;
     try {
       const [{ node }, runResult] = await Promise.all([fetchCollectorNode(nodeId), fetchCollectorRuns(nodeId)]);
+      setDetailStale(false);
       setDetail(node);
       setRuns(runResult.runs);
       if (resetDraft) {
@@ -132,7 +175,7 @@ export function CollectorCenter({ canEdit = true }: { canEdit?: boolean }) {
         setAliasDraft(node.alias ?? (node.name === node.hostname ? "" : node.name));
       }
     } catch (loadError) {
-      setNotice(loadError instanceof Error ? loadError.message : "读取节点详情失败");
+      setDetailStale(true);
     }
   }, []);
 
@@ -248,6 +291,8 @@ export function CollectorCenter({ canEdit = true }: { canEdit?: boolean }) {
         </div>
       </header>
 
+      {monitor && (view === "quality" || view === "nodes") &&
+        <WatchSummary monitor={monitor} primary={nodes.find(n => n.id === monitor.nodeId)} unavailable={!!error} />}
       <div className="cc-view-switch">
         <button type="button" className={view === "quality" ? "active" : ""} onClick={() => setView("quality")}><ShieldCheck size={15} />数据质量</button>
         <button type="button" className={view === "nodes" ? "active" : ""} onClick={() => setView("nodes")}><Server size={15} />采集节点 <span>{nodes.length}</span></button>
@@ -305,9 +350,17 @@ export function CollectorCenter({ canEdit = true }: { canEdit?: boolean }) {
                   <h4>{detail.name} <span className={`cc-dot ${nodeState(detail).tone}`}>{nodeState(detail).label}</span></h4>
                   <p>
                     原电脑名 {detail.hostname || "—"} · 同舟智数 v{detail.version || "?"} · {detail.pairedBy ? `${detail.pairedBy} 于 ${formatTime(detail.pairedAt)} 配对` : ""}
-                    {detail.health ? <> · 紫鸟 {detail.health.ziniaoCli ? "正常" : <b className="bad">{detail.health.ziniaoMessage || "异常"}</b>}</> : null}
+                    {detail.health ? <> · 紫鸟 {detailStale || error || !detail.online ? "状态待确认" : detail.health.bridge === "ok" ? "连接正常" :
+                      detail.health.ziniaoCli ? "尚无实时探测" : <b className="bad">{detail.health.ziniaoMessage || "异常"}</b>}
+                      {detail.health.checkedAt && <> · 检测于 {formatTime(detail.health.checkedAt)}</>}</> : null}
                   </p>
-                  {detail.running && detail.currentRun ? <p className="info">正在采集：{detail.currentRun.progress || "…"}（{formatTime(detail.currentRun.startedAt)} 开始）</p> : null}
+                  {detailStale && <p className="bad">节点详情刷新失败，最后心跳 {formatTime(detail.lastSeenAt)}，以下为上次记录。</p>}
+                  {detail.health?.recovery && <p>最近恢复 · {detail.health.recovery}</p>}
+                  {detail.health?.uploadPendingSince && <p className="bad">有数据待上传 · {relativeTime(detail.health.uploadPendingSince)}</p>}
+                  {detail.currentRun?.progressedAt && <p>最近进展 {relativeTime(detail.currentRun.progressedAt)}
+                    {detail.currentRun.total ? <> · 已处理 {detail.currentRun.completed} / {detail.currentRun.total} 店</> : null}
+                    {detail.currentRun.waitUntil && <> · 预计 {formatTime(detail.currentRun.waitUntil)} 继续</>}</p>}
+                  {detail.running && detail.currentRun ? <p className="info">{detailStale || !detail.online ? "上次进度" : "当前进度"} · {detail.currentRun.progress || "…"}（{formatTime(detail.currentRun.startedAt)} 开始）</p> : null}
                 </div>
                 {canEdit ? (
                   <div className="cc-actions">

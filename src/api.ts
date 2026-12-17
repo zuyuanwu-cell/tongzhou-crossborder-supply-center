@@ -8454,8 +8454,8 @@ export type CollectorNodeSummary = {
   online: boolean;
   schedule: CollectorSchedule;
   running: boolean;
-  currentRun: { id: string; startedAt: string; progress: string } | null;
-  health: { ziniaoCli: boolean; ziniaoMessage: string; zhongtai: boolean } | null;
+  currentRun: { id: string; startedAt: string; progress: string; phase?: string; storeId?: string; progressedAt?: string; waitUntil?: string; completed?: number; total?: number } | null;
+  health: { ziniaoCli: boolean; ziniaoMessage: string; zhongtai: boolean; bridge?: string; checkedAt?: string; recovery?: string; uploadPendingSince?: string; scheduledAt?: string } | null;
   storeCount: number;
   enabledStoreCount: number;
   unmatchedStoreCount: number;
@@ -8487,8 +8487,15 @@ export type CollectorRun = {
 
 export type CollectorLogLine = { seq: number; at: string; level: string; message: string };
 
+export type CollectorMonitoring = {
+  nodeId: string; checkedAt: string; notify: boolean; pending: number; alerts: string[];
+  coverage: { date: string; expected: number; complete: number; pending: number; missing: number; history: number;
+    unknownHistory: number; attention: string[]; blockers: string[]; handover: string[]; stale: boolean };
+  events: { key: string; kind: string; at: string; muted?: boolean; ok: boolean; message: string }[];
+};
+
 export function fetchCollectorNodes(signal?: AbortSignal) {
-  return requestJson<{ ok: boolean; nodes: CollectorNodeSummary[]; onlineWindowSeconds: number; serverTime: string }>("/api/collector/nodes", { signal });
+  return requestJson<{ ok: boolean; nodes: CollectorNodeSummary[]; monitoring?: CollectorMonitoring | null; onlineWindowSeconds: number; serverTime: string }>("/api/collector/nodes", { signal });
 }
 
 export function fetchCollectorNode(nodeId: string, signal?: AbortSignal) {
