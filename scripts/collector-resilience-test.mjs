@@ -90,3 +90,38 @@ assert.equal(state.events[0].muted, true);
 assert.equal(applyNotificationPolicy(state, {notify:true}, now), false);
 assert.equal(applyNotificationPolicy(state, {notify:true,robotId:"demo",robotName:"test"}, now),true);
 assert.equal(state.queue.length,0,"muted events never replay");
+
+// Yesterday and up to six prior days share one official export. Warnings
+// must not starve missing days. Foreign windows do not block other stores.
+{
+  let clock = Date.parse("2026-12-17T11:00:00Z");
+  const q = createCollectorQuality({ primaryNodeId:"cloud", now:()=>clock });
+  const stores = ["first","second","third"].map((id,i)=>({ ...storeIndex[i],storeId:id,shopKey:"shop-"+id,managed:true }));
+  for (const st of stores) q.recordEvidence("cloud",[{shopKey:st.shopKey,date:"2026-11-16",evidence:{storeId:st.storeId,templateVersion:4}}]);
+  const evaluate=()=>q.evaluate({storeIndex:stores,metrics:[]});
+  let e=evaluate();
+  const a=e.rows.find(r=>r.shopKey==="shop-first");
+  a.cells["2026-12-16"]={status:"warning",issues:[{code:"anomaly"}]};
+  let result=q.plan(e);
+  assert.ok(result.actions[0].storeIds[0]!=="first");
+  assert.equal(result.actions.length,3);
+  const batch=result.actions.find(x=>x.storeIds[0]==="second");
+  assert.equal(batch.dates.length,7);
+  assert.equal(batch.dates.at(-1),"2026-12-16");
+  q.confirmAttempt("cloud",{id:"open",repairKeys:batch.keys.map(k=>({...k,storeId:"second"}))},
+    {dates:batch.dates,stores:[{storeId:"second",status:"skipped",failureCategory:"preopened"}]});
+  assert.equal(q.plan(e).actions.length,2);
+  clock+=31*60000;
+  assert.equal(q.plan(e).actions.length,3);
+  Object.assign(stores[1],{failureCategory:"login",lastMessage:"等待登录",lastStatus:"failed"});
+  Object.assign(stores[2],{failureCategory:"manual_verification",lastStatus:"failed"});
+  assert.equal(q.plan(evaluate()).actions.length,2);
+  q.confirmAttempt("cloud",{id:"login",repairKeys:batch.keys.map(k=>({...k,storeId:"second"}))},
+    {dates:batch.dates,stores:[{storeId:"second",status:"failed",failureCategory:"login"}]});
+  assert.equal(q.plan(evaluate()).actions.length,1);
+  clock+=86400000;
+  assert.ok(evaluate().rows.find(r=>r.shopKey==="shop-first").dates.includes("2026-11-16"));
+  stores[0].storeId="replacement";
+  assert.ok(!evaluate().rows.find(r=>r.shopKey==="shop-first").dates.includes("2026-11-16"));
+}
+console.log("PASS: daily priority, 7-day coalescing, window cooldown, one login retry and date retention");

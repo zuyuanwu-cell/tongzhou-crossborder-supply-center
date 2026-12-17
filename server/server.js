@@ -7411,7 +7411,11 @@ function runCollectorQualityCycle(options) {
 
 /** 采集写入后稍等再巡检一次（节点一轮采集写完、失败店铺尽快补采）。 */
 function scheduleCollectorQualityCycle(delayMs = 3 * 60 * 1000) {
-  if (!backgroundJobsEnabled || qualityCycleTimer) return;
+  if (!backgroundJobsEnabled) return;
+  if (qualityCycleTimer) {
+    if (delayMs >= 30000) return;
+    clearTimeout(qualityCycleTimer);
+  }
   qualityCycleTimer = setTimeout(() => {
     qualityCycleTimer = null;
     runCollectorQualityCycle({ reason: "after_ingest" }).catch((error) => console.error("[collector-quality] cycle failed", error));
@@ -15368,7 +15372,12 @@ async function handleRequest(req, res) {
         }
         if (url.pathname === "/api/collector/agent/heartbeat" && req.method === "POST") {
           const body = await parseRequestBody(req, 512 * 1024);
+          const justFinished = node.id === collectorWatch.primaryNodeId && node.status?.running &&
+            body.managed === true && body.running === false;
           const beat = collectorCenter.heartbeat(node.id, body);
+          if (justFinished && !body.health?.nodeFailure && !collectorCenter.activeCommands(node.id).length) {
+            scheduleCollectorQualityCycle(5000);
+          }
           beat.managed = collectorWatch.primaryNodeId === node.id;
           sendJson(res, 200, { ok: true, ...beat, quality: collectorQuality.nodeSettings(), miaoshou: miaoshouRuleSchedule.report(node.id, body?.miaoshou), miaoshouReviewSync: miaoshouReviewSync.assigned(node.id), update: collectorReleases.targetFor(node, collectorCenter.listNodes()) });
           return;

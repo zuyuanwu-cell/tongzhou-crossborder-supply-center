@@ -477,11 +477,24 @@ export function createCollectorQuality({ dir, primaryNodeId = "", now = () => Da
     }
 
     const rows = [];
+    const previousRows = new Map((lastEvaluation?.rows || []).filter(r => r.watched).map(r => [r.shopKey, r]));
     const legacy = [];
     for (const shop of shops.values()) {
       const lastDate = addDays(siteToday(shop.site, nowMs), -1);
       const watched = shop.owners.some(o => o.nodeId === primaryNodeId && isShopee(o));
       const dates = Array.from({ length: watched ? 31 : settings.windowDays }, (_, index) => addDays(lastDate, -index));
+      // A gap must not disappear at midnight while a queue is still draining.
+      // Pin only previously actionable dates, within retention and on the same binding.
+      const prev = watched && previousRows.get(shop.shopKey);
+      const sameStore = prev && prev.owners.some(o => o.nodeId === primaryNodeId &&
+        shop.owners.some(current => current.nodeId === o.nodeId && current.storeId === o.storeId));
+      const cutoff = addDays(lastDate, 1 - settings.retentionDays);
+      if (sameStore) {
+        for (const d of prev.dates) {
+          if (d < cutoff || d < prev.firstKnown || d >= dates.at(-1)) continue;
+          if (["missing","incomplete","error","pending"].includes(prev.cells[d]?.status)) dates.push(d);
+        }
+      }
       const cells = {};
       for (const date of dates) {
         const key = cellKey(shop.shopKey, date);
@@ -516,8 +529,10 @@ export function createCollectorQuality({ dir, primaryNodeId = "", now = () => Da
         if (version < 2) legacy.push({ shopKey: shop.shopKey, date });
       }
       // Older dates require evidence of a valid binding.
-      const firstKnown = watched ? dates.filter(d => state.evidence[cellKey(shop.shopKey, d)]).pop() || lastDate : "";
-      rows.push({ watched, firstKnown, shopKey: shop.shopKey, shopName: shop.shopName, site: shop.site, owners: shop.owners.map((owner) => ({ nodeId: owner.nodeId, nodeName: owner.nodeName, storeId: owner.storeId, storeName: owner.storeName, online: owner.online, running: Boolean(owner.running), lastSeenAt: owner.lastSeenAt || "", lastStatus: owner.lastStatus, lastMessage: owner.lastMessage, failureCategory: owner.failureCategory, nodeFailure: owner.nodeFailure, bridgeDown: owner.bridgeDown, platform: owner.platform })), dates, cells });
+      const earliestEvidence = watched && dates.filter(d => state.evidence[cellKey(shop.shopKey, d)]).pop();
+      const firstKnown = watched ? [earliestEvidence, sameStore && prev.firstKnown >= cutoff && prev.firstKnown,
+        lastDate].filter(Boolean).sort()[0] : "";
+      rows.push({ watched, firstKnown, shopKey: shop.shopKey, shopName: shop.shopName, site: shop.site, owners: shop.owners.map((owner) => ({ nodeId: owner.nodeId, nodeName: owner.nodeName, storeId: owner.storeId, storeName: owner.storeName, online: owner.online, managed: owner.managed === true, running: Boolean(owner.running), lastSeenAt: owner.lastSeenAt || "", lastStatus: owner.lastStatus, lastMessage: owner.lastMessage, failureCategory: owner.failureCategory, nodeFailure: owner.nodeFailure, bridgeDown: owner.bridgeDown, platform: owner.platform })), dates, cells });
     }
     rows.sort((a, b) => {
       const rank = (row) => Math.min(...Object.values(row.cells).map((cell) => STATUS_ORDER.indexOf(cell.status)));
@@ -580,10 +595,15 @@ export function createCollectorQuality({ dir, primaryNodeId = "", now = () => Da
         return;
       }
       const blocked = manualForStore(owner);
-      if (blocked && ["failed", "partial"].includes(owner.lastStatus)) {
+      const hold = state.storeHolds?.[owner.nodeId + "|" + owner.storeId];
+      const held = row.watched && hold && hold.until > nowMs;
+      const retrySavedLogin = row.watched && owner.managed && owner.failureCategory === "login" &&
+        !held && !/密码错误|账号异常|验证|锁定|incorrect|invalid password|locked|未确认进入卖家中心/i.test(owner.lastMessage || "");
+      if (blocked && !retrySavedLogin && ["failed", "partial"].includes(owner.lastStatus)) {
         addManual(blocked.code, { storeKey: `${owner.nodeId}|${owner.storeId}`, shopKey: row.shopKey, shopName: row.shopName, nodeId: owner.nodeId, nodeName: owner.nodeName, storeId: owner.storeId, storeName: owner.storeName, title: blocked.title, action: blocked.action, message: owner.lastMessage, dates: [date] });
         return;
       }
+      if (held) return;
       if (attempts.length >= maxAttempts) {
         if (need.reason !== "anomaly") {
           addManual("exhausted", { shopKey: row.shopKey, shopName: row.shopName, nodeId: owner.nodeId, nodeName: owner.nodeName, storeId: owner.storeId, storeName: owner.storeName, title: need.notReady ? "Shopee 一直没有出数" : "自动补采多次仍未解决", action: need.notReady ? "确认这家店铺这一天在 Shopee 后台是否有数据；如果后台也没有，可以忽略。" : "打开下面的证据看看具体原因；处理后点「立即补采」。", message: cell.issues.map((issue) => issue.message).join("；"), dates: [date] });
@@ -610,10 +630,13 @@ export function createCollectorQuality({ dir, primaryNodeId = "", now = () => Da
       if (activeCommands(owner.nodeId).length) return;
       const analyticsOnly = Boolean(cell.missingFields?.length && ["pending", "incomplete"].includes(cell.status) &&
         cell.missingFields.every((field) => SHOPEE_ANALYTICS_FIELDS.includes(field)));
-      const priority = row.watched ? (date === row.dates[0] ? 0 : row.dates.indexOf(date) < 7 ? 1 : 2) : 0;
-      const chunk = row.watched ? Math.floor(row.dates.indexOf(date) / 7) : 0;
-      const groupKey = [owner.nodeId, owner.storeId, analyticsOnly, priority, chunk].join("|");
+      const daysBack = Math.round((Date.parse(row.dates[0]) - Date.parse(date)) / 86400000);
+      const review = need.reason === "anomaly";
+      const priority = !row.watched ? 0 : review ? 4 : daysBack === 0 ? (cell.status === "missing" ? 0 : 1) : daysBack < 7 ? 2 : 3;
+      const chunk = row.watched ? Math.floor(daysBack / 7) : 0;
+      const groupKey = [owner.nodeId, owner.storeId, analyticsOnly, row.watched && review, chunk].join("|");
       const group = groups.get(groupKey) || { priority, watched: row.watched, nodeId: owner.nodeId, nodeName: owner.nodeName, storeId: owner.storeId, dates: new Set(), keys: [], reasons: new Set(), refresh: analyticsOnly };
+      group.priority = Math.min(group.priority, priority);
       group.dates.add(date);
       group.keys.push({ key, reason: need.reason });
       group.reasons.add(need.reason);
@@ -652,10 +675,14 @@ export function createCollectorQuality({ dir, primaryNodeId = "", now = () => Da
       batches.set(key, batch);
     }
     const counts = new Map();
+    const selectedStores = new Set();
     const ordered = [...batches.values()].sort((a, b) => a.priority - b.priority || b.dates.at(-1).localeCompare(a.dates.at(-1)));
     const actions = ordered.filter((batch) => {
       const count = counts.get(batch.nodeId) || 0;
       if (count >= (batch.watched ? 4 : 6)) return false;
+      const key = batch.nodeId + "|" + batch.storeId;
+      if (batch.watched && selectedStores.has(key)) return false;
+      if (batch.watched) selectedStores.add(key);
       counts.set(batch.nodeId, count + 1);
       return true;
     }).map((batch) => ({
@@ -738,6 +765,18 @@ export function createCollectorQuality({ dir, primaryNodeId = "", now = () => Da
     recordAttempts,
     confirmAttempt(nodeId, command, run) {
       if (!command?.repairKeys || run.nodeFailure?.stage === "bridge_preflight") return;
+      if (nodeId === primaryNodeId) {
+        state.storeHolds ||= {};
+        for (const [id, hold] of Object.entries(state.storeHolds)) if (hold.until <= now()) delete state.storeHolds[id];
+        for (const store of run.stores) {
+          if (!command.repairKeys.some(k => k.storeId === store.storeId)) continue;
+          const minutes = { preopened: 30, window: 15, login: 1440, browser_session: 15 }[store.failureCategory];
+          if (!minutes) continue;
+          const id = nodeId + "|" + store.storeId;
+          const until = (Date.parse(run.finishedAt) || now()) + minutes * 60000;
+          if (until > (state.storeHolds[id]?.until || now())) state.storeHolds[id] = { until, reason: store.failureCategory };
+        }
+      }
       const attempted = run.stores.filter(store => ["ok", "partial", "failed"].includes(store.status) &&
         !["deferred", "bridge", "window", "mapping", "preopened"].includes(store.failureCategory));
       // The agent may have trimmed the date list after rechecking the current metrics.

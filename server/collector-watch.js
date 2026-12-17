@@ -24,9 +24,10 @@ export function assess(node, quality, now, apiOk = true) {
   const yesterday = localDay(now - 86400000);
   const coverage = { date: yesterday, expected: names.size, complete: 0, pending: 0, missing: 0, history: 0, unknownHistory: 0, attention: [], stale };
   const blockers = [];
-  const reason = { login: "重新登录", manual_verification: "安全验证", device: "绑定设备", browser_session: "页面连接失败", bridge: "紫鸟连接失败" };
+  const reason = { login: "重新登录", manual_verification: "安全验证", device: "绑定设备", preopened: "窗口已保留，使用完毕后请关闭该店窗口", browser_session: "页面连接失败", bridge: "紫鸟连接失败" };
   for (const store of stores) {
     if (!store.matched || !store.shopKey) blockers.push(clean(store.storeName) + " · 核对绑定");
+    else if (store.failureCategory === "preopened") blockers.push(clean(store.storeName) + " · " + reason.preopened);
     else if (["failed","partial"].includes(store.lastStatus) && ["login","manual_verification","device"].includes(store.failureCategory))
       blockers.push(clean(store.storeName) + " · " + reason[store.failureCategory]);
   }
