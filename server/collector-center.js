@@ -198,7 +198,9 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
   function expireCommands(node) {
     const cutoff = now() - COMMAND_EXPIRE_MS;
     for (const command of node.commands) {
-      if ((command.status === "pending" || command.status === "delivered") && Date.parse(command.createdAt) < cutoff) {
+      if ((command.status === "pending" || command.status === "delivered" ||
+          (command.status === "running" && command.source === "quality" && node.status?.managed &&
+           node.status.currentRun?.commandId !== command.id)) && Date.parse(command.createdAt) < cutoff) {
         command.status = "expired";
         command.finishedAt = isoNow();
       }
@@ -362,7 +364,11 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
       node.alias = nodeAlias(node);
       node.hostname = text(payload.hostname, 120) || node.hostname;
       if (Array.isArray(payload.platforms)) node.platforms = payload.platforms.map((item) => text(item, 30)).filter(Boolean).slice(0, 10);
+      const oldRun = node.status?.currentRun;
+      const sameProgress = oldRun && oldRun.id === payload.currentRun?.id &&
+        oldRun.progress === text(payload.currentRun?.progress, 200) && oldRun.sequence === Number(payload.currentRun?.sequence || 0);
       node.status = {
+        managed: payload.managed === true,
         commandProtocol: payload.commandProtocol === 1 ? 1 : 0,
         scopedShopCommands: payload.scopedShopCommands === true,
         shopeeRebateHistory: payload.shopeeRebateHistory === true,
@@ -372,9 +378,17 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
           commandId: text(payload.currentRun.commandId, 80),
           startedAt: text(payload.currentRun.startedAt, 40),
           progress: text(payload.currentRun.progress, 200),
+          phase: text(payload.currentRun.phase, 60), storeId: text(payload.currentRun.storeId, 40),
+          sequence: Number(payload.currentRun.sequence || 0),
+          progressedAt: sameProgress && oldRun.progressedAt || isoNow(),
+          completed: Number(payload.currentRun.completed || 0), total: Number(payload.currentRun.total || 0),
+          waitUntil: text(payload.currentRun.waitUntil, 40),
         } : null,
         health: payload.health && typeof payload.health === "object" ? {
           ziniaoCli: Boolean(payload.health.ziniaoCli),
+          bridge: text(payload.health.bridge, 30), checkedAt: text(payload.health.checkedAt, 40),
+          uploadPendingSince: text(payload.health.uploadPendingSince, 40),
+          recovery: text(payload.health.recovery, 180), scheduledAt: text(payload.health.scheduledAt, 40),
           ziniaoMessage: text(payload.health.ziniaoMessage, 300),
           nodeFailure: sanitizeFailure(payload.health.nodeFailure),
           zhongtai: payload.health.zhongtai !== false,
@@ -431,8 +445,8 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
       return {
         node: { id: node.id, name: nodeDisplayName(node), autoClosePendingWindow: node.autoClosePendingWindow === true },
         schedule: node.schedule,
-        commands: commands.map(({ id, type, storeIds, dates, mode, refresh, fromRunId, source, note, targetShopKey }) => ({
-          id, type, storeIds, dates, mode, ...(refresh === true ? { refresh: true } : {}), fromRunId, source: source || "", note: note || "",
+        commands: commands.map(({ id, type, storeIds, dates, mode, refresh, fromRunId, source, note, targetShopKey, createdAt, repairKeys }) => ({
+          id, type, storeIds, dates, mode, createdAt, ...(repairKeys ? { autoRepair: true } : {}), ...(refresh === true ? { refresh: true } : {}), fromRunId, source: source || "", note: note || "",
           ...(targetShopKey ? { targetShopKey } : {}),
         })),
         serverTime: isoNow(),
@@ -455,7 +469,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
       if (node.runs.length > MAX_RUNS_PER_NODE) node.runs = node.runs.slice(-MAX_RUNS_PER_NODE);
       if (clean.commandId) {
         const command = node.commands.find((item) => item.id === clean.commandId);
-        if (command) {
+        if (command && command.status !== "expired") {
           command.runId = clean.id;
           if (clean.finishedAt) {
             command.status = commandStatusForRun(clean);
@@ -535,7 +549,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
       return true;
     },
 
-    createCommand(nodeId, { type = "collect", storeIds = null, dates = null, mode = "upload", refresh = false, fromRunId = "", createdBy = "", source = "", note = "", targetShopKey = "" } = {}) {
+    createCommand(nodeId, { repairKeys, type = "collect", storeIds = null, dates = null, mode = "upload", refresh = false, fromRunId = "", createdBy = "", source = "", note = "", targetShopKey = "" } = {}) {
       const node = nodeOrThrow(nodeId);
       if (!COMMAND_TYPES.has(type)) {
         const error = new Error("不支持的命令。");
@@ -581,6 +595,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
       }
       const command = {
         id: newId("cmd"),
+        ...(repairKeys ? { repairKeys } : {}),
         type,
         storeIds: Array.isArray(storeIds) && storeIds.length ? storeIds.map((id) => text(id, 40)).filter(Boolean).slice(0, 500) : null,
         dates: Array.isArray(dates) && dates.length ? dates.filter(isDate).slice(0, 62) : null,
@@ -645,6 +660,8 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
             online: summary.online,
             disabled: summary.disabled,
             running: summary.running,
+            managed: node.status?.managed === true,
+            bridgeDown: ["down", "login", "missing"].includes(summary.health?.bridge),
             scopedShopCommands: node.status?.scopedShopCommands === true,
             nodeFailure: summary.health?.nodeFailure && now() - Date.parse(summary.health.nodeFailure.at) < NODE_FAILURE_COOLDOWN_MS ? summary.health.nodeFailure : null,
             lastSeenAt: summary.lastSeenAt,

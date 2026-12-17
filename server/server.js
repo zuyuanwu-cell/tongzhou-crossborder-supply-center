@@ -246,7 +246,8 @@ const shopMetricsIngestToken = resolveShopMetricsIngestToken();
 // 采集中心：同舟智数采集节点的配对、心跳、计划、命令、运行记录与日志。
 const collectorCenter = createCollectorCenter({ filePath: resolve(cacheDir, "collector-center.json") });
 const shopDailyIngestIdempotency = createShopDailyIngestIdempotency({ filePath: shopDailyIngestIdempotencyPath });
-const collectorQuality = createCollectorQuality({ dir: resolve(cacheDir, "collector-quality") });
+const collectorWatch = loadJsonCache(resolve(cacheDir, "collector-watch.json")) || {};
+const collectorQuality = createCollectorQuality({ dir: resolve(cacheDir, "collector-quality"), primaryNodeId: collectorWatch.primaryNodeId });
 const miaoshouRuleSchedule = createMiaoshouRuleSchedule({ filePath: resolve(cacheDir, "miaoshou-rule-schedule.json") });
 
 // 同舟智数自动更新：更新包由发版脚本签名后上传（COLLECTOR_RELEASE_TOKEN），服务器只保存和分发。
@@ -7381,8 +7382,10 @@ function queueCollectorQualityCycle({ act = true, reason = "scheduled" } = {}) {
     if (job.act && collectorQuality.settings().autoBackfill) {
       for (const action of planned.actions) {
         try {
-          const command = collectorCenter.createCommand(action.nodeId, { type: "collect", storeIds: action.storeIds, dates: action.dates, mode: "upload", refresh: action.refresh === true, createdBy: "数据质量（自动）", source: "quality", note: action.note });
-          collectorQuality.recordAttempts(action.keys, { nodeId: action.nodeId, commandId: command.id });
+          const stores = collectorCenter.storeIndex().filter(s => s.nodeId === action.nodeId && action.storeIds.includes(s.storeId));
+          const repairKeys = action.keys.map(item => ({ ...item, storeId: stores.find(s =>
+            (s.shopKey || collectorQuality.mappedShopKey(s.nodeId, s.storeId)) === item.key.slice(0, -11))?.storeId || "" }));
+          const command = collectorCenter.createCommand(action.nodeId, { repairKeys, type: "collect", storeIds: action.storeIds, dates: action.dates, mode: "upload", refresh: action.refresh === true, createdBy: "数据质量（自动）", source: "quality", note: action.note });
           collectorQuality.logAction({ type: "backfill", nodeId: action.nodeId, nodeName: action.nodeName, storeIds: action.storeIds, dates: action.dates, note: action.note, commandId: command.id, cells: action.keys.length });
           created.push({ ...action, commandId: command.id });
         } catch (error) {
@@ -15366,6 +15369,7 @@ async function handleRequest(req, res) {
         if (url.pathname === "/api/collector/agent/heartbeat" && req.method === "POST") {
           const body = await parseRequestBody(req, 512 * 1024);
           const beat = collectorCenter.heartbeat(node.id, body);
+          beat.managed = collectorWatch.primaryNodeId === node.id;
           sendJson(res, 200, { ok: true, ...beat, quality: collectorQuality.nodeSettings(), miaoshou: miaoshouRuleSchedule.report(node.id, body?.miaoshou), miaoshouReviewSync: miaoshouReviewSync.assigned(node.id), update: collectorReleases.targetFor(node, collectorCenter.listNodes()) });
           return;
         }
@@ -15383,9 +15387,29 @@ async function handleRequest(req, res) {
           sendJson(res, result ? 200 : 400, result || { ok: false, message: "妙手测评订单同步数据无效。" });
           return;
         }
+        if (url.pathname === "/api/collector/agent/repair-check" && req.method === "POST") {
+          const { commandId, storeId, shopKey } = await parseRequestBody(req, 8192);
+          const command = collectorCenter.activeCommands(node.id).find(c => c.id === commandId && c.repairKeys);
+          const binding = node.status.stores.filter(s => s.enabled && s.matched && s.shopKey === shopKey);
+          if (!command || binding.length !== 1 || binding[0].storeId !== storeId ||
+              !command.storeIds?.includes(storeId) || Date.now() - Date.parse(command.createdAt) > 86400000) {
+            sendJson(res, 200, { ok: true, dates: [] });
+            return;
+          }
+          const dates = command.repairKeys.filter(k => k.storeId === storeId && k.key.slice(0, -11) === shopKey)
+            .map(k => k.key.slice(-10)).sort();
+          const metrics = dates.length ? shopDailyReportStore.listMetrics({ dateFrom: dates[0], dateTo: dates[dates.length - 1] }) : [];
+          sendJson(res, 200, { ok: true, dates: collectorQuality.repairDates(shopKey, dates, metrics) });
+          return;
+        }
         if (url.pathname === "/api/collector/agent/runs" && req.method === "POST") {
           const body = await parseRequestBody(req, 2 * 1024 * 1024);
           const run = collectorCenter.recordRun(node.id, body?.run || body);
+          if (run.finishedAt) {
+            const command = node.commands.find(c => c.id === run.commandId);
+            collectorQuality.confirmAttempt(node.id, command, run);
+            if (command?.repairKeys) scheduleCollectorQualityCycle(30000);
+          }
           sendJson(res, 200, { ok: true, runId: run.id });
           if (run.finishedAt) setImmediate(() => void runCollectorDiagnostic(node.id, run).catch(() => {}));
           return;
@@ -15580,7 +15604,11 @@ async function handleRequest(req, res) {
       }
 
       if (url.pathname === "/api/collector/nodes" && req.method === "GET") {
-        sendJson(res, 200, { ok: true, nodes: collectorCenter.listNodes(), onlineWindowSeconds: 180, serverTime: new Date().toISOString() });
+        const incidents = collectorWatch.primaryNodeId ? loadJsonCache(resolve(cacheDir, "collector-incidents.json")) : null;
+        const monitoring = incidents ? { nodeId: collectorWatch.primaryNodeId, checkedAt: incidents.checkedAt,
+          coverage: incidents.coverage, alerts: Object.values(incidents.open || {}).map(event => event.note),
+          pending: incidents.queue?.length || 0, events: incidents.events?.slice(0, 20) || [] } : null;
+        sendJson(res, 200, { ok: true, nodes: collectorCenter.listNodes(), monitoring, onlineWindowSeconds: 180, serverTime: new Date().toISOString() });
         return;
       }
       const nodeMatch = url.pathname.match(/^\/api\/collector\/nodes\/([^/]+)(\/[a-z-]+)?(\/[^/]+)?(\/[a-z-]+)?$/);

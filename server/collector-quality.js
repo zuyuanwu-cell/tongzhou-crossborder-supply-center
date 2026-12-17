@@ -244,7 +244,7 @@ function emptyState() {
   return { version: 1, settings: { ...DEFAULT_QUALITY_SETTINGS }, evidence: {}, failureEvidence: {}, storeKeys: {}, attempts: {}, actions: [], lastCycle: null };
 }
 
-export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayMs = 500 } = {}) {
+export function createCollectorQuality({ dir, primaryNodeId = "", now = () => Date.now(), saveDelayMs = 500 } = {}) {
   const stateFile = dir ? join(dir, "quality.json") : "";
   const evidenceDir = dir ? join(dir, "evidence") : "";
   let state = emptyState();
@@ -437,10 +437,20 @@ export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayM
       return shop;
     };
     const unmatchedStores = [];
+    const isShopee = store => /shopee/i.test(store.platform || "");
+    const candidates = storeIndex.filter(store => store.enabled && !store.disabled && store.matched && store.shopKey);
+    const activeKeys = new Set(candidates.filter(store => store.nodeId === primaryNodeId && isShopee(store)).map(store => store.shopKey));
     for (const store of storeIndex) {
       if (!store.enabled || store.disabled) continue;
       const mapped = state.storeKeys[`${store.nodeId}|${store.storeId}`];
-      const shopKey = store.shopKey || mapped?.shopKey || "";
+      // A historical name is not an active Shopee binding.
+      const shopKey = isShopee(store) ? (store.matched ? store.shopKey : "") : store.shopKey || mapped?.shopKey || "";
+      if (isShopee(store) && activeKeys.has(shopKey) && store.nodeId !== primaryNodeId) continue;
+      if (isShopee(store) && shopKey && candidates.some(other => other !== store && other.nodeId === store.nodeId &&
+        (other.shopKey === shopKey || other.storeId === store.storeId))) {
+        unmatchedStores.push({ ...store, failureCategory: "mapping" });
+        continue;
+      }
       if (!shopKey) {
         unmatchedStores.push(store);
         continue;
@@ -450,6 +460,8 @@ export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayM
     const oldest = addDays(new Date(nowMs).toISOString().slice(0, 10), -(settings.legacyRefreshDays + 2));
     for (const summary of Object.values(state.evidence)) {
       if (summary.date < oldest) continue;
+      if (/\|shopee\|/i.test(summary.shopKey) || storeIndex.some(store => isShopee(store) &&
+        store.nodeId === summary.nodeId && store.storeId === summary.storeId)) continue;
       const shop = ensure(summary.shopKey, { shopName: summary.shopName, site: summary.site });
       if (!shop.owners.length) {
         const owner = storeIndex.find((store) => store.nodeId === summary.nodeId && store.storeId === summary.storeId);
@@ -468,7 +480,8 @@ export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayM
     const legacy = [];
     for (const shop of shops.values()) {
       const lastDate = addDays(siteToday(shop.site, nowMs), -1);
-      const dates = Array.from({ length: settings.windowDays }, (_, index) => addDays(lastDate, -index));
+      const watched = shop.owners.some(o => o.nodeId === primaryNodeId && isShopee(o));
+      const dates = Array.from({ length: watched ? 31 : settings.windowDays }, (_, index) => addDays(lastDate, -index));
       const cells = {};
       for (const date of dates) {
         const key = cellKey(shop.shopKey, date);
@@ -495,14 +508,16 @@ export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayM
           attempts: (state.attempts[key] || []).filter((attempt) => nowMs - Date.parse(attempt.at) < 86400000).length,
         };
       }
-      for (let back = settings.windowDays; back < settings.legacyRefreshDays; back += 1) {
+      for (let back = dates.length; back < settings.legacyRefreshDays; back += 1) {
         const date = addDays(lastDate, -back);
         const metric = metricMap.get(cellKey(shop.shopKey, date));
         if (!metric || metric.fieldSources?.visitors !== "ziniao") continue;
         const version = Number(state.evidence[cellKey(shop.shopKey, date)]?.templateVersion) || 0;
         if (version < 2) legacy.push({ shopKey: shop.shopKey, date });
       }
-      rows.push({ shopKey: shop.shopKey, shopName: shop.shopName, site: shop.site, owners: shop.owners.map((owner) => ({ nodeId: owner.nodeId, nodeName: owner.nodeName, storeId: owner.storeId, storeName: owner.storeName, online: owner.online, running: Boolean(owner.running), lastSeenAt: owner.lastSeenAt || "", lastStatus: owner.lastStatus, lastMessage: owner.lastMessage, failureCategory: owner.failureCategory, nodeFailure: owner.nodeFailure })), dates, cells });
+      // Older dates require evidence of a valid binding.
+      const firstKnown = watched ? dates.filter(d => state.evidence[cellKey(shop.shopKey, d)]).pop() || lastDate : "";
+      rows.push({ watched, firstKnown, shopKey: shop.shopKey, shopName: shop.shopName, site: shop.site, owners: shop.owners.map((owner) => ({ nodeId: owner.nodeId, nodeName: owner.nodeName, storeId: owner.storeId, storeName: owner.storeName, online: owner.online, running: Boolean(owner.running), lastSeenAt: owner.lastSeenAt || "", lastStatus: owner.lastStatus, lastMessage: owner.lastMessage, failureCategory: owner.failureCategory, nodeFailure: owner.nodeFailure, bridgeDown: owner.bridgeDown, platform: owner.platform })), dates, cells });
     }
     rows.sort((a, b) => {
       const rank = (row) => Math.min(...Object.values(row.cells).map((cell) => STATUS_ORDER.indexOf(cell.status)));
@@ -542,6 +557,7 @@ export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayM
     const groups = new Map();
     const recentAttempts = (key) => (state.attempts[key] || []).filter((attempt) => nowMs - Date.parse(attempt.at) < 86400000);
     const consider = (row, date, cell) => {
+      if (row.firstKnown && date < row.firstKnown) return;
       const need = backfillReason(cell);
       if (!need) return;
       const key = cellKey(row.shopKey, date);
@@ -554,8 +570,13 @@ export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayM
         addManual("no_owner", { shopKey: row.shopKey, shopName: row.shopName, title: "没有采集节点负责这个店铺", action: "在某台采集电脑的紫鸟里登录这个店铺（同舟智数会自动发现），或在节点的「店铺」里勾选它。", dates: [date] });
         return;
       }
-      if (owner.nodeFailure) {
-        addManual("node_collection_failure", { nodeId: owner.nodeId, nodeName: owner.nodeName, title: "采集节点暂停", action: "请技术人员检查节点和紫鸟连接，恢复后重试未执行的店铺。", message: owner.nodeFailure.message, dates: [date] });
+      if (primaryNodeId && /shopee/i.test(owner.platform || "") && owner.nodeId !== primaryNodeId) {
+        addManual("handover", { shopKey: row.shopKey, shopName: row.shopName, nodeId: owner.nodeId, nodeName: owner.nodeName,
+          title: "办公电脑独有店铺", action: "迁移到主采集节点并确认唯一绑定", dates: [date] });
+        return;
+      }
+      if (owner.nodeFailure || owner.bridgeDown) {
+        addManual("node_collection_failure", { nodeId: owner.nodeId, nodeName: owner.nodeName, title: "采集节点暂停", action: "请技术人员检查节点和紫鸟连接，恢复后重试未执行的店铺。", message: owner.nodeFailure?.message || "紫鸟连接不可用", dates: [date] });
         return;
       }
       const blocked = manualForStore(owner);
@@ -572,6 +593,12 @@ export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayM
       if (last && nowMs - last < gap) return;
       // 节点正在采集：等它这一轮写完再判断，避免重复派活。
       if (owner.running) return;
+      if (row.watched) {
+        const local = new Date(nowMs + 8 * 3600000);
+        const minutes = local.getUTCHours() * 60 + local.getUTCMinutes();
+        if (minutes >= 855 && minutes < 880) return;
+        if (date === row.dates[0] && minutes < 880) return;
+      }
       // 最近一天在早上的定时采集之前不自动补采（Shopee 当地凌晨数据还没生成）。
       if (date === row.dates[0] && shanghaiHour(nowMs) < settings.latestDayStartHour) return;
       const siteHour = new Date(nowMs + (SITE_OFFSET_HOURS[row.site] ?? 8) * 3_600_000).getUTCHours();
@@ -583,8 +610,10 @@ export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayM
       if (activeCommands(owner.nodeId).length) return;
       const analyticsOnly = Boolean(cell.missingFields?.length && ["pending", "incomplete"].includes(cell.status) &&
         cell.missingFields.every((field) => SHOPEE_ANALYTICS_FIELDS.includes(field)));
-      const groupKey = `${owner.nodeId}|${owner.storeId}|${analyticsOnly}`;
-      const group = groups.get(groupKey) || { nodeId: owner.nodeId, nodeName: owner.nodeName, storeId: owner.storeId, dates: new Set(), keys: [], reasons: new Set(), refresh: analyticsOnly };
+      const priority = row.watched ? (date === row.dates[0] ? 0 : row.dates.indexOf(date) < 7 ? 1 : 2) : 0;
+      const chunk = row.watched ? Math.floor(row.dates.indexOf(date) / 7) : 0;
+      const groupKey = [owner.nodeId, owner.storeId, analyticsOnly, priority, chunk].join("|");
+      const group = groups.get(groupKey) || { priority, watched: row.watched, nodeId: owner.nodeId, nodeName: owner.nodeName, storeId: owner.storeId, dates: new Set(), keys: [], reasons: new Set(), refresh: analyticsOnly };
       group.dates.add(date);
       group.keys.push({ key, reason: need.reason });
       group.reasons.add(need.reason);
@@ -615,7 +644,7 @@ export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayM
     const batches = new Map();
     for (const group of groups.values()) {
       const dates = [...group.dates].sort().slice(-31);
-      const key = `${group.nodeId}|${dates.join(",")}|${group.refresh || dates.length > 21 ? group.storeId : "regular"}`;
+      const key = `${group.nodeId}|${dates.join(",")}|${group.watched || group.refresh || dates.length > 21 ? group.storeId : "regular"}`;
       const batch = batches.get(key) || { ...group, dates, storeIds: [], keys: [], reasons: new Set() };
       batch.storeIds.push(group.storeId);
       batch.keys.push(...group.keys.filter(({ key: cell }) => dates.includes(cell.slice(-10))));
@@ -623,10 +652,10 @@ export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayM
       batches.set(key, batch);
     }
     const counts = new Map();
-    const ordered = [...batches.values()].sort((a, b) => b.dates.at(-1).localeCompare(a.dates.at(-1)));
+    const ordered = [...batches.values()].sort((a, b) => a.priority - b.priority || b.dates.at(-1).localeCompare(a.dates.at(-1)));
     const actions = ordered.filter((batch) => {
       const count = counts.get(batch.nodeId) || 0;
-      if (count >= 6) return false;
+      if (count >= (batch.watched ? 4 : 6)) return false;
       counts.set(batch.nodeId, count + 1);
       return true;
     }).map((batch) => ({
@@ -648,6 +677,7 @@ export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayM
     for (const item of keys) {
       const key = typeof item === "string" ? item : item.key;
       const list = state.attempts[key] || [];
+      if (commandId && list.some(attempt => attempt.commandId === commandId)) continue;
       list.push({ at, nodeId, commandId, reason: item.reason || (manual ? "manual" : ""), manual });
       state.attempts[key] = list.slice(-10);
     }
@@ -706,6 +736,25 @@ export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayM
     evaluate,
     plan,
     recordAttempts,
+    confirmAttempt(nodeId, command, run) {
+      if (!command?.repairKeys || run.nodeFailure?.stage === "bridge_preflight") return;
+      const attempted = run.stores.filter(store => ["ok", "partial", "failed"].includes(store.status) &&
+        !["deferred", "bridge", "window", "mapping", "preopened"].includes(store.failureCategory));
+      const keys = command.repairKeys.filter(item => attempted.some(store => store.storeId === item.storeId));
+      recordAttempts(keys, { nodeId, commandId: command.id });
+    },
+    repairDates(shopKey, dates, metrics) {
+      const row = lastEvaluation?.rows.find(item => item.shopKey === shopKey);
+      if (!row) return [];
+      return dates.filter(date => {
+        if (!row.cells[date] || (row.firstKnown && date < row.firstKnown)) return false;
+        const metric = metrics.find(m => m.shopKey === shopKey && m.date === date);
+        const evidence = state.evidence[cellKey(shopKey, date)];
+        const cell = evaluateCell({ metric, evidence });
+        return Boolean(backfillReason(cell)) || row.cells[date].issues.some(i => i.code === "anomaly") &&
+          row.cells[date].collectedAt === evidence?.collectedAt;
+      });
+    },
     logAction,
     actions(limit = 50) {
       return state.actions.slice(-limit).reverse();
