@@ -333,3 +333,34 @@ test("managed MY saved login needs no second button probe, including a lost nati
     }
   }
 });
+
+test("managed sign-in waits for delayed autofill and checks the lease again before clicking", async t => {
+  const shopee=require("../core/platforms/shopee");
+  for (const mode of ["autofill","captcha","replaced","changed-site"]) {
+    let reads=0, clicks=0;
+    const path="https://seller.shopee.com.my/portal";
+    const c=new Collector({store:setup(t),waits:{shopeeLogin:0,shopeeAutofillPollRetry:0},cli:{
+      windowIsOpen:async()=>mode==="replaced"?"new":"session",
+      runInPage:async(_,body)=>{
+        assert.ok(body.includes("TZ_PAGE_PREFLIGHT"));
+        if (clicks) return {href:path,text:"Orders",ready:"complete"};
+        reads++;
+        return {href:"https://seller.shopee."+(reads>1 && mode==="changed-site"?"sg":"com.my")+"/account/signin",
+          hasPassword:true,hasLoginControl:true,text:"Log In",ready:"complete",
+          hasCaptcha:mode==="captcha" && reads>1,savedLoginSelector:reads===3?'button[type="submit"]':""};
+      },
+      clickElement:async()=>{clicks++;},
+    }});
+    c.managed=true;
+    c.windowLease={storeId:"my",instance:"session",owned:true};
+    const run=c.ensurePage("my",shopee,path);
+    if (mode==="autofill") {
+      assert.equal((await run).href,path);
+      assert.equal(reads,3);
+      assert.equal(clicks,1);
+    } else {
+      await assert.rejects(run,{code:mode==="captcha"?"CAPTCHA":mode==="replaced"?"WINDOW_UNCONFIRMED":"NOT_LOGGED_IN"});
+      assert.equal(clicks,0);
+    }
+  }
+});

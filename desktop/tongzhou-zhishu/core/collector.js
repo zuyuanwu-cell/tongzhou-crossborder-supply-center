@@ -864,10 +864,27 @@ class Collector {
         if (this.isPageReady(info) && wantOrigin && new URL(info.href).origin === wantOrigin) return state;
         return { ok: false, code: "NOT_LOGGED_IN", message: "未确认进入卖家中心，请检查登录状态。" };
       };
+      // Only submit a known button on the configured site's real login page.
+      // A security challenge, a second account or another origin is never eligible.
+      const trustedSignIn = () => {
+        if (!this.managed || !info.savedLoginSelector || !this.isPageReady(info) || !info.hasPassword || !info.hasLoginControl ||
+            info.hasCaptcha || !this.windowLease?.owned || this.windowLease.storeId !== storeId) return false;
+        const allowed = ['button[elementtiming="shopee:heroComponentPaint"]','button[type="submit"]',
+          'form button:not([type="button"])','button[data-tz-login-target="saved-submit"]'];
+        if (!allowed.includes(info.savedLoginSelector)) return false;
+        const login = new URL(info.href);
+        return login.protocol === "https:" && login.origin === wantOrigin &&
+          platform.SELLER_ORIGINS?.some(site => site.origin === login.origin) &&
+          /^\/(?:account\/)?(?:signin|login)\/?$/i.test(login.pathname);
+      };
+      const prefilledAction = () => ({
+        attempted: true, method: "login-button", nativeSelector: info.savedLoginSelector, preflight: true,
+      });
       const readLoginRecovery = async () => {
         let recovery;
         for (let attempt = 1; attempt <= 2; attempt += 1) {
           try {
+            if (trustedSignIn()) return prefilledAction();
             recovery = await this.cli.runInPage(storeId, loginRecoveryBody(), { timeoutMs: 30000, synchronous: true });
             break;
           } catch (error) {
@@ -887,6 +904,7 @@ class Collector {
                 if (check.ok) return { alreadyLoggedIn: true };
                 if (check.code === "CAPTCHA") return { requiresManual: true, reason: check.message };
                 if (check.code !== "NOT_LOGGED_IN") return { attempted: false, reason: check.message };
+                if (trustedSignIn()) return prefilledAction();
                 return await this.cli.runInPage(storeId, loginRecoveryBody(), { timeoutMs: 30000, synchronous: true });
               } catch (probeError) {
                 if (!isTransientPageProbeError(probeError)) throw probeError;
@@ -915,22 +933,27 @@ class Collector {
         }
         return recovery;
       };
-      // Only submit a known button on the configured site's real login page.
-      // A security challenge, a second account or another origin is never eligible.
-      const trustedSignIn = () => {
-        if (!this.managed || !info.savedLoginSelector || !info.hasPassword || !info.hasLoginControl ||
-            info.hasCaptcha || !this.windowLease?.owned || this.windowLease.storeId !== storeId) return false;
-        const allowed = ['button[elementtiming="shopee:heroComponentPaint"]','button[type="submit"]',
-          'form button:not([type="button"])','button[data-tz-login-target="saved-submit"]'];
-        if (!allowed.includes(info.savedLoginSelector)) return false;
-        const login = new URL(info.href);
-        return login.protocol === "https:" && login.origin === wantOrigin &&
-          platform.SELLER_ORIGINS?.some(site => site.origin === login.origin) &&
-          /^\/(?:account\/)?(?:signin|login)\/?$/i.test(login.pathname);
-      };
-      let recovery = trustedSignIn()
-        ? { attempted: true, method: "login-button", nativeSelector: info.savedLoginSelector, preflight: true }
-        : await waitForLoginRecovery();
+      // Autofill often happens AFTER the first page read. Re-evaluate the button
+      // on the same window before invoking the saved-account selection flow.
+      if (!trustedSignIn() && this.managed && this.windowLease?.owned && this.windowLease.storeId === storeId &&
+          wantOrigin && new URL(info.href).origin === wantOrigin && info.ready && !info.savedLoginSelector) {
+        for (let n = 0; n < 3 && !trustedSignIn(); n++) {
+          await this.waitCancelable(this.waits.shopeeAutofillPollRetry);
+          info = await this.readPageInfoWithRetry(storeId);
+          check = platform.checkPage(info);
+          if (check.ok && checkLoginResult().ok) return info;
+          if (check.code === "CAPTCHA") throw collectionError("CAPTCHA", check.message, "page_ready");
+          if (check.code !== "NOT_LOGGED_IN" || new URL(info.href).origin !== wantOrigin) {
+            throw collectionError("NOT_LOGGED_IN", "未确认进入卖家中心，页面已离开原站点或登录状态未确认。", "page_ready");
+          }
+        }
+        if (!trustedSignIn()) {
+          this.log("info", "登录页复查未发现可直接提交的已填充表单，转入保存账号检查。站点一致=" +
+            (new URL(info.href).origin === wantOrigin) + "，有密码框=" + Boolean(info.hasPassword) +
+            "，有登录入口=" + Boolean(info.hasLoginControl) + "，已定位按钮=" + Boolean(info.savedLoginSelector));
+        }
+      }
+      const recovery = await waitForLoginRecovery();
       if (recovery?.requiresManual) {
         check = { ok: false, code: "CAPTCHA", message: `${recovery.reason} 请在紫鸟里完成验证后重试。` };
       } else if (recovery?.attempted) {
@@ -982,7 +1005,14 @@ class Collector {
           }
         };
 
-        if (recovery.preflight) this.log("info", "首次页面检查已确认填充状态和唯一登录按钮，使用紫鸟原生点击。");
+        if (recovery.preflight) {
+          const lease = this.windowLease;
+          if (!lease?.owned || lease.storeId !== storeId ||
+              (lease.instance && await this.cli.windowIsOpen(storeId, { identity: true }) !== lease.instance)) {
+            throw collectionError("WINDOW_UNCONFIRMED", "登录期间窗口发生变化，已停止自动登录。", "page_ready");
+          }
+          this.log("info", "页面检查已确认填充状态和唯一登录按钮，使用紫鸟原生点击。");
+        }
         try {
           await runNativeLoginClick(recovery);
         } catch (error) {
