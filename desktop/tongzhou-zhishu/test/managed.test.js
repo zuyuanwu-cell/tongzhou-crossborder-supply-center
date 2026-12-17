@@ -204,3 +204,75 @@ test("first managed backfill validates confirmed cancellations for every histori
   assert.ok(result.rows[1].evidence.missing.includes("cancelledOrderCount"));
   assert.equal(result.rows[0].payAmount,1200);
 });
+
+test("managed open probes a broken Bridge before one retry and respects isolation and later stages", async t => {
+  for (const kind of ["transient", "offline", "unknown-window", "twice", "order_report", "no-retry"]) {
+    const store = setup(t), calls = [];
+    if (kind === "no-retry") store.update(c => { c.ziniao.retryPerStore = 0; });
+    let probes = 0;
+    const collector = new Collector({ store, waits: { bridgeRetry: 0, bridgeSettle: 0 }, cli: {
+      probeBridge: async () => {
+        if (++probes > 1 && kind === "offline") throw new Error("offline");
+      },
+      windowIsOpen: async () => "open:7:20261217110000",
+    }});
+    collector.managed = true;
+    collector.plan = () => ({ skipped: [], plan: ["A", "B"].map(storeId =>
+      ({ store: { storeId, storeName: storeId }, targets: [{ country: "ID" }] })) });
+    collector.collectStore = async ({ store: item }) => {
+      calls.push(item.storeId);
+      if (item.storeId === "A" && (calls.length === 1 || kind === "twice")) {
+        if (kind === "unknown-window") {
+          collector.setPendingWindow(item);
+          collector.windowBlock = new Error("unknown ownership");
+        }
+        throw Object.assign(new Error("Bridge"), { code: "BRIDGE_UNAVAILABLE",
+          stage: kind === "order_report" ? "order_report" : "window_open" });
+      }
+      return { rows: [], issues: [] };
+    };
+    const result = await collector.collect({ mode: "local" });
+    if (kind === "transient") assert.deepEqual(calls, ["A", "A", "B"]);
+    if (kind === "twice") assert.deepEqual(calls, ["A", "A"]);
+    if (kind === "unknown-window" || kind === "no-retry") assert.deepEqual(calls, ["A", "B"]);
+    if (kind === "unknown-window") {
+      assert.ok(collector.config().isolatedWindows.A);
+      assert.equal(result.stores[0].failureCategory, "preopened");
+    }
+    if (kind === "offline" || kind === "order_report") assert.deepEqual(calls, ["A"]);
+    assert.equal(probes, kind === "offline" ? 3 : kind === "order_report" ? 1 : 2);
+  }
+});
+
+test("managed login probe reattaches before reopening and never clicks after a challenge or lease change", async t => {
+  const shopee = require("../core/platforms/shopee");
+  for (const mode of ["login", "captcha", "replaced", "redirect", "wrong-site"]) {
+    const store = setup(t);
+    let reads = 0, checks = 0, clicks = 0;
+    const url = "https://seller.shopee.co.id/portal";
+    const collector = new Collector({ store, waits: { pageReadyRetry: 0, shopeeLogin: 0 }, cli: {
+      windowIsOpen: async () => mode === "replaced" ? "other" : "owned",
+      clickElement: async () => { clicks++; },
+      runInPage: async (_, body) => {
+        if (body.includes("TZ_SHOPEE_LOGIN_RECOVERY")) {
+          if (++checks === 1) throw Object.assign(new Error("Browser automation failed"), { code: "CDP_ERROR" });
+          return { attempted: true, method: "login-button", nativeSelector: "#login" };
+        }
+        reads++;
+        if (reads > 1 && mode === "wrong-site") return { href: "https://seller.shopee.sg/portal", text: "Orders" };
+        if (clicks || (reads > 1 && mode === "redirect")) return { href: url, text: "Orders" };
+        return { href: "https://seller.shopee.co.id/account/signin", text: "Login",
+          hasLoginControl: true, hasCaptcha: mode === "captcha" && reads > 1 };
+      },
+    }});
+    collector.managed = true;
+    collector.windowLease = { storeId: "123", owned: true, instance: "owned", wasOpen: false };
+    const result = collector.ensurePage("123", shopee, url);
+    if (mode === "captcha" || mode === "replaced") {
+      await assert.rejects(result, { code: mode === "captcha" ? "CAPTCHA" : "WINDOW_UNCONFIRMED" });
+    } else if (mode === "wrong-site") await assert.rejects(result, { code: "NOT_LOGGED_IN" });
+    else assert.equal((await result).href, url);
+    assert.equal(clicks, mode === "login" ? 1 : 0);
+    assert.equal(checks, mode === "login" ? 2 : 1);
+  }
+});

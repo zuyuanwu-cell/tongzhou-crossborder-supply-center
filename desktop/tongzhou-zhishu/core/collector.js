@@ -266,6 +266,7 @@ class Collector {
       visit: 5000,
       retry: 5000,
       bridgeRetry: 2000,
+      bridgeSettle: 8000,
       closeRetry: 750,
       pageProbeRetry: 1000,
       pageProbeAttempts: 3,
@@ -857,6 +858,12 @@ class Collector {
     }
     if (!check.ok && check.code === "NOT_LOGGED_IN" && platform?.id === "shopee") {
       this.log("info", "检测到 Shopee 登录失效，正在尝试使用浏览器已保存的账号密码自动登录。");
+      const checkLoginResult = () => {
+        const state = platform.checkPage(info);
+        if (!state.ok) return state;
+        if (this.isPageReady(info) && wantOrigin && new URL(info.href).origin === wantOrigin) return state;
+        return { ok: false, code: "NOT_LOGGED_IN", message: "未确认进入卖家中心，请检查登录状态。" };
+      };
       const readLoginRecovery = async () => {
         let recovery;
         for (let attempt = 1; attempt <= 2; attempt += 1) {
@@ -865,9 +872,30 @@ class Collector {
             break;
           } catch (error) {
             if (attempt >= 2 || !isTransientPageProbeError(error)) throw error;
+            // The login page may have navigated during the read. Never replay a click here.
+            const lease = this.windowLease;
+            if (this.managed && lease?.storeId === storeId && lease.owned && lease.instance) {
+              this.log("warn", "Shopee 登录页连接中断，等待原窗口稳定后重新确认登录状态。");
+              await this.waitCancelable(this.waits.pageReadyRetry);
+              const active = await this.cli.windowIsOpen(storeId, { identity: true });
+              if (active !== lease.instance) {
+                throw collectionError("WINDOW_UNCONFIRMED", "登录期间窗口发生变化，已停止自动登录。", "page_ready");
+              }
+              try {
+                info = await this.readPageInfoWithRetry(storeId);
+                check = platform.checkPage(info);
+                if (check.ok) return { alreadyLoggedIn: true };
+                if (check.code === "CAPTCHA") return { requiresManual: true, reason: check.message };
+                if (check.code !== "NOT_LOGGED_IN") return { attempted: false, reason: check.message };
+                return await this.cli.runInPage(storeId, loginRecoveryBody(), { timeoutMs: 30000, synchronous: true });
+              } catch (probeError) {
+                if (!isTransientPageProbeError(probeError)) throw probeError;
+              }
+            }
             this.log("warn", `Shopee 登录页面连接瞬时中断，正在重开当前店铺后重试登录：${error.message}`);
             info = await this.reopenCurrentStore(storeId, url);
             check = platform.checkPage(info);
+            if (check.code === "CAPTCHA") return { requiresManual: true, reason: check.message };
             if (check.ok) {
               recovery = { attempted: false, alreadyLoggedIn: true };
               break;
@@ -933,9 +961,8 @@ class Collector {
           for (let poll = 1; poll <= maxPolls; poll += 1) {
             info = await this.readPageInfoWithRetry(storeId);
             this.logDismissedObstructions(info);
-            check = platform.checkPage(info);
-            if (check.code === "CAPTCHA" || (check.ok && this.isPageReady(info) && new URL(info.href).origin === wantOrigin)) break;
-            if (check.ok) check = { ok: false, code: "NOT_LOGGED_IN", message: "等待登录完成并返回原卖家中心超时。" };
+            check = checkLoginResult();
+            if (check.code === "CAPTCHA" || check.ok) break;
             if (poll < maxPolls) await this.waitCancelable(this.waits.shopeeLoginPollRetry);
           }
         };
@@ -951,7 +978,7 @@ class Collector {
             await pollLoginResult();
           } else if (secondStep?.alreadyLoggedIn) {
             info = await this.readPageInfoWithRetry(storeId);
-            check = platform.checkPage(info);
+            check = checkLoginResult();
           }
         }
         if (check.ok) this.log("info", "Shopee 已使用浏览器保存的登录信息自动恢复。");
@@ -959,7 +986,7 @@ class Collector {
       } else if (recovery?.alreadyLoggedIn) {
         // 检测与恢复之间页面可能已由浏览器自动跳回卖家中心，重新读取后再定性。
         info = await this.readPageInfoWithRetry(storeId);
-        check = platform.checkPage(info);
+        check = checkLoginResult();
         if (check.ok) this.log("info", "Shopee 页面已自行恢复登录，继续当前店铺采集。");
       } else {
         check = { ok: false, code: "NOT_LOGGED_IN", message: `Shopee 卖家中心未登录。${recovery?.reason || "自动登录未成功。"} 请在紫鸟里确认已保存账号和密码。` };
@@ -2077,8 +2104,10 @@ class Collector {
         const attempts = 1 + Math.max(0, Number(config.ziniao.retryPerStore) || 0);
         let result = null;
         let lastError = null;
+        let bridgeRecovered = false;
         for (let attempt = 1; attempt <= attempts && !result; attempt += 1) {
           try {
+            bridgeRecovered = false;
             const directStart = this.managed && attempt === 2 && lastError?.stage === "window_open" &&
               classifyFailure(lastError) === "browser_session" && !this.windowBlock;
             result = await this.collectStore(item, { dates: dateMap, mode, refresh, repair, rebateHistory, runId, directStart, onProgress });
@@ -2086,6 +2115,27 @@ class Collector {
             lastError = error;
             const category = classifyFailure(error);
             if (this.cancelRequested || this.skipStalled) break;
+            // A failed open can leave a live window. Reconcile the lease before a single
+            // retry, and never replay a login, report request or upload on this path.
+            if (this.managed && category === "bridge" && error.stage === "window_open" && attempt === 1) {
+              this.log("warn", item.store.storeName + "：开窗时紫鸟连接中断，等待复检连接与窗口状态。");
+              try {
+                await this.waitCancelable(this.waits.bridgeSettle);
+                await this.preflightBatch();
+                bridgeRecovered = true;
+                this.windowBlock = null;
+                if (this.config().isolatedWindows?.[item.store.storeId]) {
+                  lastError = collectionError("STORE_ALREADY_OPEN", "窗口归属不明，保留此店窗口并继续其他店。", "window_open");
+                  break;
+                }
+                if (attempt < attempts && !this.cancelRequested && !this.skipStalled) {
+                  this.log("info", item.store.storeName + "：紫鸟连接复检通过，重新检查窗口后重试一次。");
+                  continue;
+                }
+              } catch (probeError) {
+                if (!this.cancelRequested) this.log("warn", "紫鸟连接复检未通过，保留断点并暂停本批。");
+              }
+            }
             if (category === "preopened" || category === "bridge" || category === "window" || this.windowBlock) break;
             this.log("warn", `${item.store.storeName} 第 ${attempt} 次采集失败：${error.message}`);
             if (["NOT_LOGGED_IN", "CAPTCHA"].includes(error.code) || error.retryable === false || error.batchCheckpointed) break;
@@ -2116,7 +2166,7 @@ class Collector {
           entry.stores.push({ storeId: item.store.storeId, storeName: item.store.storeName, status: failureCategory === "preopened" ? "skipped" : "failed", message, rowCount: 0, failureCategory, stage });
           entry.issues.push({ level: failureCategory === "preopened" ? "warn" : "error", storeName: item.store.storeName, message, failureCategory, stage });
           sessionFailureCount = failureCategory === "browser_session" ? sessionFailureCount + 1 : 0;
-          if (failureCategory === "bridge" || (!this.managed && failureCategory === "window" && !this.windowBlock)) block(lastError);
+          if ((failureCategory === "bridge" && !bridgeRecovered) || (!this.managed && failureCategory === "window" && !this.windowBlock)) block(lastError);
           if (sessionFailureCount >= 2) {
             if (!this.managed) block(collectionError("CDP_ERROR", "连续两家店铺的浏览器会话异常，请检查紫鸟后再试", stage, lastError));
             else {
