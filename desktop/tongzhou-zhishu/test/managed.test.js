@@ -167,3 +167,40 @@ test("second attempt changes navigation only for a broken browser during window 
   await collector.collect({mode:"local"});
   assert.deepEqual(attempts,[false,true]);
 });
+
+test("first managed backfill validates confirmed cancellations for every historical day, never guesses zero",async t=>{
+  const store=setup(t);
+  const shopee=require("../core/platforms/shopee");
+  const {placeholderValues}=require("../core/recipe");
+  const days=["2026-12-10","2026-12-11","2026-12-12"];
+  const collector=new Collector({store,cli:{windowIsOpen:async()=>false}});
+  collector.managed=true;
+  collector.openCollectedWindow=async()=>{};
+  collector.ensurePage=async()=>{};
+  collector.pageCheck=async()=>{};
+  collector.collectShopeeOrderReport=async()=>({days:Object.fromEntries(days.map(d=>[d,{payAmount:1200,orderCount:1}]))});
+  collector.runReplayBatches=async({requests})=>{
+    const calls=requests.filter(x=>x.key.endsWith("|orderPerformance"));
+    assert.equal(calls.length,3);
+    assert.ok(calls.every(x=>x.url.includes("order_type=confirmed")));
+    const results={};
+    days.forEach((date,n)=>{
+      const start=Number(placeholderValues({date,site:"ID"}).startTs);
+      const points=Array.from({length:24},(_,i)=>({timestamp:start+i*3600,value:i===0?1:0}));
+      if(n===1) points[0].timestamp-=86400;
+      if(n===2) points.pop();
+      results["a|"+date+"|km"]={status:200,json:{result:{confirmed_orders:{value:3}}}};
+      results["a|"+date+"|orderPerformance"]={status:200,json:{result:{cancelled_orders:{value:1,points}}}};
+    });
+    return {results};
+  };
+  const result=await collector.collectStore({store:{storeId:"123",storeName:"A"},
+    targets:[{id:"a",country:"ID",shopKey:"ID|shop",shopName:"A"}],origin:shopee.originFor("ID"),
+    template:{builtin:true,version:4,endpoints:[{id:"km",url:"{origin}/km",method:"GET"}],
+      metrics:{confirmedOrderCount:{endpoint:"km",path:"result.confirmed_orders.value"}}},platform:shopee},
+    {dates:{ID:days},mode:"upload",repair:true});
+  assert.deepEqual(result.rows.map(x=>x.cancelledOrderCount),[1,undefined,undefined]);
+  assert.equal(result.rows[0].evidence.values.cancelledOrderCount,1);
+  assert.ok(result.rows[1].evidence.missing.includes("cancelledOrderCount"));
+  assert.equal(result.rows[0].payAmount,1200);
+});

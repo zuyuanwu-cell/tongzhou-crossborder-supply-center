@@ -1574,8 +1574,13 @@ class Collector {
         throw error;
       }
       const requests = [];
-      const historicalCancellations = refresh ? platform.historyCancellationEndpoint : null;
-      const endpointsForCollection = historicalCancellations ? [...template.endpoints, historicalCancellations] : template.endpoints;
+      // A historical date has no "yesterday" page fallback. Fetch its confirmed
+      // cancellations on the first pass, using the same validation as a field repair.
+      const verifiedCancellations = this.managed && mode === "upload" && platform.id === "shopee" &&
+        template.builtin === true && Number(template.version) >= 4 && targets.length === 1;
+      const historicalCancellations = refresh || verifiedCancellations ? platform.historyCancellationEndpoint : null;
+      const endpointsForCollection = historicalCancellations && !template.endpoints.some(e => e.id === historicalCancellations.id)
+        ? [...template.endpoints, historicalCancellations] : template.endpoints;
       for (const target of targets) {
         const targetDates = pendingDates.get(target.id) || [];
         for (const date of targetDates) {
@@ -1717,13 +1722,17 @@ class Collector {
           }
           if (enrichShopeeOrders) {
             for (const field of Object.keys(values)) {
-              if (!["confirmedOrderCount", "productClicks", "impressions"].includes(field)) delete values[field];
+              if (!["confirmedOrderCount", "productClicks", "impressions", "cancelledOrderCount"].includes(field)) delete values[field];
             }
           }
           const suppliedByOrderReport = reportDay || enrichShopeeOrders ? new Set(["payAmount", "orderCount"]) : new Set();
           const notReadyFields = allMissing.filter((field) => !suppliedByOrderReport.has(field) && mappingParts(template.metrics[field]).some((part) => notReadyEndpoints.has(part.endpoint)));
           if (historicalCancellations && values.cancelledOrderCount == null && notReadyEndpoints.has(historicalCancellations.id) && !notReadyFields.includes("cancelledOrderCount")) notReadyFields.push("cancelledOrderCount");
           const missing = allMissing.filter((field) => !suppliedByOrderReport.has(field) && !notReadyFields.includes(field));
+          if (verifiedCancellations && values.cancelledOrderCount == null &&
+              !notReadyFields.includes("cancelledOrderCount") && !missing.includes("cancelledOrderCount")) {
+            missing.push("cancelledOrderCount");
+          }
           if (!Object.keys(values).length) {
             issues.push({ level: "warn", storeName: store.storeName, shopName: target.shopName, date, message: "没有取到任何字段，已跳过" });
             continue;
@@ -1891,6 +1900,9 @@ class Collector {
       }
       row.cancelledOrderCount = cancelled.value;
       row.evidence.values.cancelledOrderCount = cancelled.value;
+      for (const field of ["missing", "notReady"]) {
+        if (Array.isArray(row.evidence[field])) row.evidence[field] = row.evidence[field].filter(k => k !== "cancelledOrderCount");
+      }
     }
     const pageCheckValues = { ...row.evidence.values, ...(row.evidence.orderReport?.dashboard || row.evidence.dashboard) };
     const check = comparePageCheck(pageCheckValues, page, target.country);
