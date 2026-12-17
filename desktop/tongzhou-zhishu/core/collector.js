@@ -2109,7 +2109,7 @@ class Collector {
           try {
             bridgeRecovered = false;
             const directStart = this.managed && attempt === 2 && lastError?.stage === "window_open" &&
-              classifyFailure(lastError) === "browser_session" && !this.windowBlock;
+              ["browser_session", "bridge"].includes(classifyFailure(lastError)) && !this.windowBlock;
             result = await this.collectStore(item, { dates: dateMap, mode, refresh, repair, rebateHistory, runId, directStart, onProgress });
           } catch (error) {
             lastError = error;

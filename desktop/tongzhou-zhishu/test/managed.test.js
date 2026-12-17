@@ -153,7 +153,7 @@ test("managed retry opens the exact seller URL only on a confirmed new store win
   await assert.rejects(collector.openCollectedWindow({storeId:"789",storeName:"C",wasOpen:false},url,{directStart:true}),{code:"STORE_ALREADY_OPEN"});
   assert.equal(visits.length,1);
 });
-test("second attempt changes navigation only for a broken browser during window open",async t=>{
+test("second attempt uses direct navigation for a broken browser during window open",async t=>{
   const store=setup(t), attempts=[];
   const collector=new Collector({store,cli:{probeBridge:async()=>{}}});
   collector.managed=true;
@@ -219,7 +219,8 @@ test("managed open probes a broken Bridge before one retry and respects isolatio
     collector.managed = true;
     collector.plan = () => ({ skipped: [], plan: ["A", "B"].map(storeId =>
       ({ store: { storeId, storeName: storeId }, targets: [{ country: "ID" }] })) });
-    collector.collectStore = async ({ store: item }) => {
+    collector.collectStore = async ({ store: item }, { directStart }) => {
+      assert.equal(directStart, item.storeId === "A" && calls.length === 1);
       calls.push(item.storeId);
       if (item.storeId === "A" && (calls.length === 1 || kind === "twice")) {
         if (kind === "unknown-window") {

@@ -770,7 +770,10 @@ export function createCollectorQuality({ dir, primaryNodeId = "", now = () => Da
         for (const [id, hold] of Object.entries(state.storeHolds)) if (hold.until <= now()) delete state.storeHolds[id];
         for (const store of run.stores) {
           if (!command.repairKeys.some(k => k.storeId === store.storeId)) continue;
-          const minutes = { preopened: 30, window: 15, login: 1440, browser_session: 15 }[store.failureCategory];
+          // A single slow store can time out on open while the node's list probe
+          // still succeeds. Yield its slot without consuming a business-date retry.
+          const openTimeout = store.failureCategory === "bridge" && store.stage === "window_open";
+          const minutes = openTimeout ? 30 : { preopened: 30, window: 15, login: 1440, browser_session: 15 }[store.failureCategory];
           if (!minutes) continue;
           const id = nodeId + "|" + store.storeId;
           const until = (Date.parse(run.finishedAt) || now()) + minutes * 60000;
