@@ -740,7 +740,10 @@ export function createCollectorQuality({ dir, primaryNodeId = "", now = () => Da
       if (!command?.repairKeys || run.nodeFailure?.stage === "bridge_preflight") return;
       const attempted = run.stores.filter(store => ["ok", "partial", "failed"].includes(store.status) &&
         !["deferred", "bridge", "window", "mapping", "preopened"].includes(store.failureCategory));
-      const keys = command.repairKeys.filter(item => attempted.some(store => store.storeId === item.storeId));
+      // The agent may have trimmed the date list after rechecking the current metrics.
+      const dates = new Set(run.dates || []);
+      const keys = command.repairKeys.filter(item => dates.has(item.key.slice(-10)) &&
+        attempted.some(store => store.storeId === item.storeId));
       recordAttempts(keys, { nodeId, commandId: command.id });
     },
     repairDates(shopKey, dates, metrics) {

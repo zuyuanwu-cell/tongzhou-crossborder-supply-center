@@ -57,8 +57,10 @@ export function assess(node, quality, now, apiOk = true) {
       issues.bridge = "紫鸟不可用，请检查客户端和登录状态";
     if (/达到上限|守护进程异常/.test(health.recovery || "")) issues.guardian = "守护进程需要人工检查";
     if (status.managed && age(now, health.checkedAt) > 4 * minute) issues.probe = "紫鸟连接检测已停止";
-    const waiting = run?.phase === "rate_limit" && Date.parse(run.waitUntil) > now && Date.parse(run.waitUntil) <= now + 6 * 3600000;
-    if (run && !waiting && age(now, run.progressedAt || run.startedAt) >= 10 * minute)
+    const until = run?.phase === "rate_limit" ? Date.parse(run.waitUntil) : NaN;
+    const waiting = until > now && until <= now + 6 * 3600000;
+    const lastProgress = Math.max(Date.parse(run?.progressedAt || run?.startedAt) || 0, until <= now ? until : 0);
+    if (run && !waiting && now - lastProgress >= 10 * minute)
       issues.stall = "已超过10分钟无采集进展，当前阶段 " + clean(run.phase || run.progress);
     if (health.uploadPendingSince && age(now, health.uploadPendingSince) >= 10 * minute)
       issues.upload = "日报等待上传超过10分钟，请检查连接和写入结果";
@@ -90,6 +92,7 @@ export function advance(state, report, now) {
   };
   for (const [key, note] of Object.entries(issues)) {
     const prev = state.open[key];
+    if (prev) prev.note = note;
     if (!prev) {
       state.open[key] = { since: now, next: now + 30 * minute, note };
       enqueue(key, "open", "采集异常", note);
