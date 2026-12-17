@@ -142,3 +142,32 @@ assert.equal(state.queue.length,0,"muted events never replay");
   assert.ok(!evaluate().rows.find(r=>r.shopKey==="shop-first").dates.includes("2026-11-16"));
 }
 console.log("PASS: daily priority, 7-day coalescing, window cooldown, one login retry and date retention");
+
+// A previous Shopee template can have a matching seller page and still be
+// missing cancellations. Both the planner and preflight must see that gap.
+{
+  const q = createCollectorQuality({ primaryNodeId: "cloud", now: () => Date.parse("2026-12-17T11:00:00Z") });
+  const shop = { ...storeIndex[0], managed: true };
+  const { shopKey, storeId } = shop;
+  const date = "2026-12-16";
+  const old = { ...metrics[0], date, cancelledOrderCount: null };
+  q.recordEvidence("cloud", [{ shopKey, date, evidence: {
+    storeId, templateVersion: 3, pageCheck: { date, status: "match", fields: {} }
+  } }]);
+  const check = (metric, owner = shop) => q.evaluate({ storeIndex: [owner], metrics: [metric] });
+  const e = check(old);
+  const c = e.rows[0].cells[date];
+  assert.equal(c.verified, true);
+  assert.equal(c.status, "incomplete");
+  assert.deepEqual(c.missingFields, ["cancelledOrderCount"]);
+  const [action] = q.plan(e).actions;
+  assert.equal(action.refresh, true, "enrich analytics without replacing official order payments");
+  assert.deepEqual(action.dates, [date]);
+  assert.deepEqual(q.repairDates(shopKey, [date], [old]), [date]);
+  const complete = { ...old, cancelledOrderCount: 0 };
+  assert.deepEqual(q.repairDates(shopKey, [date], [complete]), []);
+  assert.equal(check(complete).rows[0].cells[date].status, "verified");
+  assert.equal(check(old, { ...shop, nodeId: "office" }).rows[0].cells[date].status, "verified");
+  assert.equal(check({ ...old, platform: "TikTok Shop" }, { ...shop, platform: "TikTok Shop" }).rows[0].cells[date].status, "verified");
+}
+console.log("PASS: legacy watched Shopee reports require all nine fields at planning and preflight");

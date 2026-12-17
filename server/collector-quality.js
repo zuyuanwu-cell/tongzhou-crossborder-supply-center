@@ -167,13 +167,15 @@ function sanitizePageCheck(check) {
  * 单元格判定（纯函数，便于测试）。
  * metric：店铺日报这一天的数据；evidence：采集证据摘要；system：妙手订单汇总；history：前 14 天同口径数据。
  */
-export function evaluateCell({ metric = null, evidence = null, system = null, history = [] } = {}) {
+export function evaluateCell({ metric = null, evidence = null, system = null, history = [], watched = false } = {}) {
   const issues = [];
   if (!metric) {
     return { status: "missing", issues: [{ code: "missing", level: "error", message: "没有采集到这一天的数据" }], verified: false };
   }
   const sources = metric.fieldSources || {};
-  const hasShopeeAnalytics = Number(evidence?.templateVersion) >= 4 && !/tiktok/i.test(String(metric.platform || ""));
+  // A legacy template's page match says nothing about fields it never
+  // collected. Use today's contract for primary Shopee bindings on rechecks.
+  const hasShopeeAnalytics = (watched || Number(evidence?.templateVersion) >= 4) && !/tiktok/i.test(String(metric.platform || ""));
   const required = hasShopeeAnalytics ? QUALITY_FIELDS : BASE_QUALITY_FIELDS;
   const collectedFields = required.filter((field) => sources[field] === "ziniao");
   const missingFields = required.filter((field) => num(metric[field]) === null);
@@ -509,7 +511,7 @@ export function createCollectorQuality({ dir, primaryNodeId = "", now = () => Da
           if (row && (previousVersion >= 2) === (version >= 2)) history.push(row);
         }
         const metric = metricMap.get(key) || null;
-        const cell = evaluateCell({ metric, evidence, system: systemMap.get(key) || null, history });
+        const cell = evaluateCell({ metric, evidence, watched, system: systemMap.get(key) || null, history });
         const failure = state.failureEvidence[key];
         const failedScreenshot = Boolean(failure && (!evidence || Date.parse(failure.collectedAt) >= Date.parse(evidence.collectedAt)));
         cells[date] = {
@@ -794,7 +796,7 @@ export function createCollectorQuality({ dir, primaryNodeId = "", now = () => Da
         if (!row.cells[date] || (row.firstKnown && date < row.firstKnown)) return false;
         const metric = metrics.find(m => m.shopKey === shopKey && m.date === date);
         const evidence = state.evidence[cellKey(shopKey, date)];
-        const cell = evaluateCell({ metric, evidence });
+        const cell = evaluateCell({ metric, evidence, watched: row.watched });
         return Boolean(backfillReason(cell)) || row.cells[date].issues.some(i => i.code === "anomaly") &&
           row.cells[date].collectedAt === evidence?.collectedAt;
       });
