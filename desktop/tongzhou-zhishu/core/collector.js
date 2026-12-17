@@ -866,16 +866,26 @@ class Collector {
       };
       // Only submit a known button on the configured site's real login page.
       // A security challenge, a second account or another origin is never eligible.
+      const loginLocation = () => {
+        const login = new URL(info.href);
+        if (!platform.SELLER_ORIGINS?.some(site => site.origin === wantOrigin) ||
+            login.protocol !== "https:" || login.username || login.password || login.port) return "";
+        if (login.origin === wantOrigin) return "seller";
+        const region = new URL(wantOrigin).hostname.split(".").slice(1).join(".");
+        // The dedicated account service is separate from the seller center.
+        // Bind it to the exact site and only allow its seller sign-in path.
+        if ((login.hostname === "accounts." + region || login.hostname === "account." + region) &&
+            /^\/(?:seller\/)?(?:login|signin)\/?$/i.test(login.pathname)) return "accounts";
+        return "";
+      };
       const trustedSignIn = () => {
         if (!this.managed || !info.savedLoginSelector || !this.isPageReady(info) || !info.hasPassword || !info.hasLoginControl ||
             info.hasCaptcha || !this.windowLease?.owned || this.windowLease.storeId !== storeId) return false;
         const allowed = ['button[elementtiming="shopee:heroComponentPaint"]','button[type="submit"]',
           'form button:not([type="button"])','button[data-tz-login-target="saved-submit"]'];
         if (!allowed.includes(info.savedLoginSelector)) return false;
-        const login = new URL(info.href);
-        return login.protocol === "https:" && login.origin === wantOrigin &&
-          platform.SELLER_ORIGINS?.some(site => site.origin === login.origin) &&
-          /^\/(?:account\/)?(?:signin|login)\/?$/i.test(login.pathname);
+        return Boolean(loginLocation()) &&
+          /^\/(?:(?:account|seller)\/)?(?:signin|login)\/?$/i.test(new URL(info.href).pathname);
       };
       const prefilledAction = () => ({
         attempted: true, method: "login-button", nativeSelector: info.savedLoginSelector, preflight: true,
@@ -936,14 +946,14 @@ class Collector {
       // Autofill often happens AFTER the first page read. Re-evaluate the button
       // on the same window before invoking the saved-account selection flow.
       if (!trustedSignIn() && this.managed && this.windowLease?.owned && this.windowLease.storeId === storeId &&
-          wantOrigin && new URL(info.href).origin === wantOrigin && info.ready && !info.savedLoginSelector) {
+          loginLocation() && info.ready && !info.savedLoginSelector) {
         for (let n = 0; n < 3 && !trustedSignIn(); n++) {
           await this.waitCancelable(this.waits.shopeeAutofillPollRetry);
           info = await this.readPageInfoWithRetry(storeId);
           check = platform.checkPage(info);
           if (check.ok && checkLoginResult().ok) return info;
           if (check.code === "CAPTCHA") throw collectionError("CAPTCHA", check.message, "page_ready");
-          if (check.code !== "NOT_LOGGED_IN" || new URL(info.href).origin !== wantOrigin) {
+          if (check.code !== "NOT_LOGGED_IN" || !loginLocation()) {
             throw collectionError("NOT_LOGGED_IN", "未确认进入卖家中心，页面已离开原站点或登录状态未确认。", "page_ready");
           }
         }
@@ -952,6 +962,9 @@ class Collector {
             (new URL(info.href).origin === wantOrigin) + "，有密码框=" + Boolean(info.hasPassword) +
             "，有登录入口=" + Boolean(info.hasLoginControl) + "，已定位按钮=" + Boolean(info.savedLoginSelector));
         }
+      }
+      if (this.managed && info.ready && !loginLocation()) {
+        throw collectionError("NOT_LOGGED_IN", "登录页未匹配当前站点的卖家中心或账号服务，已保留人工检查。", "page_ready");
       }
       const recovery = await waitForLoginRecovery();
       if (recovery?.requiresManual) {
@@ -1011,7 +1024,7 @@ class Collector {
               (lease.instance && await this.cli.windowIsOpen(storeId, { identity: true }) !== lease.instance)) {
             throw collectionError("WINDOW_UNCONFIRMED", "登录期间窗口发生变化，已停止自动登录。", "page_ready");
           }
-          this.log("info", "页面检查已确认填充状态和唯一登录按钮，使用紫鸟原生点击。");
+          this.log("info", "已核对" + (loginLocation() === "accounts" ? "同站账号服务" : "卖家中心") + "、填充状态和唯一登录按钮，使用紫鸟原生点击。");
         }
         try {
           await runNativeLoginClick(recovery);

@@ -145,7 +145,7 @@ const busy = largeBusyMarkers.length > 0 || (busyMarkers.length > 0 && bodyText.
 const protectedLogin = /captcha|security check|验证码|安全验证|二次验证|one.time.password|kode verifikasi|verifikasi keamanan|security verification|(?:^|[^a-z])otp(?:$|[^a-z])/i.test(location.href + " " + bodyText);
 let savedLoginSelector = "";
 if (hasPassword && hasLoginControl && !protectedLogin && !busy && !dismissed &&
-    /^https:\\/\\/(?:seller|banhang)\\.shopee\\.(?:co\\.id|com\\.my|co\\.th|vn|ph|sg|tw|com\\.br|com\\.mx|cn)\\/(?:account\\/)?(?:signin|login)(?:[\\/?#]|$)/i.test(location.href) &&
+    /^https:\\/\\/(?:seller|banhang|accounts?)\\.shopee\\.(?:co\\.id|com\\.my|co\\.th|vn|ph|sg|tw|com\\.br|com\\.mx|cn)\\/(?:(?:account|seller)\\/)?(?:signin|login)(?:[\\/?#]|$)/i.test(location.href) &&
     !/incorrect password|invalid password|account locked|密码错误|账号异常|账号锁定|kata sandi salah/i.test(bodyText)) {
   const passwords = inputs.filter(el => el.type === "password");
   const submits = buttons.filter(el => /^(log[ -]?in|sign[ -]?in|登录|登入|masuk|đăng nhập)$/i.test(String(el.innerText || el.textContent || "").trim()));

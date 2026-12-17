@@ -280,7 +280,7 @@ test("managed login probe reattaches before reopening and never clicks after a c
 
 test("preflight selects one enabled saved-login button without reading inputs or confusing QR sign-in", () => {
   const page = new Function("document", "location", require("../core/page-scripts").pageInfoBody());
-  function read({filled=true, extra="", text="", disabled=false, site="seller.shopee.com.my"} = {}) {
+  function read({filled=true, extra="", text="", disabled=false, site="seller.shopee.com.my", path="/account/signin"} = {}) {
     const field = { type: "password", offsetParent: {}, matches: () => filled,
       get value() { throw new Error("never read the password"); } };
     const button = innerText => ({ innerText, offsetParent:{}, tagName:"BUTTON", disabled, getAttribute:()=>null });
@@ -290,9 +290,10 @@ test("preflight selects one enabled saved-login button without reading inputs or
     const doc = { title:"Seller Centre",readyState:"complete",body:{innerText:"Log In " + text},documentElement:{},
       querySelectorAll: s => s==="input" ? [field] : s.startsWith("button,") ? visible :
         s==='button[type="submit"]' ? [login] : [] };
-    return page(doc,{href:"https://"+site+"/account/signin?next=portal"});
+    return page(doc,{href:"https://"+site+path+"?next=portal"});
   }
   assert.equal(read().savedLoginSelector,'button[type="submit"]');
+  assert.equal(read({site:"accounts.shopee.com.my",path:"/seller/login"}).savedLoginSelector,'button[type="submit"]');
   for (const args of [{filled:false},{extra:"Log in"},{extra:"Continue"},{text:"Security verification"},
     {site:"seller.shopee.com.my.example"},{disabled:true},{text:"Incorrect password"}]) {
     assert.equal(read(args).savedLoginSelector,"",JSON.stringify(args));
@@ -362,5 +363,33 @@ test("managed sign-in waits for delayed autofill and checks the lease again befo
       await assert.rejects(run,{code:mode==="captcha"?"CAPTCHA":mode==="replaced"?"WINDOW_UNCONFIRMED":"NOT_LOGGED_IN"});
       assert.equal(clicks,0);
     }
+  }
+});
+
+test("account sign-in stays on the configured region, then must return to the seller origin", async t => {
+  const shopee=require("../core/platforms/shopee");
+  const seller="https://seller.shopee.com.my/portal";
+  for(const [url,allowed] of [
+    ["https://accounts.shopee.com.my/seller/login?next=portal",true],
+    ["https://accounts.shopee.sg/seller/login",false],
+    ["https://accounts.shopee.com.my.example/seller/login",false],
+    ["https://accounts.shopee.com.my/customer/login",false],
+    ["https://accounts.shopee.com.my:8080/seller/login",false],
+    ["http://accounts.shopee.com.my/seller/login",false],
+  ]) {
+    let clicks=0;
+    const c=new Collector({store:setup(t), waits:{shopeeLogin:0},cli:{
+      runInPage:async(_,body)=>{
+        assert.ok(body.includes("TZ_PAGE_PREFLIGHT"));
+        return clicks ? {href:seller,text:"Orders"} : {href:url,ready:"complete",text:"Log In",
+          hasPassword:true,hasLoginControl:true,savedLoginSelector:'button[type="submit"]'};
+      },clickElement:async()=>{clicks++;},
+    }});
+    c.managed=true;
+    c.windowLease={storeId:"my",owned:true};
+    const work=c.ensurePage("my",shopee,seller);
+    if(allowed)assert.equal((await work).href,seller);
+    else await assert.rejects(work,{code:"NOT_LOGGED_IN"});
+    assert.equal(clicks,allowed ? 1 : 0);
   }
 });
