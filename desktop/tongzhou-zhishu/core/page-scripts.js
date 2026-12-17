@@ -88,9 +88,9 @@ return { href: location.href, title: document.title, requests: captured.concat(r
 function pageInfoBody() {
   return `
 // TZ_PAGE_PREFLIGHT
-const visible = (element) => !!(element && element.offsetParent !== null);
+const visible = (element) => !!(element && (element.offsetParent !== null || element.getClientRects?.().length));
 const safeClose = /^(关闭|取消|暂不|暂不处理|稍后|以后|以后再说|不再显示|知道了|我知道了|好的|确认|跳过|close|dismiss|not now|maybe later|later|skip|got it|ok|tutup|batal|nanti|lewati|đóng|để sau|bỏ qua)$/i;
-const protectedText = /captcha|security check|验证码|安全验证|二次验证|身份验证|授权|one.time.password|otp|登录|登入|log[ -]?in|sign[ -]?in/i;
+const protectedText = /captcha|security check|验证码|安全验证|二次验证|身份验证|授权|one.time.password|kode verifikasi|verifikasi keamanan|security verification|(?:^|[^a-z])otp(?:$|[^a-z])|登录|登入|log[ -]?in|sign[ -]?in/i;
 const containers = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"], [class*="modal"], [class*="dialog"], [class*="popup"], [class*="announcement"], [class*="notice"], [class*="tutorial"], [class*="guide"], [class*="intercom"]'))
   .filter(visible);
 let dismissed = 0;
@@ -152,7 +152,7 @@ return {
   hasLoginControl,
   busy,
   busyCount: busyMarkers.length,
-  hasCaptcha: /captcha|security check|验证码|安全验证|二次验证|one.time.password|otp/i.test(location.href + " " + bodyText.slice(0, 3000)),
+  hasCaptcha: /captcha|security check|验证码|安全验证|二次验证|one.time.password|kode verifikasi|verifikasi keamanan|security verification|(?:^|[^a-z])otp(?:$|[^a-z])/i.test(location.href + " " + bodyText.slice(0, 3000)),
 };
 `;
 }
@@ -292,9 +292,13 @@ return {
 function loginRecoveryBody() {
   return `
 // TZ_SHOPEE_LOGIN_RECOVERY
-const visible = (element) => !!(element && element.offsetParent !== null);
+const current = new URL(location.href);
+if (current.protocol !== "https:" || !/^(seller|banhang|accounts?)\\.shopee\\.(co\\.id|com\\.my|co\\.th|vn|ph|sg|tw|com\\.br|com\\.mx|cn)$/i.test(current.hostname)) {
+  return { attempted: false, reason: "登录入口不在已知 Shopee 域名上，已停止。" };
+}
+const visible = (element) => !!(element && (element.offsetParent !== null || element.getClientRects?.().length));
 const text = (document.body && document.body.innerText) || "";
-if (/captcha|security check|验证码|安全验证|二次验证|one.time.password|otp/i.test(location.href + " " + text)) {
+if (/captcha|security check|验证码|安全验证|二次验证|one.time.password|kode verifikasi|verifikasi keamanan|security verification|(?:^|[^a-z])otp(?:$|[^a-z])/i.test(location.href + " " + text)) {
   return { attempted: false, requiresManual: true, reason: "Shopee 要求验证码或安全验证。" };
 }
 const inputs = Array.from(document.querySelectorAll("input") || []).filter(visible);
@@ -305,6 +309,7 @@ const label = (element) => String(
   || element.textContent
   || element.getAttribute("aria-label")
   || element.getAttribute("title")
+  || (element.type === "submit" ? element.getAttribute("value") : "")
   || ""
 ).trim();
 const enabled = (element) => !!(element && !element.disabled && element.getAttribute("aria-disabled") !== "true");
@@ -338,19 +343,27 @@ const passwordToggle = (element) => /show password|hide password|password.*(?:sh
   element && element.getAttribute("title"),
   element && typeof element.className === "string" ? element.className : "",
 ].filter(Boolean).join(" "));
-const savedAccount = buttons.find((element) => enabled(element) && /继续|使用此账号|continue|saved account|lanjutkan|一键登录/i.test(label(element)));
+const savedOptions = buttons.filter((element) => enabled(element) && /^(继续|继续登录|使用此账号|continue|saved account|lanjutkan|一键登录|使用已保存账号登录)$/i.test(label(element)));
+const savedAccount = savedOptions.length === 1 ? savedOptions[0] : null;
+const exactLogin = buttons.filter((element) => enabled(element) && !passwordToggle(element)
+  && /^(登录|登入|log[ -]?in|sign[ -]?in|masuk|đăng nhập)$/i.test(label(element)));
 const submit = buttons.find((element) => enabled(element) && element.getAttribute("elementtiming") === "shopee:heroComponentPaint")
-  || buttons.find((element) => enabled(element) && !passwordToggle(element) && /登录|登入|log[ -]?in|sign[ -]?in|masuk|đăng nhập|继续登录/i.test(label(element)))
+  || (exactLogin.length === 1 ? exactLogin[0] : null)
   || buttons.find((element) => enabled(element) && !passwordToggle(element) && String(element.type || element.getAttribute("type") || "").toLowerCase() === "submit");
 const loginUrl = /\\/account\\/signin|\\/login|accounts\\.shopee/i.test(location.href);
 if (!loginUrl && !password && !submit && !savedAccount) {
   return { attempted: false, alreadyLoggedIn: true };
 }
-if (savedAccount) {
+if (savedOptions.length > 1 || exactLogin.length > 1) {
+  return { attempted: false, reason: "有多个可选登录入口，请核对账号。" };
+}
+if (savedAccount && (!password || !submit)) {
   const nativeSelectors = nativeSelectorsFor(savedAccount, "saved-account");
   return { attempted: true, nativeClick: true, nativeSelectors, nativeSelector: nativeSelectors[0], method: "saved-account" };
 }
-if (password && enabled(submit)) {
+// A saved session may render only one explicit login button without a password input.
+if (enabled(submit) && (password || (loginUrl && !savedAccount && exactLogin[0] === submit &&
+    !inputs.some(input => /^(text|email|tel)$/i.test(input.type))))) {
   const nativeSelectors = nativeSelectorsFor(submit, "login-button");
   return { attempted: true, nativeClick: true, nativeSelectors, nativeSelector: nativeSelectors[0], method: "login-button" };
 }

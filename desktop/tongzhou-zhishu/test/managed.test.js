@@ -96,3 +96,38 @@ test("report ticket resumes without creating a second export",async()=>{
   assert.equal(urls.length,2);
   assert.ok(urls.every(url=>url.includes("report_id=saved-42")));
 });
+
+test("managed preflight isolates uncertain windows and never closes an unrelated process", async t => {
+  const store = setup(t);
+  const collector = new Collector({ store, cli: {
+    probeBridge: async () => {},
+    windowIsOpen: async () => "open:999:20261217195500",
+    closeStore: async () => assert.fail("foreign window"),
+  }});
+  collector.managed = true;
+  collector.setPendingWindow({storeId:"stuck",storeName:"A",instance:"open:998:20261217195500"});
+  await collector.preflightBatch();
+  assert.equal(store.get().pendingCollectionWindow,null);
+  assert.equal(store.get().isolatedWindows.stuck.storeName,"A");
+  collector.cli.windowIsOpen=async()=>{throw new Error("timeout");};
+  collector.setPendingWindow({storeId:"other",storeName:"B"});
+  await collector.preflightBatch();
+  assert.equal(Object.keys(store.get().isolatedWindows).length,2);
+  collector.cli.probeBridge=async()=>{throw new Error("offline");};
+  collector.waits.bridgeRetry=0;
+  await assert.rejects(collector.preflightBatch(), {code:"BRIDGE_UNAVAILABLE"});
+});
+
+test("saved Shopee sign-in can use a single Masuk button but not an ambiguous or verification page", () => {
+  const recover = new Function("location","document",require("../core/page-scripts").loginRecoveryBody());
+  const signin = "https://seller.shopee.co.id/account/signin";
+  function read(labels,text="",href=signin) {
+    const buttons=labels.map(innerText=>({innerText,offsetParent:{},getAttribute:()=>null,setAttribute:()=>{},tagName:"BUTTON"}));
+    return recover({href},{body:{innerText:text},querySelectorAll:selector=>selector.startsWith("button,") ? buttons : []});
+  }
+  assert.equal(read(["Masuk"]).method,"login-button");
+  assert.equal(read(["Masuk"],"Kode verifikasi").requiresManual,true);
+  assert.equal(read(["Masuk","Masuk"]).attempted,false);
+  assert.equal(read(["Masuk"],"",signin.replace(".id/",".id.example/")).attempted,false);
+  assert.equal(read(["Masuk"],"","https://seller.shopee.co.id/portal").attempted,false);
+});
