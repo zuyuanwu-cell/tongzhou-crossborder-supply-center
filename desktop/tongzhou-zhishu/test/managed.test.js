@@ -277,3 +277,59 @@ test("managed login probe reattaches before reopening and never clicks after a c
     assert.equal(checks, mode === "login" ? 2 : 1);
   }
 });
+
+test("preflight selects one enabled saved-login button without reading inputs or confusing QR sign-in", () => {
+  const page = new Function("document", "location", require("../core/page-scripts").pageInfoBody());
+  function read({filled=true, extra="", text="", disabled=false, site="seller.shopee.com.my"} = {}) {
+    const field = { type: "password", offsetParent: {}, matches: () => filled,
+      get value() { throw new Error("never read the password"); } };
+    const button = innerText => ({ innerText, offsetParent:{}, tagName:"BUTTON", disabled, getAttribute:()=>null });
+    const login = button("LOG IN");
+    const visible = [login,button("Log in with QR"),button("Facebook"),button("Google")];
+    if (extra) visible.push(button(extra));
+    const doc = { title:"Seller Centre",readyState:"complete",body:{innerText:"Log In " + text},documentElement:{},
+      querySelectorAll: s => s==="input" ? [field] : s.startsWith("button,") ? visible :
+        s==='button[type="submit"]' ? [login] : [] };
+    return page(doc,{href:"https://"+site+"/account/signin?next=portal"});
+  }
+  assert.equal(read().savedLoginSelector,'button[type="submit"]');
+  for (const args of [{filled:false},{extra:"Log in"},{extra:"Continue"},{text:"Security verification"},
+    {site:"seller.shopee.com.my.example"},{disabled:true},{text:"Incorrect password"}]) {
+    assert.equal(read(args).savedLoginSelector,"",JSON.stringify(args));
+  }
+});
+
+test("managed MY saved login needs no second button probe, including a lost native click receipt", async t => {
+  const shopee = require("../core/platforms/shopee");
+  for (const mode of ["ok","receipt","challenge","wrong-site","another-window","unsafe-control"]) {
+    let clicks=0, reads=0;
+    const path="https://seller.shopee.com.my/portal";
+    const c=new Collector({store:setup(t),waits:{shopeeLogin:0,shopeeAutofillPollAttempts:1},cli:{
+      runInPage: async (_,body) => {
+        if (body.includes("TZ_SHOPEE_LOGIN_RECOVERY")) {
+          if (mode==="ok" || mode==="receipt") assert.fail("second connection not needed");
+          return { attempted:false, reason:"not eligible" };
+        }
+        if (++reads>1) return {href:path,ready:"complete",text:"Orders"};
+        return { href:"https://seller.shopee."+(mode==="wrong-site"?"sg":"com.my")+"/account/signin",
+          text:"Log In",hasPassword:true,hasLoginControl:true,hasCaptcha:mode==="challenge",
+          savedLoginSelector:mode==="unsafe-control"?"button":'button[type="submit"]' };
+      },
+      clickElement: async action => {
+        assert.equal(action.selector,'button[type="submit"]');
+        clicks++;
+        if(mode==="receipt") throw Object.assign(new Error("CDP_ERROR"),{code:"CDP_ERROR"});
+      },
+    }});
+    c.managed=true;
+    c.windowLease={storeId:mode==="another-window"?"456":"123",owned:true};
+    const run=c.ensurePage("123",shopee,path);
+    if(mode==="ok" || mode==="receipt") {
+      assert.equal((await run).href,path);
+      assert.equal(clicks,1);
+    } else {
+      await assert.rejects(run,{code:mode==="challenge"?"CAPTCHA":"NOT_LOGGED_IN"});
+      assert.equal(clicks,0);
+    }
+  }
+});

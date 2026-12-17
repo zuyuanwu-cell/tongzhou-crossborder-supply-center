@@ -915,7 +915,22 @@ class Collector {
         }
         return recovery;
       };
-      let recovery = await waitForLoginRecovery();
+      // Only submit a known button on the configured site's real login page.
+      // A security challenge, a second account or another origin is never eligible.
+      const trustedSignIn = () => {
+        if (!this.managed || !info.savedLoginSelector || !info.hasPassword || !info.hasLoginControl ||
+            info.hasCaptcha || !this.windowLease?.owned || this.windowLease.storeId !== storeId) return false;
+        const allowed = ['button[elementtiming="shopee:heroComponentPaint"]','button[type="submit"]',
+          'form button:not([type="button"])','button[data-tz-login-target="saved-submit"]'];
+        if (!allowed.includes(info.savedLoginSelector)) return false;
+        const login = new URL(info.href);
+        return login.protocol === "https:" && login.origin === wantOrigin &&
+          platform.SELLER_ORIGINS?.some(site => site.origin === login.origin) &&
+          /^\/(?:account\/)?(?:signin|login)\/?$/i.test(login.pathname);
+      };
+      let recovery = trustedSignIn()
+        ? { attempted: true, method: "login-button", nativeSelector: info.savedLoginSelector, preflight: true }
+        : await waitForLoginRecovery();
       if (recovery?.requiresManual) {
         check = { ok: false, code: "CAPTCHA", message: `${recovery.reason} 请在紫鸟里完成验证后重试。` };
       } else if (recovery?.attempted) {
@@ -967,7 +982,13 @@ class Collector {
           }
         };
 
-        await runNativeLoginClick(recovery);
+        if (recovery.preflight) this.log("info", "首次页面检查已确认填充状态和唯一登录按钮，使用紫鸟原生点击。");
+        try {
+          await runNativeLoginClick(recovery);
+        } catch (error) {
+          if (!isTransientPageProbeError(error)) throw error;
+          this.log("warn", "登录点击的回执未确认，先检查是否进入卖家中心，不重复点击。");
+        }
         await pollLoginResult();
         if (!check.ok && check.code === "NOT_LOGGED_IN" && recovery.method === "saved-account") {
           const secondStep = await waitForLoginRecovery();

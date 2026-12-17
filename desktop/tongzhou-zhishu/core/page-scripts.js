@@ -140,9 +140,36 @@ const largeBusyMarkers = busyMarkers.filter((element) => {
     || area >= viewportArea * 0.15;
 });
 const busy = largeBusyMarkers.length > 0 || (busyMarkers.length > 0 && bodyText.trim().length < 120);
+// A saved login can lose the page connection between separate DOM reads.
+// Keep only an unambiguous button selector. Never read the input's value.
+const protectedLogin = /captcha|security check|验证码|安全验证|二次验证|one.time.password|kode verifikasi|verifikasi keamanan|security verification|(?:^|[^a-z])otp(?:$|[^a-z])/i.test(location.href + " " + bodyText);
+let savedLoginSelector = "";
+if (hasPassword && hasLoginControl && !protectedLogin && !busy && !dismissed &&
+    /^https:\\/\\/(?:seller|banhang)\\.shopee\\.(?:co\\.id|com\\.my|co\\.th|vn|ph|sg|tw|com\\.br|com\\.mx|cn)\\/(?:account\\/)?(?:signin|login)(?:[\\/?#]|$)/i.test(location.href) &&
+    !/incorrect password|invalid password|account locked|密码错误|账号异常|账号锁定|kata sandi salah/i.test(bodyText)) {
+  const passwords = inputs.filter(el => el.type === "password");
+  const submits = buttons.filter(el => /^(log[ -]?in|sign[ -]?in|登录|登入|masuk|đăng nhập)$/i.test(String(el.innerText || el.textContent || "").trim()));
+  const choices = buttons.some(el => /^(继续|继续登录|使用此账号|continue|saved account|lanjutkan|一键登录|使用已保存账号登录)$/i.test(String(el.innerText || el.textContent || "").trim()));
+  const btn = !choices && submits.length === 1 && submits[0];
+  const field = passwords.length === 1 && passwords[0];
+  if (field && btn && !btn.disabled && btn.getAttribute("aria-disabled") !== "true" &&
+      (!field.form || !btn.form || field.form === btn.form) && field.matches?.("input[placeholder]:not(:placeholder-shown), input:required:valid, input:-webkit-autofill")) {
+    for (const sel of ['button[elementtiming="shopee:heroComponentPaint"]','button[type="submit"]','form button:not([type="button"])']) {
+      const found = document.querySelectorAll(sel);
+      if (found.length === 1 && found[0] === btn) { savedLoginSelector = sel; break; }
+    }
+    if (!savedLoginSelector && btn.tagName === "BUTTON") {
+      btn.setAttribute("data-tz-login-target", "saved-submit");
+      const sel = 'button[data-tz-login-target="saved-submit"]';
+      const found = document.querySelectorAll(sel);
+      if (found.length === 1 && found[0] === btn) savedLoginSelector = sel;
+    }
+  }
+}
 return {
   href: location.href,
   title: document.title,
+  savedLoginSelector,
   ready: document.readyState,
   text: bodyText.slice(0, 600),
   dismissed,
