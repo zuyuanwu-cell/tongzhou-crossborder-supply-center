@@ -122,6 +122,14 @@ assert.equal(state.queue.length,0,"muted events never replay");
   assert.equal(evaluate().rows.find(r=>r.shopKey==="shop-second").cells["2026-12-16"].attempts,0);
   clock+=30*60000;
   assert.equal(q.plan(evaluate()).actions.length,3);
+  const readyFailure = {dates:batch.dates, nodeFailure:{stage:"page_ready",failureCategory:"bridge"},
+    stores:[{storeId:"second",status:"failed",stage:"page_ready",failureCategory:"bridge"}]};
+  q.confirmAttempt("cloud",{...repair,id:"lost-page"},readyFailure);
+  clock+=29*60000;
+  assert.deepEqual(q.plan(evaluate()).actions.flatMap(a => a.storeIds).sort(),["first","third"]);
+  assert.equal(evaluate().rows.find(r=>r.shopKey==="shop-second").cells["2026-12-16"].attempts,0);
+  clock+=60000;
+  assert.equal(q.plan(evaluate()).actions.length,3);
   Object.assign(stores[1],{failureCategory:"login",lastMessage:"等待登录",lastStatus:"failed"});
   Object.assign(stores[2],{failureCategory:"manual_verification",lastStatus:"failed"});
   assert.equal(q.plan(evaluate()).actions.length,2);
