@@ -607,9 +607,12 @@ class Collector {
     }
   }
 
-  async openCollectedWindow(lease, url, { recovering = false } = {}) {
+  async openCollectedWindow(lease, url, { recovering = false, directStart = false } = {}) {
     const { headless } = this.config().ziniao;
-    const opened = await this.cli.openStore({ storeId: lease.storeId, headless });
+    const direct = directStart && this.managed && lease.wasOpen === false && !recovering && url && lease.storeName;
+    if (direct) this.log("info", lease.storeName + "：已确认窗口关闭，本次重试核对店名并直接打开卖家中心。");
+    const opened = await this.cli.openStore({ storeId: lease.storeId, headless,
+      ...(direct ? { url, expectedName: lease.storeName } : {}) });
     const reused = opened?.reused ?? opened?.isReused ?? opened?.alreadyOpen;
     if (reused === true) {
       if (!recovering) {
@@ -630,7 +633,7 @@ class Collector {
     }
     if (url) {
       await this.waitCancelable(this.waits.fresh);
-      await this.cli.visit({ storeId: lease.storeId, url, waitUntil: "domcontentloaded", timeoutMs: 45000 });
+      if (!direct) await this.cli.visit({ storeId: lease.storeId, url, waitUntil: "domcontentloaded", timeoutMs: 45000 });
       // The process can appear after the launcher acknowledges the new window.
       if (lease.wasOpen === false && !lease.instance) {
         const ready = await this.cli.windowIsOpen(lease.storeId, { identity: true }).catch(() => null);
@@ -1458,7 +1461,7 @@ class Collector {
     return { plan, skipped };
   }
 
-  async collectStore({ store, targets, template, platform, origin }, { dates, mode = "upload", refresh = false, repair = false, rebateHistory = false, runId = "", onProgress = () => {} }) {
+  async collectStore({ store, targets, template, platform, origin }, { dates, mode = "upload", refresh = false, repair = false, rebateHistory = false, runId = "", directStart = false, onProgress = () => {} }) {
     const { closeAfter, storeTimeoutSec } = this.config().ziniao;
     const page = `${origin}${template.collectPath || "/"}`;
     const rows = [];
@@ -1520,7 +1523,9 @@ class Collector {
         lease = { storeId: store.storeId, storeName: store.storeName, owned: false, wasOpen };
         this.setPendingWindow({ storeId: lease.storeId, storeName: lease.storeName });
         this.windowLease = lease;
-        await this.openCollectedWindow(lease, page);
+        const trusted = directStart && platform.id === "shopee" && template.builtin && targets.length === 1 &&
+          platform.originFor(targets[0].country) === origin && new URL(page).origin === origin;
+        await this.openCollectedWindow(lease, page, { directStart: trusted });
       } else {
         await this.openAt(store.storeId, page);
       }
@@ -2062,7 +2067,9 @@ class Collector {
         let lastError = null;
         for (let attempt = 1; attempt <= attempts && !result; attempt += 1) {
           try {
-            result = await this.collectStore(item, { dates: dateMap, mode, refresh, repair, rebateHistory, runId, onProgress });
+            const directStart = this.managed && attempt === 2 && lastError?.stage === "window_open" &&
+              classifyFailure(lastError) === "browser_session" && !this.windowBlock;
+            result = await this.collectStore(item, { dates: dateMap, mode, refresh, repair, rebateHistory, runId, directStart, onProgress });
           } catch (error) {
             lastError = error;
             const category = classifyFailure(error);

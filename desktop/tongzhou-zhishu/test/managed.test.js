@@ -131,3 +131,39 @@ test("saved Shopee sign-in can use a single Masuk button but not an ambiguous or
   assert.equal(read(["Masuk"],"",signin.replace(".id/",".id.example/")).attempted,false);
   assert.equal(read(["Masuk"],"","https://seller.shopee.co.id/portal").attempted,false);
 });
+
+test("managed retry opens the exact seller URL only on a confirmed new store window", async t => {
+  const store=setup(t), opened=[], visits=[];
+  const collector=new Collector({ store, cli:{
+    openStore: async args=>{opened.push(args);return {reused:false};},
+    windowIsOpen: async ()=>"open:1:20261217123456",
+    visit: async args=>visits.push(args),
+  }});
+  collector.managed=true;
+  collector.waits.fresh=0;
+  const url="https://seller.shopee.co.id/portal";
+  await collector.openCollectedWindow({storeId:"123",storeName:"A",wasOpen:false},url,{directStart:true});
+  assert.equal(opened[0].url,url);
+  assert.equal(opened[0].expectedName,"A");
+  assert.equal(visits.length,0);
+  await collector.openCollectedWindow({storeId:"456",storeName:"B",wasOpen:false},url);
+  assert.equal(opened[1].url,undefined);
+  assert.equal(visits[0].storeId,"456");
+  collector.cli.openStore=async()=>({reused:true});
+  await assert.rejects(collector.openCollectedWindow({storeId:"789",storeName:"C",wasOpen:false},url,{directStart:true}),{code:"STORE_ALREADY_OPEN"});
+  assert.equal(visits.length,1);
+});
+test("second attempt changes navigation only for a broken browser during window open",async t=>{
+  const store=setup(t), attempts=[];
+  const collector=new Collector({store,cli:{probeBridge:async()=>{}}});
+  collector.managed=true;
+  collector.waits.retry=0;
+  collector.plan=()=>({skipped:[],plan:[{store:{storeId:"123",storeName:"A"},targets:[{country:"ID"}]}]});
+  collector.collectStore=async (_,opts)=>{
+    attempts.push(opts.directStart);
+    if(attempts.length===1) throw Object.assign(new Error("CDP_ERROR"),{stage:"window_open",code:"CDP_ERROR"});
+    return {rows:[],issues:[]};
+  };
+  await collector.collect({mode:"local"});
+  assert.deepEqual(attempts,[false,true]);
+});
