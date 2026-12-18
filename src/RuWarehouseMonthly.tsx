@@ -58,7 +58,7 @@ export function RuWarehouseMonthly() {
   }
   const data=report?.month===month?report:null;
   return <section className="ru-month" aria-label="俄罗斯仓月结">
-    <header><div><h2>俄罗斯仓月结</h2><p>按实际出库月份统计，每仓同一出库单只计一次。</p></div>
+    <header><p>按实际出库月份统计，每仓同一出库单只计一次。</p>
       <div className="ru-tools"><input aria-label="统计月份" type="month" min="2000-01" max={localDay().slice(0,7)} value={month}
         onChange={e=>{if(e.target.value)setMonth(e.target.value);}}/>
         <button disabled={pending} onClick={()=>setReload(x=>x+1)}><RefreshCw size={15}/>刷新</button></div></header>

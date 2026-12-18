@@ -6392,7 +6392,7 @@ function movementResponsePayload(auth = directAuth, options = {}) {
     return runMovementQuery({ products: scoped.products, warehouse: scoped.warehouse, orders: scoped.orders, connections, options: calculationOptions })
       .then(({ payload, diagnostics, reviewGroups }) => {
         if (cacheKey !== derivedResponseKey(applyStockupExclusions ? "movement" : "movement_unfiltered", auth)) {
-          throw Object.assign(new Error("数据已更新，请重新读取库存风险。"), { code:"movement_superseded" });
+          throw Object.assign(new Error("数据已更新，请重新读取库存风险。"), { code:"movement_superseded",statusCode:409 });
         }
         return finishMovementResponse(context, payload, diagnostics, reviewGroups);
       });
@@ -11016,7 +11016,12 @@ async function handleRequest(req, res) {
         sendJson(res, 403, { ok: false, message: "当前账号没有经营总览权限。" });
         return;
       }
-      const summary = await readDashboard(auth);
+      let summary;
+      try { summary = await readDashboard(auth); }
+      catch (error) {
+        if (error.statusCode !== 409) throw error;
+        summary = await readDashboard(auth);
+      }
       const response = url.searchParams.get("view") === "overview" ? compactDashboard(summary) : summary;
       sendJson(res, 200, { ...response, user: publicAccessUser(auth.user) });
       return;
