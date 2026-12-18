@@ -754,7 +754,7 @@ export function createHermesApi({
       if (match && req.method === "GET") {
         const caseItem = store.getCase(decodeURIComponent(match[1]), scopeFor(auth));
         if (!caseItem) throw fail("异常案例不存在。", 404, "case_not_found");
-        sendJson(res, 200, { ok: true, case: caseItem, events: store.listCaseEvents(caseItem.id, scopeFor(auth)) });
+        sendJson(res, 200, { ok: true, case: caseItem, events: await store.listCaseEvents(caseItem.id, scopeFor(auth)) });
         return true;
       }
       if (match && req.method === "PATCH") {

@@ -1,3 +1,4 @@
+import { openProjection, storageUrl } from "./storage-projection.js";
 import { storeSchemas } from "./storage-schemas.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -79,9 +80,10 @@ function ledgerFromDb(row) {
 }
 
 export async function initInventoryLedgerStore(dbPath, legacyOrderPayload = {}) {
+  const url = storageUrl("ledger", dbPath);
   const SQL = await initSqlJs();
   mkdirSync(dirname(dbPath), { recursive: true });
-  const db = existsSync(dbPath) ? new SQL.Database(readFileSync(dbPath)) : new SQL.Database();
+  const db = !url && existsSync(dbPath) ? new SQL.Database(readFileSync(dbPath)) : new SQL.Database();
   const orderQueryCache = new Map();
   const orderQueryCacheLimit = 2;
 
@@ -98,13 +100,16 @@ export async function initInventoryLedgerStore(dbPath, legacyOrderPayload = {}) 
 
   db.run(storeSchemas.ledger.sql);
 
+  const projection = url ? await openProjection(db, dbPath, "ledger", url) : null;
+
   function persistNow() {
+    if (projection) throw Error("PostgreSQL projection cannot be exported directly");
     writeFileSync(dbPath, Buffer.from(db.export()));
   }
   // 合并写盘：30 秒内的多次改动只整库写一次；退出、备份前会立即写完（见 sqljs-persist-scheduler.js）。
   const persistScheduler = createPersistScheduler({ name: "inventory-ledger", persistNow, delayMs: 30000 });
   function persist() {
-    persistScheduler.request();
+    if (!projection) persistScheduler.request();
   }
 
   function setMeta(key, value) {
@@ -116,9 +121,13 @@ export async function initInventoryLedgerStore(dbPath, legacyOrderPayload = {}) 
   }
 
   function insertOrderRows(rows, updatedAt = new Date().toISOString()) {
-    const statement = db.prepare(`INSERT OR REPLACE INTO warehouse_orders
+    const statement = db.prepare(`INSERT INTO warehouse_orders
       (order_key, warehouse_id, sku, ship_date, quantity, order_no, line_id, payload_json, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(order_key) DO UPDATE SET warehouse_id=excluded.warehouse_id,sku=excluded.sku,
+        ship_date=excluded.ship_date,quantity=excluded.quantity,order_no=excluded.order_no,line_id=excluded.line_id,
+        payload_json=excluded.payload_json,updated_at=excluded.updated_at
+      WHERE warehouse_orders.payload_json IS NOT excluded.payload_json OR warehouse_orders.line_id IS NOT excluded.line_id`);
     try {
       rows.forEach((order, index) => statement.run([
         orderKey(order, index),
@@ -143,7 +152,8 @@ export async function initInventoryLedgerStore(dbPath, legacyOrderPayload = {}) 
     try {
       insertOrderRows(rows, updatedAt);
       setMeta("ordersUpdatedAt", updatedAt);
-      db.run("COMMIT");
+      if (projection) projection.commit();
+      else db.run("COMMIT");
       invalidateOrderQueryCache();
       if (shouldPersist) persist();
     } catch (error) {
@@ -158,11 +168,15 @@ export async function initInventoryLedgerStore(dbPath, legacyOrderPayload = {}) 
     const updatedAt = new Date().toISOString();
     db.run("BEGIN TRANSACTION");
     try {
-      db.run("DELETE FROM warehouse_orders");
+      // Preserve unchanged rows. Rewriting every order for a one-row correction would
+      // make the outbox and memory demand proportional to the entire order history.
+      db.run("DELETE FROM warehouse_orders WHERE order_key NOT IN (SELECT value FROM json_each(?))",
+        [JSON.stringify(rows.map((order, index) => orderKey(order, index)))]);
       insertOrderRows(rows, updatedAt);
       setMeta("ordersUpdatedAt", updatedAt);
       setMeta("orderSyncMetadata", metadata);
-      db.run("COMMIT");
+      if (projection) projection.commit();
+      else db.run("COMMIT");
       invalidateOrderQueryCache();
       if (shouldPersist) persist();
     } catch (error) {
@@ -177,7 +191,8 @@ export async function initInventoryLedgerStore(dbPath, legacyOrderPayload = {}) 
     try {
       for (const warehouseId of ids) db.run("DELETE FROM warehouse_orders WHERE warehouse_id = ?", [warehouseId]);
       insertOrderRows(Array.isArray(orders) ? orders : []);
-      db.run("COMMIT");
+      if (projection) projection.commit();
+      else db.run("COMMIT");
       invalidateOrderQueryCache();
       if (shouldPersist) persist();
     } catch (error) {
@@ -247,7 +262,8 @@ export async function initInventoryLedgerStore(dbPath, legacyOrderPayload = {}) 
         row.costBasis || "", row.costEffectiveDate || "", row.rateEffectiveDate || "", JSON.stringify(row.dataFlags || []), updatedAt,
       ]);
       setMeta("ledgerUpdatedAt", updatedAt);
-      db.run("COMMIT");
+      if (projection) projection.commit();
+      else db.run("COMMIT");
       if (shouldPersist) persist();
     } catch (error) {
       db.run("ROLLBACK");
@@ -314,14 +330,14 @@ export async function initInventoryLedgerStore(dbPath, legacyOrderPayload = {}) 
   }
 
   const existingOrderCount = number(all(db, "SELECT COUNT(*) AS count FROM warehouse_orders")[0]?.count);
-  if (!existingOrderCount && Array.isArray(legacyOrderPayload?.orders) && legacyOrderPayload.orders.length) {
+  if (!projection && !existingOrderCount && Array.isArray(legacyOrderPayload?.orders) && legacyOrderPayload.orders.length) {
     upsertOrders(legacyOrderPayload.orders, { persist: false });
     setMeta("orderSyncMetadata", { ...legacyOrderPayload, orders: undefined });
   }
-  persistNow();
+  if (!projection) persistNow();
 
   return {
-    flush: () => persistScheduler.flush(),
+    close: () => { db.close(); return projection?.close(); }, flush: () => projection ? projection.drain() : persistScheduler.flush(),
     dbPath,
     aggregateDailyLedger,
     getDailyLedgerCoverage,

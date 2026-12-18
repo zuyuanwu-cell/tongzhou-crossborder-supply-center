@@ -1,3 +1,4 @@
+import { openProjection, storageUrl } from "./storage-projection.js";
 import { storeSchemas } from "./storage-schemas.js";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
@@ -191,28 +192,33 @@ function inCaseScope(item, scopes = {}) {
 }
 
 export async function initHermesIntegrationStore(dbPath, { now = () => new Date() } = {}) {
+  const url = storageUrl("hermes", dbPath);
   const SQL = await initSqlJs();
   mkdirSync(dirname(dbPath), { recursive: true });
   const releaseWriterLock = acquireSqlJsWriterLock(dbPath);
-  const db = existsSync(dbPath) ? new SQL.Database(readFileSync(dbPath)) : new SQL.Database();
+  const db = !url && existsSync(dbPath) ? new SQL.Database(readFileSync(dbPath)) : new SQL.Database();
   db.run(storeSchemas.hermes.sql);
   const caseColumns = new Set(rows(db, "PRAGMA table_info(agent_exception_cases)").map((item) => item.name));
   if (!caseColumns.has("country")) db.run("ALTER TABLE agent_exception_cases ADD COLUMN country TEXT");
   const proposalColumns = new Set(rows(db, "PRAGMA table_info(hermes_action_proposals)").map((item) => item.name));
   if (!proposalColumns.has("arguments_hash")) db.run("ALTER TABLE hermes_action_proposals ADD COLUMN arguments_hash TEXT NOT NULL DEFAULT ''");
 
+  const projection = url ? await openProjection(db, dbPath, "hermes", url) : null;
+
   function persistNow() {
+    if (projection) throw Error("PostgreSQL projection cannot be exported directly");
     persistSqlJsDatabaseAtomically(dbPath, db.export());
   }
   // 合并写盘：5 秒内的多次改动只整库写一次；退出、备份前会立即写完（见 sqljs-persist-scheduler.js）。
   const persistScheduler = createPersistScheduler({ name: "hermes-integration", persistNow, delayMs: 5000 });
   function persist() {
-    persistScheduler.request();
+    if (!projection) persistScheduler.request();
   }
 
   function close() {
     try { persistScheduler.flush(); } catch (error) { console.error("[sqljs] flush before close failed", error); }
     try { db.close(); } finally { releaseWriterLock(); }
+    return projection?.close();
   }
 
   function run(sql, params = []) {
@@ -231,7 +237,8 @@ export async function initHermesIntegrationStore(dbPath, { now = () => new Date(
     db.run("BEGIN IMMEDIATE");
     try {
       const value = fn();
-      db.run("COMMIT");
+      if (projection) projection.commit();
+      else db.run("COMMIT");
       persist();
       return value;
     } catch (error) {
@@ -467,6 +474,7 @@ export async function initHermesIntegrationStore(dbPath, { now = () => new Date(
 
   function listCaseEvents(caseId, scopes = {}) {
     if (!getCase(caseId, scopes)) return null;
+    if (projection) return projection.events(text(caseId)).then(items => items.map(caseEventFromRow));
     return all("SELECT * FROM agent_case_events WHERE case_id=? ORDER BY created_at ASC", [text(caseId)]).map(caseEventFromRow);
   }
 
@@ -668,9 +676,9 @@ export async function initHermesIntegrationStore(dbPath, { now = () => new Date(
     });
   }
 
-  persistNow();
+  if (!projection) persistNow();
   return {
-    flush: () => persistScheduler.flush(),
+    flush: () => projection ? projection.drain() : persistScheduler.flush(),
     dbPath,
     close,
     createConversation,

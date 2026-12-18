@@ -279,9 +279,9 @@ export function createSystemBackupService({
       data: { bytes: data.bytes, files: data.files, envPresent: existsSync(envPath) },
       scope: {
         included: ["主应用业务缓存与本地数据库", "主应用 .env 配置"],
-        excluded: ["协同系统 PostgreSQL 数据库", "对象存储中的外部文件", "服务器与 Nginx/PM2 配置"],
+        excluded: ["独立 PostgreSQL 数据库（含已迁移的业务数据）", "对象存储中的外部文件", "服务器与 Nginx/PM2 配置"],
       },
-      importEnabled: ["1", "true"].includes(String(process.env.ALLOW_SYSTEM_IMPORT || "").toLowerCase()),
+      importEnabled: !process.env.SUPPLY_STORAGE_CONFIG && ["1", "true"].includes(String(process.env.ALLOW_SYSTEM_IMPORT || "").toLowerCase()),
       maxUploadBytes,
       maintenance: maintenanceGate?.status?.() || { active: false, activeMutations: 0 },
       restoreAgent: restoreAgentStatus(),
@@ -536,7 +536,7 @@ export function createSystemBackupService({
           collaborationIncluded: result.manifest.collaborationIncluded === true,
           warnings: result.manifest.collaborationIncluded === true
             ? []
-            : ["此备份不包含独立协同系统 PostgreSQL 数据及对象存储文件。"],
+            : ["此备份不包含 PostgreSQL 业务数据及对象存储文件，请配套保留独立数据库备份。"],
         },
       });
       rmSync(job.uploadPath, { force: true });
@@ -555,6 +555,7 @@ export function createSystemBackupService({
   }
 
   function createImport({ actor, password, fileName, fileSize, envMode = "migration" }) {
+    if (process.env.SUPPLY_STORAGE_CONFIG) throw Object.assign(new Error("业务数据已使用 PostgreSQL，需配套恢复数据库和增量记录。"), { statusCode: 409 });
     if (activeJob("import")) throw Object.assign(new Error("已有备份导入任务正在执行"), { statusCode: 409 });
     const safeFileSize = Number(fileSize);
     if (!Number.isSafeInteger(safeFileSize) || safeFileSize <= 0 || safeFileSize > maxUploadBytes) {
@@ -696,6 +697,7 @@ export function createSystemBackupService({
   }
 
   function applyImport({ id, actor }) {
+    if (process.env.SUPPLY_STORAGE_CONFIG) throw Object.assign(new Error("需配套恢复 PostgreSQL 业务数据和增量记录。"), { statusCode: 409 });
     const job = readJob(id);
     if (!job || job.type !== "import" || job.status !== "validated") throw Object.assign(new Error("导入任务尚未完成校验或已被处理"), { statusCode: 409 });
     if (!["1", "true"].includes(String(process.env.ALLOW_SYSTEM_IMPORT || "").toLowerCase())) {

@@ -1,0 +1,74 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+cfg=/etc/tz-supply-storage
+live=/www/wwwroot/gyl.tongzhoukuajing.com
+pg=tongzhou-analytics-analytics-postgres-1
+bin=$(cd "$(dirname "$0")" && pwd)
+vault=/data/tongzhou-backup/tongzhou-supply/pg-nightly
+mountpoint -q /data
+test "$(stat -c %d /)" != "$(stat -c %d /data)"
+mkdir -p "$vault"
+exec 9>"$vault/.lock"
+flock -n 9 || exit 1
+test "$(df -Pk /data|awk 'NR==2{print $4}')" -gt 6500000
+tmp=$(mktemp -d "$vault/.work-XXXXXXXX")
+trap 'if [[ "$tmp" = "$vault"/.work-???????? ]]; then find "$tmp" -depth -delete; fi' EXIT
+cd "$tmp"
+for db in tongzhou_analytics tz_hermes tz_ledger tz_chain; do
+  docker exec "$pg" sh -c 'exec pg_dump -U "$POSTGRES_USER" -d "$1" --no-acl --no-owner -Fc -Z 3' -- "$db" > "$db.dump"
+  docker exec -i "$pg" pg_restore -l < "$db.dump" > "$db.toc"
+  grep -q ' TABLE DATA ' "$db.toc"
+done
+# Provide one coherent file per SQLite dataset. Copy regular files only. Check all
+# active non-PG SQLite snapshots before publishing and include the collector reports.
+mkdir local
+cd "$live"
+node --input-type=module - "$tmp/local" <<'JS'
+import fs from "node:fs";
+import path from "node:path";
+import init from "sql.js";
+const SQL=await init();
+const directory=process.argv[2];
+for (const name of fs.readdirSync(".cache").filter(n=>n.endsWith(".sqlite"))) {
+  const file=path.join(".cache",name);
+  if (fs.existsSync(file+".pg-log/generation")) {
+    if (fs.readdirSync(file+".pg-log").some(n=>n.endsWith(".json"))) throw Error("PG outbox pending " +name);
+    fs.copyFileSync(file+".pg-log/generation",path.join(directory,name+".generation"));
+    continue;
+  }
+  const src=fs.readFileSync(file);
+  const db=new SQL.Database(src);
+  if (db.exec("PRAGMA quick_check")[0]?.values[0][0]!=="ok") throw Error("SQLite integrity error " + name);
+  db.close();
+  fs.writeFileSync(path.join(directory,name),src,{mode:0o600});
+}
+for(const name of ["collector-center.json","collector-incidents.json","collector-watch.json","shop-daily-ingest-idempotency.json","orders-sync.json"]) {
+  const src=fs.readFileSync(path.join(".cache",name));
+  JSON.parse(src);
+  fs.writeFileSync(path.join(directory,name),src,{mode:0o600});
+}
+JS
+tar --exclude='*.tmp' -C "$live/.cache" -czf "$tmp/quality.tar.gz" collector-quality
+cd "$tmp"
+tar czf local.tar.gz local
+sha256sum *.dump *.tar.gz > manifest.sha256
+stamp=$(date +%Y%m%d-%H%M%S)
+archive="$vault/supply-$stamp.gcm"
+tar cf - manifest.sha256 *.dump *.tar.gz |node "$bin/seal.mjs" seal "$tmp/sealed" "$cfg/seal.key"
+node "$bin/seal.mjs" open "$tmp/sealed" "$cfg/seal.key" > "$tmp/authenticated.tar"
+mkdir verified
+tar xf "$tmp/authenticated.tar" -C verified
+(cd verified && sha256sum -c manifest.sha256)
+mv -T "$tmp/sealed" "$archive"
+sync -f "$archive" 2>/dev/null || sync
+digest=$(sha256sum "$archive"|cut -d' ' -f1)
+echo "$digest  $(basename "$archive")" > "$archive.sha256"
+touch "$vault/local-ok"
+# Keep the last seven days of this program's successful encrypted archives only.
+find "$vault" -maxdepth 1 -type f -name 'supply-????????-??????.gcm*' -mtime +6 -delete
+result=$(ssh -F "$cfg/vault_ssh" supply-vault "receive $digest $(stat -c %s "$archive")" < "$archive")
+test "$result" = "$digest"
+touch "$vault/offsite-ok"
+echo "$(date -Is) verified $(stat -c %s "$archive") bytes $digest"

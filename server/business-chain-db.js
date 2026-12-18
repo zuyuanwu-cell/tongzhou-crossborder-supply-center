@@ -1,3 +1,4 @@
+import { openProjection, storageUrl } from "./storage-projection.js";
 import { storeSchemas } from "./storage-schemas.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -65,18 +66,22 @@ function rowToDocument(row) {
 }
 
 export async function initBusinessChainStore(dbPath) {
+  const url = storageUrl("chain", dbPath);
   const SQL = await initSqlJs();
   mkdirSync(dirname(dbPath), { recursive: true });
-  const db = existsSync(dbPath) ? new SQL.Database(readFileSync(dbPath)) : new SQL.Database();
+  const db = !url && existsSync(dbPath) ? new SQL.Database(readFileSync(dbPath)) : new SQL.Database();
   db.run(storeSchemas.chain.sql);
 
+  const projection = url ? await openProjection(db, dbPath, "chain", url) : null;
+
   function persistNow() {
+    if (projection) throw Error("PostgreSQL projection cannot be exported directly");
     writeFileSync(dbPath, Buffer.from(db.export()));
   }
   // 合并写盘：5 秒内的多次改动只整库写一次；退出、备份前会立即写完（见 sqljs-persist-scheduler.js）。
   const persistScheduler = createPersistScheduler({ name: "business-chain", persistNow, delayMs: 5000 });
   function persist() {
-    persistScheduler.request();
+    if (!projection) persistScheduler.request();
   }
   function all(sql, params = []) {
     return rows(db, sql, params);
@@ -91,7 +96,8 @@ export async function initBusinessChainStore(dbPath) {
     db.run("BEGIN TRANSACTION");
     try {
       const value = fn();
-      db.run("COMMIT");
+      if (projection) projection.commit();
+      else db.run("COMMIT");
       persist();
       return value;
     } catch (error) {
@@ -238,6 +244,6 @@ export async function initBusinessChainStore(dbPath) {
     }));
   }
 
-  persistNow();
-  return { flush: () => persistScheduler.flush(), all, dbPath, first, markSyncFailed, markSyncStarted, persist, rebuildRelations, rowToDocument, run, syncStates, transaction, upsertForm };
+  if (!projection) persistNow();
+  return { close: () => { db.close(); return projection?.close(); }, flush: () => projection ? projection.drain() : persistScheduler.flush(), all, dbPath, first, markSyncFailed, markSyncStarted, persist, rebuildRelations, rowToDocument, run, syncStates, transaction, upsertForm };
 }

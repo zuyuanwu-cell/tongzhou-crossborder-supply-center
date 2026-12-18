@@ -47,6 +47,7 @@ import { corsHeaders, encodeJsonResponseAsync } from "./http-response.js";
 import { createMovementRiskCache } from "./movement-risk-cache.js";
 import { createRequestTiming } from "./request-timing.js";
 import { initLoginAuditStore } from "./login-audit-db.js";
+import { storageStatus } from "./storage-projection.js";
 import { flushAllPersistSchedulers, persistSchedulerStatus, setPersistBlockReporter } from "./sqljs-persist-scheduler.js";
 import { buildStockupPayload } from "./stockup-center.js";
 import { buildStockupWarningLinkMarkdown, buildWecomImageBody, summarizeStockupWarningDeliveries } from "./stockup-warning-report.js";
@@ -10658,6 +10659,8 @@ async function handleRequest(req, res) {
         uptimeSeconds: Math.round(process.uptime()),
         memoryMb: { rss: Math.round(memory.rss / 1048576), heapUsed: Math.round(memory.heapUsed / 1048576), external: Math.round(memory.external / 1048576) },
         persist: persistSchedulerStatus(),
+        postgres: storageStatus(),
+        storageMonitor: process.env.SUPPLY_STORAGE_CONFIG ? loadJsonCache("/var/lib/tz-supply-storage/health.json") : null,
         ...requestTiming.snapshot({ limit: Number(url.searchParams.get("limit") || 60) }),
       });
       return;
@@ -15617,6 +15620,13 @@ async function handleRequest(req, res) {
         const monitoring = incidents ? { nodeId: collectorWatch.primaryNodeId, notify: incidents.notify === true, checkedAt: incidents.checkedAt,
           coverage: incidents.coverage, alerts: Object.values(incidents.open || {}).map(event => event.note),
           pending: incidents.queue?.length || 0, events: incidents.events?.slice(0, 20) || [] } : null;
+        if (monitoring && process.env.SUPPLY_STORAGE_CONFIG) {
+          const health = loadJsonCache("/var/lib/tz-supply-storage/health.json");
+          const alerts = Array.isArray(health?.alerts) ? health.alerts : [];
+          monitoring.alerts.push(...alerts);
+          if (!health?.checkedAt || Date.now() - Date.parse(health.checkedAt) > 15 * 60_000) monitoring.alerts.push("数据库巡检超过 15 分钟没有更新");
+          for (const store of storageStatus()) if (store.failed) monitoring.alerts.push(store.name + " 数据库写入异常");
+        }
         sendJson(res, 200, { ok: true, nodes: collectorCenter.listNodes(), monitoring, onlineWindowSeconds: 180, serverTime: new Date().toISOString() });
         return;
       }
