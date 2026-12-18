@@ -1,5 +1,5 @@
 .access-admin-page .access-workspace-tabs {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 .org-panel,
 .org-loading {
@@ -253,3 +253,7 @@
     display: none;
   }
 }
+.jdy-editor {background:#f3f7fb;padding:18px;border-radius:12px;margin:14px 0}
+.jdy-editor label {display:block;margin:14px 0}
+.jdy-editor select {width:100%;max-width:100%;margin-top:6px}
+@media(max-width:760px){.access-admin-page .access-workspace-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}}

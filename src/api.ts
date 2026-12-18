@@ -8307,3 +8307,14 @@ export type AssignmentChange = {
 export function changeAssignments(change: AssignmentChange) {
   return requestJson<OrgSnapshot>("/api/organization", { method: "POST", body: JSON.stringify(change) });
 }
+
+type MemberState = "unknown" | "listed" | "active" | "left";
+export type DirectorySnapshot = {
+  revision:string; syncedAt:string; configured:boolean; auto:boolean; staff:boolean; fresh:boolean; error:string;
+  members:Array<{id:string;name:string;department:string;state:MemberState}>;
+  bindings:Array<{userId:string;memberId:string;status:MemberState;locked:boolean;auto:boolean;candidate:boolean;changed:boolean}>;
+  events:Array<{at:string;actor:string;action:string;userId:string;memberId:string}>;
+};
+export function jdyDirectory(command?:Record<string,unknown>){
+  return requestJson<DirectorySnapshot>("/api/jdy-directory",command?{method:"POST",body:JSON.stringify(command)}:{});
+}

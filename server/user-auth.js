@@ -220,6 +220,7 @@ export function createSessionToken(user, secret, ttlMs = 7 * 24 * 60 * 60 * 1000
     displayName: safeUser.displayName,
     role: safeUser.role,
     ...(options.audience ? { aud: text(options.audience, "") } : {}),
+    issuedAt: Date.now(),
     exp: Date.now() + ttlMs,
   }));
   return `${payload}.${signPayload(payload, secret)}`;
@@ -233,7 +234,7 @@ export function verifySessionToken(token, secret, options = {}) {
     const user = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
     if (!user.exp || user.exp < Date.now()) return null;
     if (options.audience && user.aud !== text(options.audience, "")) return null;
-    return publicUser(user);
+    return { ...publicUser(user), issuedAt: user.issuedAt || 0 };
   } catch {
     return null;
   }

@@ -1,3 +1,4 @@
+import { DirectoryPanel } from "./DirectoryPanel";
 import { UserProfile } from "./UserProfile";
 import { OrganizationPanel } from "./OrganizationPanel";
 import { Network } from "lucide-react";
@@ -8984,7 +8985,7 @@ type RoleDraft = {
 
 function UserManagement({ userPayload, projectTeams, warehousePayload }: { userPayload: UserManagementPayload | null; projectTeams: WecomProjectTeam[]; warehousePayload: WarehousePayload | null }) {
   const confirm = useConfirm();
-  const [workspace, setWorkspace] = React.useState<"users" | "roles" | "org">("users");
+  const [workspace, setWorkspace] = React.useState<"users" | "roles" | "org" | "directory">("users");
   const [localPayload, setLocalPayload] = React.useState<UserManagementPayload | null>(null);
   const [message, setMessage] = React.useState("");
   const [saving, setSaving] = React.useState(false);
@@ -9441,13 +9442,15 @@ function UserManagement({ userPayload, projectTeams, warehousePayload }: { userP
         <button type="button" className={workspace === "users" ? "active" : ""} onClick={() => setWorkspace("users")}><Lock size={16} />用户账号<span>{users.length}</span></button>
         <button type="button" className={workspace === "roles" ? "active" : ""} onClick={() => setWorkspace("roles")}><ShieldCheck size={16} />角色模板<span>{roles.length}</span></button>
         <button type="button" className={workspace === "org" ? "active" : ""} onClick={() => setWorkspace("org")}><Network size={16} />组织架构</button>
+        <button type="button" className={workspace === "directory" ? "active" : ""} onClick={() => setWorkspace("directory")}>简道云成员</button>
       </nav>
 
       {workspace !== "org" && message ? <div className={`notice access-global-notice ${/失败|不能|不存在|不能为空|必须/.test(message) ? "warning" : ""}`} role="status">{message}</div> : null}
 
       {profile && <UserProfile user={profile} catalog={permissionCatalog} warehouses={warehouseOptions}
         onClose={() => openProfile("")} onSaved={refreshOrg} />}
-      {workspace === "org" ? <OrganizationPanel revisionKey={orgRevision} onProfile={openProfile} userIds={users.map(u => u.id)} /> : workspace === "roles" ? (
+      {workspace === "directory" ? <DirectoryPanel users={users} onProfile={openProfile} onSync={async () => setLocalPayload(await fetchUsers())} /> :
+       workspace === "org" ? <OrganizationPanel revisionKey={orgRevision} onProfile={openProfile} userIds={users.map(u => u.id)} /> : workspace === "roles" ? (
         <>
           <section className="panel access-role-panel">
             <div className="panel-heading">

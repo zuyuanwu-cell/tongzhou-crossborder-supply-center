@@ -1,3 +1,5 @@
+import { createDirectory } from "./jdy-directory.js";
+import { renameSync } from "node:fs";
 import { organization } from "./organization.js";
 import http from "node:http";
 import { Worker } from "node:worker_threads";
@@ -566,6 +568,23 @@ const directAuth = {
   },
 };
 let cachedUsers = loadUsersCache();
+const directory = createDirectory({
+  cacheDir,
+  users: () => cachedUsers.users,
+  commitUsers(ids, locked) {
+    const time = Date.now();
+    const updates = cachedUsers.users.filter(u => ids.includes(u.id)).map(user => ({
+      user, fields: { status: locked ? "disabled" : "active", jdyLocked: locked,
+        jdyRevokedAt: time, updatedAt: new Date(time).toISOString() },
+    }));
+    const temp = usersCachePath + "." + randomBytes(12).toString("hex");
+    const fields = new Map(updates.map(x => [x.user, x.fields]));
+    writeFileSync(temp, JSON.stringify({ ...cachedUsers, users: cachedUsers.users.map(u =>
+      fields.has(u) ? { ...u, ...fields.get(u) } : u) }), { flag: "wx", mode: 0o600 });
+    renameSync(temp, usersCachePath);
+    for (const update of updates) Object.assign(update.user, update.fields);
+  },
+});
 directAuth.user.locale = normalizeUiLocale(cachedUsers.systemPreferences?.locale);
 const ozonIntegrationStore = await initOzonIntegrationStore({
   dbPath: ozonIntegrationDbPath,
@@ -798,7 +817,7 @@ const mobileAdminApi = createMobileAdminApi({
     if (sessionUser.id === directAuth.user.id && sessionUser.username === directAuth.user.username) {
       return { role: directAuth.role, user: publicAccessUser(directAuth.user) };
     }
-    const currentUser = (cachedUsers.users || []).find((item) => item.id === sessionUser.id && item.status !== "disabled");
+    const currentUser = (cachedUsers.users || []).find((item) => item.id === sessionUser.id && item.status !== "disabled" && !(item.jdyRevokedAt >= sessionUser.issuedAt));
     if (!currentUser) return { role: "guest", user: null };
     return { role: currentUser.role, user: publicAccessUser(currentUser) };
   },
@@ -4071,7 +4090,7 @@ function getAuth(req) {
       return { role: directAuth.role, user: publicAccessUser(directAuth.user) };
     }
     const currentUser = (cachedUsers.users || []).find((user) => user.id === sessionUser.id);
-    if (!currentUser || currentUser.status === "disabled") return { role: "guest", user: null };
+    if (!currentUser || currentUser.status === "disabled" || currentUser.jdyRevokedAt >= sessionUser.issuedAt) return { role: "guest", user: null };
     return { role: currentUser.role, user: publicAccessUser(currentUser) };
   }
   if (internalAccessCode && token === internalAccessCode) {
@@ -12848,6 +12867,19 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (url.pathname === "/api/jdy-directory" && ["GET", "POST"].includes(req.method)) {
+      const command = req.method === "POST" ? await parseRequestBody(req, 16384) : undefined;
+      const auth = getAuth(req);
+      if (!hasPermission(auth, "users") || auth.role !== "admin") {
+        sendJson(res, auth.role === "guest" ? 401 : 403, { ok: false, message: "仅管理员可管理成员绑定。" });
+        return;
+      }
+      const result = await directory.run(command, auth.user.username);
+      res.setHeader("Cache-Control", "no-store");
+      sendJson(res, 200, { ...result, events: result.events.slice(0, 100) });
+      return;
+    }
+
     if (url.pathname === "/api/organization" && ["GET", "POST"].includes(req.method)) {
       const auth = getAuth(req);
       if (!hasPermission(auth, "users")) {
@@ -13201,6 +13233,10 @@ const server = http.createServer(async (req, res) => {
       const user = users.find((item) => item.id === userId);
       if (!user) {
         sendJson(res, 404, { ok: false, message: "用户不存在。" });
+        return;
+      }
+      if (user.jdyLocked && nextStatus === "active") {
+        sendJson(res, 409, { ok: false, message: "简道云离职锁定，请在成员同步中审核复职。" });
         return;
       }
       if (auth.user?.id === user.id && nextStatus === "disabled") {
@@ -15998,6 +16034,7 @@ server.listen(port, () => {
   console.log(`Tongzhou API server listening on http://localhost:${port}`);
   if (backgroundJobsEnabled) {
     recoverOrphanedOrderSyncJobs("服务重启时发现上次订单同步尚未结束，已关闭旧任务并等待自动重试。");
+    if (process.env.SYNC_SCHEDULER_ENABLED !== "false") directory.start();
     registerBackgroundSyncTasks();
     syncScheduler.start();
     collaborationBridge.start();
