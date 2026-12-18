@@ -1,6 +1,3 @@
-.access-admin-page .access-workspace-tabs {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
 .org-panel,
 .org-loading {
   background: #fff;

@@ -1,0 +1,77 @@
+.access-admin-page .access-workspace-tabs {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.access-impact.org-panel {
+  width: min(700px, 94vw);
+  max-height: 88dvh;
+  margin: auto;
+  box-sizing: border-box;
+  overscroll-behavior: contain;
+}
+.access-impact::backdrop {
+  background: #09234070;
+}
+.access-impact footer {
+  padding-top: 16px;
+}
+.access-impact footer label {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  margin: 0 0 14px;
+}
+.access-impact .org-actions {
+  justify-content: flex-end;
+}
+.impact-person {
+  border-bottom: 1px solid #e0e8ef;
+  padding: 12px 0;
+}
+.access-inspector label {
+  display: grid;
+  gap: 6px;
+  margin: 14px 0;
+}
+.access-inspector .inspect-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 12px;
+}
+.access-inspector :is(select, input) {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.access-inspector details {
+  border-bottom: 1px solid #e0e8ef;
+  padding: 10px 0;
+}
+.access-inspector .access-grant {
+  color: #087358;
+}
+.access-inspector .access-deny {
+  color: #895321;
+}
+.role-review-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 14px 0;
+}
+.role-review-tools input {
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid #ccdce8;
+  border-radius: 9px;
+  padding: 10px;
+}
+@media (max-width: 860px) {
+  .access-admin-page .access-workspace-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .access-inspector .inspect-controls {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+}

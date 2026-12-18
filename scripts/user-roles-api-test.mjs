@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -22,6 +22,7 @@ function startServer() {
       AUTH_SESSION_SECRET: "custom-role-api-session",
       NODE_ENV: "development",
       SKIP_ENV_FILE: "true",
+      JIANYUN_API_KEY: "",
       SYNC_SCHEDULER_ENABLED: "false",
       BACKGROUND_JOBS_ENABLED: "false",
     },
@@ -70,6 +71,12 @@ async function jsonRequest(path, { token = "", method = "GET", body } = {}) {
 }
 
 try {
+  writeFileSync(
+    join(cacheDir, "order-analysis-settings.json"),
+    JSON.stringify({
+      shopAssignments: { A: { ownerName: "分析测试" }, B: { ownerId: "another" } },
+    }),
+  );
   startServer();
   await waitForServer();
   const login = await jsonRequest("/api/login", { method: "POST", body: { code: accessCode } });
@@ -79,7 +86,10 @@ try {
   const initial = await jsonRequest("/api/users", { token });
   assert.equal(initial.response.status, 200);
   assert.equal(initial.payload.roles.length, 4);
-  assert.equal(initial.payload.roles.some((role) => role.id === "role-admin" && role.system), true);
+  assert.equal(
+    initial.payload.roles.some((role) => role.id === "role-admin" && role.system),
+    true,
+  );
 
   const created = await jsonRequest("/api/roles", {
     token,
@@ -102,6 +112,11 @@ try {
   });
   assert.equal(duplicate.response.status, 409);
 
+  await jsonRequest("/api/users", {
+    token,
+    method: "POST",
+    body: { username: "firstadmin", password: "sample123", role: "admin" },
+  });
   const createdUser = await jsonRequest("/api/users", {
     token,
     method: "POST",
@@ -113,17 +128,58 @@ try {
   assert.equal(createdUser.payload.user.permissions.includes("product_view"), false);
   const userId = createdUser.payload.user.id;
 
+  const review = (kind, body, auth = token) =>
+    jsonRequest("/api/access-review/" + kind, { token: auth, method: "POST", body });
+  const memberToken = (
+    await jsonRequest("/api/login", { method: "POST", body: { username: "analyst", password: "test1234" } })
+  ).payload.token;
+  assert.ok(memberToken);
+  const draft = {
+    id: roleId,
+    baseUpdatedAt: created.payload.role.updatedAt,
+    permissions: ["movement", "movement_analysis"],
+  };
+  const before = readFileSync(join(cacheDir, "users.json"), "utf8");
+  for (const kind of ["role", "user"]) {
+    assert.equal((await review(kind, { userId }, "")).response.status, 401);
+    assert.equal((await review(kind, { userId }, memberToken)).response.status, 403);
+  }
+  const lookup = await review("user", { userId });
+  assert.equal(lookup.response.status, 200);
+  assert.equal(lookup.payload.daily.view, false);
+  assert.equal(lookup.payload.shops.find((s) => s.key === "A").matches, true);
+  assert.match(lookup.payload.shops.find((s) => s.key === "A").reason, /姓名/);
+  assert.equal(lookup.payload.shops.find((s) => s.key === "B").matches, false);
+  assert.equal(lookup.payload.user.passwordHash, undefined);
+  const preview = await review("role", draft);
+  assert.equal(preview.response.status, 200, preview.payload.message);
+  assert.equal(preview.payload.members.length, 1);
+  assert.ok(preview.payload.members[0].added.includes("movement"));
+  assert.ok(preview.payload.members[0].removed.includes("dashboard"));
+  assert.equal((await review("role", { ...draft, baseUpdatedAt: "stale" })).response.status, 409);
+  const reviewed = { ...draft, reviewToken: preview.payload.reviewToken };
+  const patch = (body) => jsonRequest("/api/roles/" + roleId, { token, method: "PATCH", body });
+  assert.equal((await patch({ ...reviewed, permissions: [] })).response.status, 409);
+  assert.equal(readFileSync(join(cacheDir, "users.json"), "utf8"), before);
   const updated = await jsonRequest(`/api/roles/${encodeURIComponent(roleId)}`, {
     token,
     method: "PATCH",
-    body: { permissions: ["movement", "movement_analysis"] },
+    body: reviewed,
   });
   assert.equal(updated.response.status, 200);
+  assert.equal((await patch(reviewed)).response.status, 409);
   const updatedMember = updated.payload.users.find((user) => user.id === userId);
-  assert.equal(updatedMember.permissions.includes("movement"), true, "role changes should affect assigned users immediately");
+  assert.equal(
+    updatedMember.permissions.includes("movement"),
+    true,
+    "role changes should affect assigned users immediately",
+  );
   assert.equal(updatedMember.permissions.includes("dashboard"), false);
 
-  const assignedDelete = await jsonRequest(`/api/roles/${encodeURIComponent(roleId)}`, { token, method: "DELETE" });
+  const assignedDelete = await jsonRequest(`/api/roles/${encodeURIComponent(roleId)}`, {
+    token,
+    method: "DELETE",
+  });
   assert.equal(assignedDelete.response.status, 409);
 
   const reassigned = await jsonRequest(`/api/users/${encodeURIComponent(userId)}/role`, {
@@ -137,7 +193,10 @@ try {
 
   const deleted = await jsonRequest(`/api/roles/${encodeURIComponent(roleId)}`, { token, method: "DELETE" });
   assert.equal(deleted.response.status, 200);
-  assert.equal(deleted.payload.roles.some((role) => role.id === roleId), false);
+  assert.equal(
+    deleted.payload.roles.some((role) => role.id === roleId),
+    false,
+  );
 
   const protectedDelete = await jsonRequest("/api/roles/role-admin", { token, method: "DELETE" });
   assert.equal(protectedDelete.response.status, 400);

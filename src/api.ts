@@ -8318,3 +8318,24 @@ export type DirectorySnapshot = {
 export function jdyDirectory(command?:Record<string,unknown>){
   return requestJson<DirectorySnapshot>("/api/jdy-directory",command?{method:"POST",body:JSON.stringify(command)}:{});
 }
+
+type PermissionDelta = { added: string[]; removed: string[] };
+export type RoleReview = PermissionDelta & {
+  reviewToken: string;
+  previousName: string;
+  previousDescription: string;
+  name: string;
+  description: string;
+  members: Array<PermissionDelta & { id: string; displayName: string; username: string; status: UserStatus }>;
+};
+export function reviewRole(input: { id: string; name: string; permissions: string[]; baseUpdatedAt?: string }) {
+  return requestJson<RoleReview>("/api/access-review/role", { method: "POST", body: JSON.stringify(input) });
+}
+export type AccessReview = {
+  user: UserManagementPayload["users"][number];
+  daily: { view: boolean; edit: boolean; cost: boolean; profit: boolean; manageRules: boolean };
+  shops: Array<{ key: string; projectGroup: string; matches: boolean; reason: string }>;
+};
+export function inspectUserAccess(userId: string, signal: AbortSignal) {
+  return requestJson<AccessReview>("/api/access-review/user", {method:"POST", body:JSON.stringify({ userId }), signal});
+}

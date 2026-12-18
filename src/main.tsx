@@ -1,3 +1,5 @@
+import { AccessInspector, RoleImpact } from "./AccessReview";
+import { reviewRole, type RoleReview } from "./api";
 import { DirectoryPanel } from "./DirectoryPanel";
 import { UserProfile } from "./UserProfile";
 import { OrganizationPanel } from "./OrganizationPanel";
@@ -8975,6 +8977,7 @@ function LegacyUserManagement({ userPayload, projectTeams, warehousePayload }: {
 
 type AccessManagedUser = UserManagementPayload["users"][number];
 type RoleDraft = {
+  baseUpdatedAt?: string;
   id: string;
   name: string;
   description: string;
@@ -8985,7 +8988,7 @@ type RoleDraft = {
 
 function UserManagement({ userPayload, projectTeams, warehousePayload }: { userPayload: UserManagementPayload | null; projectTeams: WecomProjectTeam[]; warehousePayload: WarehousePayload | null }) {
   const confirm = useConfirm();
-  const [workspace, setWorkspace] = React.useState<"users" | "roles" | "org" | "directory">("users");
+  const [workspace, setWorkspace] = React.useState<"users" | "roles" | "org" | "directory" | "inspect">("users");
   const [localPayload, setLocalPayload] = React.useState<UserManagementPayload | null>(null);
   const [message, setMessage] = React.useState("");
   const [saving, setSaving] = React.useState(false);
@@ -9216,7 +9219,16 @@ function UserManagement({ userPayload, projectTeams, warehousePayload }: { userP
     }
   }
 
+  const [roleSearch, setRoleSearch] = React.useState("");
+  const [reviewError, setReviewError] = React.useState("");
+  const [impact, setImpact] = React.useState<{ draft: RoleDraft; review: RoleReview }>();
+  const [heldDraft, holdDraft] = React.useState<RoleDraft>();
+  const roleOptions = permissionCatalog.filter(item =>
+    [item.group, item.label, item.key].join(" ").toLowerCase().includes(roleSearch.trim().toLowerCase()));
   function openRoleEditor(role?: UserRoleDefinition, copy = false) {
+    setRoleSearch("");
+    setReviewError("");
+    setImpact(undefined);
     if (!role) {
       setEditingRoleId("new");
       setRoleDraft({ id: "", name: "", description: "", type: "direct", permissions: [], system: false });
@@ -9224,6 +9236,7 @@ function UserManagement({ userPayload, projectTeams, warehousePayload }: { userP
       setEditingRoleId(copy ? "new" : role.id);
       setRoleDraft({
         id: copy ? "" : role.id,
+        baseUpdatedAt: copy ? undefined : role.updatedAt,
         name: copy ? `${role.name} 副本` : role.name,
         description: role.description,
         type: role.type,
@@ -9244,23 +9257,37 @@ function UserManagement({ userPayload, projectTeams, warehousePayload }: { userP
     }));
   }
 
-  async function saveRoleEditor() {
-    if (!roleDraft.name.trim()) {
-      setMessage("角色名称不能为空。");
-      return;
+  async function previewRoleEditor() {
+    setReviewError("");
+    setActionRoleId(roleDraft.id || "new");
+    try {
+      const review = await reviewRole(roleDraft);
+      setImpact({ draft: roleDraft, review });
+    } catch (e) {
+      setReviewError(e instanceof Error ? e.message : "无法生成预览");
+    } finally {
+      setActionRoleId("");
     }
+  }
+
+  async function saveRoleEditor() {
+    if (!impact || impact.draft !== roleDraft || actionRoleId) return;
+    const input = { name: roleDraft.name, description: roleDraft.description, permissions: roleDraft.permissions,
+      reviewToken: impact.review.reviewToken, baseUpdatedAt: roleDraft.baseUpdatedAt };
     setActionRoleId(roleDraft.id || "new");
     setMessage("");
     try {
       const result = roleDraft.id
-        ? await updateRole(roleDraft.id, { name: roleDraft.name, description: roleDraft.description, permissions: roleDraft.permissions })
-        : await createRole({ name: roleDraft.name, description: roleDraft.description, type: roleDraft.type === "admin" ? "direct" : roleDraft.type, permissions: roleDraft.permissions });
+        ? await updateRole(roleDraft.id, input)
+        : await createRole({ ...input, type: roleDraft.type === "admin" ? "direct" : roleDraft.type });
       setLocalPayload(result);
       setEditingRoleId("");
+      if (heldDraft === roleDraft) holdDraft(undefined);
       setMessage(`角色“${result.role.name}”已保存，所属用户的新请求立即按新模板生效。`);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "保存角色失败。");
+      setReviewError(error instanceof Error ? error.message : "保存角色失败。");
     } finally {
+      setImpact(undefined);
       setActionRoleId("");
     }
   }
@@ -9441,6 +9468,7 @@ function UserManagement({ userPayload, projectTeams, warehousePayload }: { userP
       <nav className="access-workspace-tabs" aria-label="用户权限管理工作区">
         <button type="button" className={workspace === "users" ? "active" : ""} onClick={() => setWorkspace("users")}><Lock size={16} />用户账号<span>{users.length}</span></button>
         <button type="button" className={workspace === "roles" ? "active" : ""} onClick={() => setWorkspace("roles")}><ShieldCheck size={16} />角色模板<span>{roles.length}</span></button>
+        <button type="button" className={workspace === "inspect" ? "active" : ""} onClick={() => setWorkspace("inspect")}><ShieldCheck size={16} />权限查询</button>
         <button type="button" className={workspace === "org" ? "active" : ""} onClick={() => setWorkspace("org")}><Network size={16} />组织架构</button>
         <button type="button" className={workspace === "directory" ? "active" : ""} onClick={() => setWorkspace("directory")}>简道云成员</button>
       </nav>
@@ -9449,7 +9477,8 @@ function UserManagement({ userPayload, projectTeams, warehousePayload }: { userP
 
       {profile && <UserProfile user={profile} catalog={permissionCatalog} warehouses={warehouseOptions}
         onClose={() => openProfile("")} onSaved={refreshOrg} />}
-      {workspace === "directory" ? <DirectoryPanel users={users} onProfile={openProfile} onSync={async () => setLocalPayload(await fetchUsers())} /> :
+      {workspace === "inspect" ? (visiblePayload ? <AccessInspector payload={visiblePayload} openProfile={openProfile} /> : <p>正在读取账号…</p>) :
+       workspace === "directory" ? <DirectoryPanel users={users} onProfile={openProfile} onSync={async () => setLocalPayload(await fetchUsers())} /> :
        workspace === "org" ? <OrganizationPanel revisionKey={orgRevision} onProfile={openProfile} userIds={users.map(u => u.id)} /> : workspace === "roles" ? (
         <>
           <section className="panel access-role-panel">
@@ -9457,6 +9486,13 @@ function UserManagement({ userPayload, projectTeams, warehousePayload }: { userP
               <div><p className="eyebrow">Role Library</p><h2>角色模板</h2><p>修改模板后，所有成员的新请求立即继承，无需逐个保存。</p></div>
               <button type="button" className="sync-button" onClick={() => openRoleEditor()}><Plus size={15} />新增角色</button>
             </div>
+            {heldDraft && <div className="role-review-tools">
+              <span>本页暂存 · {heldDraft.name || "未命名"}（刷新后清除）</span>
+              <button type="button" className="ghost-button" onClick={() => {
+                setRoleDraft(heldDraft); setEditingRoleId(heldDraft.id || "new"); setRoleSearch(""); setReviewError(""); setImpact(undefined);
+              }}>恢复草稿</button>
+              <button type="button" className="ghost-button" onClick={() => holdDraft(undefined)}>清除暂存</button>
+            </div>}
             <div className="access-role-grid">
               {roles.map((role) => (
                 <article className={`access-role-card ${editingRoleId === role.id ? "editing" : ""}`} key={role.id}>
@@ -9484,11 +9520,16 @@ function UserManagement({ userPayload, projectTeams, warehousePayload }: { userP
                 <label><span>安全类型</span><select value={roleDraft.type} disabled={Boolean(roleDraft.id)} onChange={(event) => setRoleDraft((current) => ({ ...current, type: event.target.value as RoleDraft["type"], permissions: [] }))}><option value="direct">内部员工</option><option value="warehouse">仓库协作方</option><option value="distributor">分销合作方</option>{roleDraft.system ? <option value="admin">系统管理员</option> : null}</select></label>
                 <label className="wide-field"><span>角色说明</span><textarea value={roleDraft.description} onChange={(event) => setRoleDraft((current) => ({ ...current, description: event.target.value }))} placeholder="说明适用岗位和职责边界" /></label>
               </div>
+              <div className="role-review-tools">
+                <input type="search" aria-label="搜索角色权限" placeholder="搜索权限或模块" value={roleSearch} onChange={e=>setRoleSearch(e.target.value)} />
+                <span>匹配 {roleOptions.length} 项 · 筛选不会清除已选项</span>
+                <button className="ghost-button" type="button" onClick={()=>holdDraft(roleDraft)}>{heldDraft===roleDraft?"已暂存于本页":heldDraft?"覆盖本页暂存":"暂存草稿"}</button>
+              </div>
               <div className="permission-groups">
-                {Array.from(new Set(permissionCatalog.map((item) => item.group))).map((group) => (
+                {Array.from(new Set(roleOptions.map((item) => item.group))).map((group) => (
                   <fieldset className="permission-group" key={group}>
                     <legend>{group}</legend>
-                    {permissionCatalog.filter((item) => item.group === group).map((permission) => {
+                    {roleOptions.filter((item) => item.group === group).map((permission) => {
                       const locked = roleDraft.system || hardDeniedForType(roleDraft.type).includes(permission.key);
                       const checked = roleDraft.system || roleDraft.permissions.includes(permission.key);
                       return <label className={`permission-toggle ${locked && !checked ? "locked" : ""}`} key={permission.key}><input type="checkbox" checked={checked} disabled={locked} onChange={() => toggleRolePermission(permission.key)} /><span><strong>{permission.label}</strong><small>{roleDraft.system ? "系统管理员固有权限" : locked ? "该安全类型不可获得" : checked ? "角色默认授予" : "角色未授予"}</small></span></label>;
@@ -9497,7 +9538,9 @@ function UserManagement({ userPayload, projectTeams, warehousePayload }: { userP
                 ))}
               </div>
               <div className="permission-guardrail"><ShieldCheck size={18} /><span><strong>角色可见菜单：</strong>{rolePreviewMenus.length ? rolePreviewMenus.join("、") : "无"}。安全类型用于隔离内部、仓库与外部合作方，创建后不可修改。</span></div>
-              <div className="permission-editor-actions"><button type="button" className="ghost-button" onClick={() => setEditingRoleId("")}>取消</button><button type="button" className="sync-button" disabled={Boolean(actionRoleId)} onClick={() => void saveRoleEditor()}><ShieldCheck size={15} />{actionRoleId ? "保存中" : "保存角色"}</button></div>
+              {impact?.draft === roleDraft && <RoleImpact review={impact.review} catalog={permissionCatalog} busy={!!actionRoleId} onCancel={()=>setImpact(undefined)} onConfirm={()=>void saveRoleEditor()} />}
+              {reviewError && <p role="alert" className="notice warning">{reviewError}</p>}
+              <div className="permission-editor-actions"><button type="button" className="ghost-button" onClick={() => {setEditingRoleId("");setImpact(undefined)}}>取消</button><button type="button" className="sync-button" disabled={Boolean(actionRoleId)} onClick={() => void previewRoleEditor()}><ShieldCheck size={15} />{actionRoleId ? "处理中" : "预览变更"}</button></div>
             </section>
           ) : null}
         </>

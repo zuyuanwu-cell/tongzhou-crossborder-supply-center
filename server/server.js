@@ -1,3 +1,4 @@
+import {previewRole, checkReviewedRole, inspectAccess} from "./access-review.js";
 import { createDirectory } from "./jdy-directory.js";
 import { renameSync } from "node:fs";
 import { organization } from "./organization.js";
@@ -12902,6 +12903,28 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (["/api/access-review/role", "/api/access-review/user"].includes(url.pathname) && req.method === "POST") {
+      const input = await parseRequestBody(req, 64 * 1024);
+      const auth = getAuth(req);
+      if (!hasPermission(auth, "users")) {
+        sendJson(res, auth.role === "guest" ? 401 : 403, {ok:false,message:"需要用户管理权限。"});
+        return;
+      }
+      res.setHeader("Cache-Control", "no-store");
+      if (url.pathname === "/api/access-review/role") {
+        sendJson(res, 200, previewRole(cachedUsers, input.id || "", input));
+      } else {
+        const account = cachedUsers.users.find(u => u.id === input.userId);
+        if (!account) {
+          sendJson(res,404,{ok:false,message:"账号不存在，请刷新。"});
+          return;
+        }
+        const user = publicAccessUser(account);
+        sendJson(res,200,inspectAccess(user,cachedOrderAnalysisSettings,shopDailyPermissions({user,role:user.role})));
+      }
+      return;
+    }
+
     if (url.pathname === "/api/roles" && req.method === "POST") {
       const auth = getAuth(req);
       if (!hasPermission(auth, "users")) {
@@ -12909,6 +12932,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const payload = await parseRequestBody(req);
+      checkReviewedRole(cachedUsers, "", payload);
       const role = createUserRole(cachedUsers.roles || [], payload);
       cachedUsers.roles = [...(cachedUsers.roles || []), role];
       cachedUsers.syncedAt = new Date().toISOString();
@@ -12935,6 +12959,7 @@ const server = http.createServer(async (req, res) => {
       }
       const roleId = decodeURIComponent(roleMatch[1]);
       const payload = await parseRequestBody(req);
+      checkReviewedRole(cachedUsers, roleId, payload);
       const updatedRole = updateUserRole(cachedUsers.roles || [], roleId, payload);
       cachedUsers.roles = replaceUserRole(cachedUsers.roles || [], updatedRole);
       cachedUsers.syncedAt = new Date().toISOString();
