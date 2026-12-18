@@ -8350,11 +8350,17 @@ export function fetchRoleVersions(id: string) {
 export type ProjectAction="view"|"edit"|"cost"|"profit";
 export type ProjectRow={key:string;existing:ProjectAction[];planned:ProjectAction[];blocked:ProjectAction[]};
 export type ProjectDraft={projectId:string;userId:string;roleId:string;keys:string[];actions:ProjectAction[];reason:string;expiresAt:string};
+export function projectCapability(){
+  return requestJson<{leads:boolean}>("/api/project-permissions?capability=1");
+}
 export type ProjectSnapshot={
+  manager:boolean;
   revision:string;
   projects:Array<{id:string;name:string;parent:string;members:Array<{id:string;label:string}>;shops:string[]}>;
   roles:Array<{id:string;name:string;number:number}>;
-  plans:Array<ProjectDraft & {id:string;at:string;projectName:string;member:string;roleName:string;number:number;actor:string;status:string;rows:ProjectRow[];revokedAt?:string;revokedBy?:string;revocationReason?:string}>;
+  plans:Array<ProjectDraft & {id:string;at:string;projectName:string;member:string;roleName:string;number:number;actor:string;status:string;rows:ProjectRow[];
+    canReview:boolean;canRevoke:boolean;decision?:"pending"|"approved"|"rejected";reviewedBy?:string;reviewedAt?:string;reviewReason?:string;
+    revokedAt?:string;revokedBy?:string;revocationReason?:string}>;
 };
 export type PlanPreview={token:string;rows:ProjectRow[]};
 export function projectSnapshot(command?:Record<string,unknown>){

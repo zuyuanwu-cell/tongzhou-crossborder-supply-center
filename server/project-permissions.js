@@ -13,7 +13,18 @@ function fail(message, statusCode = 400) {
 const hash = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 // Isolated model for comparing assignments. No business request reads this file.
-export function projectPermissions({ cacheDir, cache, org, settings, daily, command, actor, now = Date.now() }) {
+export function projectPermissions({
+  cacheDir,
+  cache,
+  org,
+  settings,
+  daily,
+  command,
+  actor,
+  actorId,
+  manager = false,
+  now = Date.now(),
+}) {
   const path = join(cacheDir, "project-permission-plans.json");
   let plans = [];
   try {
@@ -26,15 +37,17 @@ export function projectPermissions({ cacheDir, cache, org, settings, daily, comm
   const accounts = new Map(
     cache.users.filter((u) => u.role === "direct" && u.status === "active").map((u) => [u.id, u]),
   );
+  if (!actorId || (!manager && !accounts.has(actorId))) fail("无项目申请权限。", 403);
   const projects = org.nodes
-    .filter((n) => n.kind === "project" && n.status === "active")
+    .filter((n) => n.kind === "project" && n.status === "active" && (manager || n.leaderId === actorId))
     .map((n) => ({
       id: n.id,
+      leaderId: n.leaderId,
       name: n.name,
       parent: org.nodes.find((p) => p.id === n.parentId)?.name || "",
       updatedAt: n.updatedAt,
       members: n.memberIds
-        .filter((id) => accounts.has(id))
+        .filter((id) => accounts.has(id) && (manager || id !== actorId))
         .map((id) => {
           const u = accounts.get(id);
           return { id, label: u.displayName + " · " + u.username };
@@ -43,6 +56,16 @@ export function projectPermissions({ cacheDir, cache, org, settings, daily, comm
         .filter(([, s]) => s.projectGroup && n.sourceKeys.includes("shop:" + s.projectGroup))
         .map(([key]) => key),
     }));
+  if (!manager && !projects.length) fail("当前未负责启用中的项目。", 403);
+  const visible = (p) =>
+    manager ||
+    (p.actorId === actorId &&
+      projects.some(
+        (x) =>
+          x.id === p.projectId &&
+          x.members.some((m) => m.id === p.userId) &&
+          p.keys.every((k) => x.shops.includes(k)),
+      ));
   const roles = cache.roles
     .filter((r) => r.type === "direct" && r.status === "active")
     .map((r) => ({
@@ -53,6 +76,8 @@ export function projectPermissions({ cacheDir, cache, org, settings, daily, comm
     }));
   const revision = () =>
     hash([
+      actorId,
+      manager,
       plans,
       projects,
       roles,
@@ -60,7 +85,8 @@ export function projectPermissions({ cacheDir, cache, org, settings, daily, comm
       [...accounts.values()].map((u) => [u.id, u.roleId, u.permissionOverrides, u.dataScopes]),
     ]);
   const state = (p) => {
-    if (p.revokedAt) return "已撤销";
+    if (p.revokedAt) return p.decision === "pending" ? "已撤回" : "已撤销";
+    if (p.decision === "rejected") return "已驳回";
     if (Date.parse(p.expiresAt) <= now) return "已到期";
     const project = projects.find((x) => x.id === p.projectId);
     if (!project || !project.members.some((m) => m.id === p.userId)) return "任职失效";
@@ -68,10 +94,15 @@ export function projectPermissions({ cacheDir, cache, org, settings, daily, comm
       return "项目待复核";
     const role = roles.find((r) => r.id === p.roleId);
     if (!role || role.number !== p.number || role.updatedAt !== p.roleStamp) return "模板待复核";
+    if (p.decision === "pending") {
+      if (p.leaderRequest && project.leaderId !== p.actorId) return "负责人待复核";
+      return "待审批";
+    }
     return "试算中";
   };
   function compare(project, userId, roleId, keys, selected) {
-    if (!project || !project.members.some((m) => m.id === userId)) fail("请选择启用项目组的在职内部运营成员。");
+    if (!project || !project.members.some((m) => m.id === userId))
+      fail("请选择启用项目组的在职内部运营成员。");
     const role = roles.find((r) => r.id === roleId);
     if (!role) fail("请选择启用的内部员工模板。");
     if (!Array.isArray(keys) || !keys.length || keys.some((k) => !project.shops.includes(k)))
@@ -99,25 +130,30 @@ export function projectPermissions({ cacheDir, cache, org, settings, daily, comm
       blocked: selected.filter((a) => !proposed[a]),
     }));
   }
+  const rowsFor = (p) =>
+    compare(
+      projects.find((x) => x.id === p.projectId),
+      p.userId,
+      p.roleId,
+      p.keys,
+      p.actions,
+    );
+  const canReview = (p) => manager && p.actorId !== actorId && p.userId !== actorId && state(p) === "待审批";
+  const canRevoke = (p) =>
+    !p.revokedAt && p.decision !== "rejected" && (manager || (visible(p) && p.decision === "pending"));
   const snapshot = () => ({
     revision: revision(),
+    manager,
     projects,
     roles,
-    plans: plans.map((p) => {
+    plans: plans.filter(visible).map((p) => {
       const status = state(p);
       return {
         ...p,
         status,
-        rows:
-          status === "试算中"
-            ? compare(
-                projects.find((x) => x.id === p.projectId),
-                p.userId,
-                p.roleId,
-                p.keys,
-                p.actions,
-              )
-            : [],
+        canReview: canReview(p),
+        canRevoke: canRevoke(p),
+        rows: manager && ["待审批", "试算中"].includes(status) ? rowsFor(p) : [],
       };
     }),
   });
@@ -126,19 +162,49 @@ export function projectPermissions({ cacheDir, cache, org, settings, daily, comm
   const reason = typeof command.reason === "string" ? command.reason.trim() : "";
   if (!reason || reason.length > 200) fail("请填写 1 至 200 字的原因。");
   const at = new Date(now).toISOString();
-  if (command.action === "revoke") {
+  if (["approve", "reject"].includes(command.action)) {
+    const p = plans.find((x) => x.id === command.id);
+    if (!manager || !p || !canReview(p)) fail("仅其他用户管理员可审批有效申请，申请人和受益人须回避。", 403);
+    if (command.action === "approve") {
+      if (rowsFor(p).some((row) => row.blocked.length)) fail("模板或个人限制不允许，无法通过。");
+      if (
+        plans.some(
+          (other) =>
+            state(other) === "试算中" &&
+            other.userId === p.userId &&
+            other.keys.some((k) => p.keys.includes(k)),
+        )
+      )
+        fail("已有重叠方案，请先核对。", 409);
+    }
+    Object.assign(p, {
+      decision: command.action === "approve" ? "approved" : "rejected",
+      reviewedBy: actor,
+      reviewerId: actorId,
+      reviewedAt: at,
+      reviewReason: reason,
+    });
+  } else if (command.action === "revoke") {
     const p = plans.find((p) => p.id === command.id && !p.revokedAt);
-    if (!p) fail("方案不存在或已撤销。");
-    Object.assign(p, { revokedAt: at, revokedBy: actor, revocationReason: reason });
+    if (!p || !canRevoke(p)) fail("不可撤销该记录。", 403);
+    Object.assign(p, { revokedAt: at, revokedBy: actor, revokedById: actorId, revocationReason: reason });
   } else {
     const { projectId, userId, roleId, expiresAt } = command;
     const project = projects.find((p) => p.id === projectId);
+    if (!project || (!manager && userId === actorId)) fail("请选择负责项目中的其他成员。", 403);
     if (typeof expiresAt !== "string" || !(Date.parse(expiresAt) > now)) fail("截止时间必须晚于当前时间。");
     const rows = compare(project, userId, roleId, command.keys, command.actions);
     const keys = [...new Set(command.keys)],
       chosen = [...new Set(command.actions)];
-    if (plans.some((p) => state(p) === "试算中" && p.userId === userId && p.keys.some((k) => keys.includes(k))))
-      fail("同一成员在该店铺已有试算方案，请先撤销旧方案。", 409);
+    if (
+      plans.some(
+        (p) =>
+          ["试算中", "待审批"].includes(state(p)) &&
+          p.userId === userId &&
+          p.keys.some((k) => keys.includes(k)),
+      )
+    )
+      fail("同一成员在该店铺已有申请或试算方案，请先联系管理员核对。", 409);
     const role = roles.find((r) => r.id === roleId);
     const record = {
       projectId,
@@ -156,10 +222,18 @@ export function projectPermissions({ cacheDir, cache, org, settings, daily, comm
       member: project.members.find((m) => m.id === userId).label,
     };
     const token = hash([revision(), record, rows]);
-    if (command.action === "preview") return { rows, token };
+    if (command.action === "preview") return { rows: manager ? rows : [], token };
     if (command.action !== "save" || command.token !== token) fail("请先预览最新方案。", 409);
-    if (rows.some((row) => row.blocked.length)) fail("存在模板或个人限制不允许的动作，请调整。");
-    plans.unshift({ ...record, id: randomUUID(), actor, at });
+    if (manager && rows.some((row) => row.blocked.length)) fail("存在模板或个人限制不允许的动作，请调整。");
+    plans.unshift({
+      ...record,
+      id: randomUUID(),
+      actor,
+      actorId,
+      leaderRequest: !manager,
+      decision: "pending",
+      at,
+    });
   }
   mkdirSync(cacheDir, { recursive: true });
   const temp = path + "." + randomUUID();

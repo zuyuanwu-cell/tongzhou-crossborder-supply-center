@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import {
   projectSnapshot,
+  projectCapability,
   previewPlan,
   type ProjectAction,
   type ProjectDraft,
@@ -43,6 +44,45 @@ function Rows({ rows }: { rows: ProjectRow[] }) {
   );
 }
 
+export function LeaderRequests() {
+  const [leads, setLeads] = useState(false);
+  const [open, setOpen] = useState(false);
+  const ref = React.useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    let active = true;
+    projectCapability()
+      .then((r) => {
+        if (active) setLeads(r.leads);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+  if (!leads) return null;
+  return (
+    <>
+      <button
+        className="leader-trigger"
+        onClick={() => {
+          setOpen(true);
+          ref.current?.showModal();
+        }}
+      >
+        项目申请
+      </button>
+      <dialog className="leader-dialog" aria-label="项目权限申请" ref={ref} onClose={() => setOpen(false)}>
+        <div className="org-bar">
+          <strong>项目权限申请</strong>
+          <button onClick={() => ref.current?.close()}>关闭</button>
+        </div>
+        {open && <ProjectPermissions />}
+      </dialog>
+    </>
+  );
+}
+
+type Decision = "approve" | "reject" | "revoke";
 export function ProjectPermissions() {
   const [data, set] = useState<ProjectSnapshot>();
   const [draft, edit] = useState(empty);
@@ -50,19 +90,22 @@ export function ProjectPermissions() {
   const [busy, wait] = useState(false);
   const [error, report] = useState("");
   const [message, notify] = useState("");
-  const [revoke, setRevoke] = useState("");
+  const [target, setTarget] = useState("");
+  const [decision, choose] = useState<Decision>("revoke");
+  const [pendingOnly, filterPending] = useState(false);
   const [reason, setReason] = useState("");
   const [query, search] = useState("");
   const [now, tick] = useState(Date.now);
   const project = data?.projects.find((p) => p.id === draft.projectId);
   const shops = project?.shops.filter((key) => key.toLowerCase().includes(query.trim().toLowerCase())) || [];
-  async function run(action: "refresh" | "preview" | "save" | "revoke") {
+  async function run(action: "refresh" | "preview" | "save" | Decision) {
     if (busy) return;
     report("");
     notify("");
     wait(true);
     try {
-      if (action === "preview" && data) {
+      if (action === "preview") {
+        if (!data) return;
         preview(
           await previewPlan({ ...draft, expiresAt: new Date(draft.expiresAt).toISOString() }, data.revision),
         );
@@ -71,8 +114,8 @@ export function ProjectPermissions() {
       const command =
         action === "refresh"
           ? undefined
-          : action === "revoke"
-            ? { action, revision: data?.revision, id: revoke, reason }
+          : action !== "save"
+            ? { action, revision: data?.revision, id: target, reason }
             : {
                 ...draft,
                 action,
@@ -83,7 +126,7 @@ export function ProjectPermissions() {
       const value = await projectSnapshot(command);
       set(value);
       preview(undefined);
-      setRevoke("");
+      setTarget("");
       setReason("");
       tick(Date.now());
       if (action === "save" || action === "refresh") {
@@ -91,7 +134,14 @@ export function ProjectPermissions() {
         search("");
       }
       if (action !== "refresh")
-        notify(action === "save" ? "试算方案已保存，现有权限未改变。" : "方案已撤销，原权限保持不变。");
+        notify(
+          {
+            save: "申请已提交，请等待其他用户管理员审批。",
+            approve: "审批通过，已进入试算。",
+            reject: "已驳回申请。",
+            revoke: "已取消该方案。",
+          }[action] + "实际权限未改变。",
+        );
     } catch (e) {
       preview(undefined);
       report(e instanceof Error ? e.message : "请求失败");
@@ -111,13 +161,18 @@ export function ProjectPermissions() {
     report("");
   }
   const active = (p: ProjectSnapshot["plans"][number]) =>
-    p.status === "试算中" && Date.parse(p.expiresAt) <= now ? "已到期" : p.status;
+    ["待审批", "试算中"].includes(p.status) && Date.parse(p.expiresAt) <= now ? "已到期" : p.status;
   return (
     <section className="org-panel project-perms">
       <div className="org-bar">
         <div>
           <h2>项目级权限 · 试算</h2>
-          <p>对比店铺日报的现有配置与项目方案。保存、撤销和到期均不改变实际访问权限。</p>
+          <p>
+            {data?.manager
+              ? "请核对逐店差异。申请人及受益人须回避审批。"
+              : "可为本人负责项目的其他成员申请日报权限。"}{" "}
+            审批通过仅用于试算，实际权限不变。
+          </p>
         </div>
         <button disabled={busy} onClick={() => run("refresh")}>
           刷新并重置
@@ -129,6 +184,9 @@ export function ProjectPermissions() {
           <div className="org-counts">
             <span>
               启用项目 <b>{data.projects.length}</b>
+            </span>
+            <span>
+              待审批 <b>{data.plans.filter((p) => active(p) === "待审批").length}</b>
             </span>
             <span>
               试算中 <b>{data.plans.filter((p) => active(p) === "试算中").length}</b>
@@ -168,7 +226,11 @@ export function ProjectPermissions() {
                   </label>
                   <label>
                     项目成员
-                    <select required value={draft.userId} onChange={(e) => change({ userId: e.target.value })}>
+                    <select
+                      required
+                      value={draft.userId}
+                      onChange={(e) => change({ userId: e.target.value })}
+                    >
                       <option value="">请选择直营成员</option>
                       {project?.members.map((m) => (
                         <option key={m.id} value={m.id}>
@@ -179,7 +241,11 @@ export function ProjectPermissions() {
                   </label>
                   <label>
                     岗位模板
-                    <select required value={draft.roleId} onChange={(e) => change({ roleId: e.target.value })}>
+                    <select
+                      required
+                      value={draft.roleId}
+                      onChange={(e) => change({ roleId: e.target.value })}
+                    >
                       <option value="">请选择项目岗位</option>
                       {data.roles.map((r) => (
                         <option key={r.id} value={r.id}>
@@ -268,7 +334,18 @@ export function ProjectPermissions() {
           )}
           {proposal && (
             <div className="org-review">
-              <h3>逐店比较</h3>
+              <h3>{data.manager ? "逐店比较" : "核对申请"}</h3>
+              <p>
+                {project?.name} · {project?.members.find((m) => m.id === draft.userId)?.label} ·{" "}
+                {names(draft.actions)}
+              </p>
+              <p>
+                {draft.keys.join("、")}　截止 {date(draft.expiresAt)}
+              </p>
+              {!data.manager && <p>管理员将核对模板、个人限制与当前权限差异。</p>}
+              {draft.actions.some((a) => a === "cost" || a === "profit") && (
+                <p className="org-caution">包含敏感财务权限，需说明业务用途。</p>
+              )}
               <Rows rows={proposal.rows} />
               <div className="org-actions">
                 <button disabled={busy} onClick={() => preview(undefined)}>
@@ -279,7 +356,7 @@ export function ProjectPermissions() {
                   disabled={busy || proposal.rows.some((r) => r.blocked.length > 0)}
                   onClick={() => run("save")}
                 >
-                  保存试算方案
+                  提交审批
                 </button>
               </div>
             </div>
@@ -290,52 +367,114 @@ export function ProjectPermissions() {
       {error && <p role="alert">{error}</p>}
       {data && (
         <>
-          <h4>方案记录 · {data.plans.length}</h4>
+          <div className="org-bar">
+            <h4>
+              {data.manager ? "申请与审批记录" : "我的申请"} · {data.plans.length}
+            </h4>
+            <button
+              aria-pressed={pendingOnly}
+              onClick={() => {
+                filterPending(!pendingOnly);
+                setTarget("");
+              }}
+            >
+              {pendingOnly ? "显示全部" : "只看待审批"}
+            </button>
+          </div>
+          {pendingOnly && !data.plans.some((p) => active(p) === "待审批") && <p>暂无待审批申请。</p>}
           {!data.plans.length && <p>还没有保存的方案。</p>}
-          {data.plans.map((p) => (
-            <details key={p.id}>
-              <summary>
-                {p.projectName}　{p.member}　{p.roleName} · V{p.number}　{active(p)}
-              </summary>
-              <p>
-                {p.actor} 创建于 {date(p.at)}　截止 {date(p.expiresAt)}
-              </p>
-              <p>
-                {p.reason}　·　{names(p.actions)}　·　{p.keys.join("、")}
-              </p>
-              {active(p) === "试算中" && <Rows rows={p.rows} />}
-              {p.revokedAt ? (
+          {data.plans
+            .filter((p) => !pendingOnly || active(p) === "待审批")
+            .map((p) => (
+              <details key={p.id}>
+                <summary>
+                  {p.projectName}　{p.member}　{p.roleName} · V{p.number}　{active(p)}
+                </summary>
                 <p>
-                  {p.revokedBy} 于 {date(p.revokedAt)} 撤销　{p.revocationReason}
+                  {p.actor} 创建于 {date(p.at)}　截止 {date(p.expiresAt)}
                 </p>
-              ) : revoke === p.id ? (
-                <div className="org-actions">
-                  <input
-                    placeholder="撤销原因"
-                    maxLength={200}
-                    value={reason}
-                    onChange={(e) => setReason(e.target.value)}
-                  />
-                  <button disabled={busy} onClick={() => setRevoke("")}>
-                    取消
-                  </button>
-                  <button disabled={busy || !reason.trim()} onClick={() => run("revoke")}>
-                    确认撤销
-                  </button>
-                </div>
-              ) : (
-                <button
-                  disabled={busy || !!proposal}
-                  onClick={() => {
-                    setRevoke(p.id);
-                    setReason("");
-                  }}
-                >
-                  撤销方案
-                </button>
-              )}
-            </details>
-          ))}
+                <p>
+                  {p.reason}　·　{names(p.actions)}　·　{p.keys.join("、")}
+                </p>
+                {p.actions.some((a) => a === "cost" || a === "profit") && (
+                  <p className="org-caution">涉及敏感财务权限</p>
+                )}
+                {p.reviewedAt && (
+                  <p>
+                    {p.reviewedBy} 于 {date(p.reviewedAt)} {p.decision === "approved" ? "通过" : "驳回"}　
+                    {p.reviewReason}
+                  </p>
+                )}
+                {!p.decision && <p>历史试算方案，沿用原记录。</p>}
+                {["试算中", "待审批"].includes(active(p)) && <Rows rows={p.rows} />}
+                {data.manager && active(p) === "待审批" && !p.canReview && (
+                  <p>申请人和受益人须回避，请由其他用户管理员审批。</p>
+                )}
+                {p.revokedAt ? (
+                  <p>
+                    {p.revokedBy} 于 {date(p.revokedAt)} {p.decision === "pending" ? "撤回" : "撤销"}　
+                    {p.revocationReason}
+                  </p>
+                ) : target === p.id ? (
+                  <div className="org-actions">
+                    <input
+                      placeholder={decision === "revoke" ? "取消原因" : "审批意见"}
+                      maxLength={200}
+                      value={reason}
+                      onChange={(e) => setReason(e.target.value)}
+                    />
+                    <button disabled={busy} onClick={() => setTarget("")}>
+                      取消
+                    </button>
+                    <button
+                      disabled={
+                        busy ||
+                        !!proposal ||
+                        !reason.trim() ||
+                        (decision !== "revoke" && active(p) !== "待审批")
+                      }
+                      onClick={() => run(decision)}
+                    >
+                      确认
+                      {decision === "approve"
+                        ? "通过试算"
+                        : decision === "reject"
+                          ? "驳回"
+                          : p.decision === "pending"
+                            ? "撤回"
+                            : "撤销"}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="org-actions">
+                    {(["approve", "reject", "revoke"] as const)
+                      .filter((a) => (a === "revoke" ? p.canRevoke : p.canReview && active(p) === "待审批"))
+                      .map((a) => (
+                        <button
+                          key={a}
+                          className={a === "approve" ? "primary" : ""}
+                          disabled={
+                            busy || !!proposal || (a === "approve" && p.rows.some((r) => r.blocked.length))
+                          }
+                          onClick={() => {
+                            choose(a);
+                            setTarget(p.id);
+                            setReason("");
+                          }}
+                        >
+                          {a === "approve"
+                            ? "通过试算"
+                            : a === "reject"
+                              ? "驳回"
+                              : p.decision === "pending"
+                                ? "撤回申请"
+                                : "撤销方案"}
+                        </button>
+                      ))}
+                  </div>
+                )}
+              </details>
+            ))}
         </>
       )}
     </section>

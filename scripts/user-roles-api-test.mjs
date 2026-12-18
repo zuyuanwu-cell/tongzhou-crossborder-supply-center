@@ -208,8 +208,60 @@ try {
   );
   assert.equal(versions[2].source, 1);
   const beforeRead = readFileSync(join(cacheDir, "users.json"), "utf8");
-  assert.equal((await jsonRequest("/api/role-versions?id=role-direct", { token })).payload.versions.length, 1);
+  assert.equal(
+    (await jsonRequest("/api/role-versions?id=role-direct", { token })).payload.versions.length,
+    1,
+  );
   assert.equal((await jsonRequest(projects, { token })).response.status, 200);
+  assert.equal(readFileSync(join(cacheDir, "users.json"), "utf8"), beforeRead);
+
+  // Leadership alone never grants access to organization administration or other teams.
+  const capability = () => jsonRequest(projects + "?capability=1", { token: memberToken });
+  assert.equal((await capability()).payload.leads, false);
+  const appointment = (leaderId) =>
+    writeFileSync(
+      join(cacheDir, "organization.json"),
+      JSON.stringify({
+        schema: 1,
+        history: [],
+        nodes: [
+          {
+            id: "mine",
+            name: "本组",
+            kind: "project",
+            status: "active",
+            leaderId,
+            memberIds: [userId],
+            sourceKeys: [],
+          },
+          {
+            id: "other",
+            name: "他组",
+            kind: "project",
+            status: "active",
+            leaderId: "missing",
+            memberIds: [],
+            sourceKeys: [],
+          },
+        ],
+      }),
+    );
+  appointment(userId);
+  assert.equal((await capability()).payload.leads, true);
+  const limited = (await jsonRequest(projects, { token: memberToken })).payload;
+  assert.equal(limited.manager, false);
+  assert.deepEqual(
+    limited.projects.map((p) => p.id),
+    ["mine"],
+  );
+  for (const path of [url, "/api/users", "/api/organization"]) {
+    assert.equal(
+      (await jsonRequest(path, { token: memberToken })).response.status,
+      path === "/api/users" ? 401 : 403,
+    );
+  }
+  appointment("missing");
+  assert.equal((await jsonRequest(projects, { token: memberToken })).response.status, 403);
   assert.equal(readFileSync(join(cacheDir, "users.json"), "utf8"), beforeRead);
 
   const assignedDelete = await jsonRequest(`/api/roles/${encodeURIComponent(roleId)}`, {

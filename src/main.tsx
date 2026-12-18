@@ -1,5 +1,5 @@
 import { RoleVersions } from "./RoleVersions";
-import { ProjectPermissions } from "./ProjectPermissions";
+import { ProjectPermissions, LeaderRequests } from "./ProjectPermissions";
 import { AccessInspector, RoleImpact } from "./AccessReview";
 import { reviewRole, type RoleReview } from "./api";
 import { DirectoryPanel } from "./DirectoryPanel";
@@ -2116,6 +2116,7 @@ function App() {
                     {translate(currentLocale, syncing ? "同步中" : "同步产品数据")}
                   </button>
                 ) : null}
+                {currentUser.role === "direct" && !hasUserPermission(currentUser, "users") && <LeaderRequests key={currentUser.id} />}
                 <button className="account-button" onClick={handleLogout} aria-label={`${translate(currentLocale, "退出")} ${currentUser.displayName || currentUser.roleLabel}`}>
                   <span className="account-avatar" aria-hidden="true">
                     {String(currentUser.displayName || currentUser.username || currentUser.roleLabel || "用").slice(0, 1).toUpperCase()}

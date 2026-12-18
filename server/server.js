@@ -12910,7 +12910,8 @@ const server = http.createServer(async (req, res) => {
     if (["/api/role-versions", "/api/project-permissions"].includes(url.pathname) && ["GET", "POST"].includes(req.method)) {
       const command = req.method === "POST" ? await parseRequestBody(req, 128 * 1024) : undefined;
       const auth = getAuth(req);
-      if (!hasPermission(auth, "users")) {
+      const manager = hasPermission(auth, "users");
+      if (!manager && (url.pathname !== "/api/project-permissions" || auth.role !== "direct")) {
         sendJson(res, auth.role === "guest" ? 401 : 403, { ok: false, message: "需要用户管理权限。" });
         return;
       }
@@ -12920,9 +12921,19 @@ const server = http.createServer(async (req, res) => {
       } else {
         const settings = cachedOrderAnalysisSettings;
         const org = organization({ cacheDir, users: cachedUsers.users, settings, teams: [] });
+        const actorId = auth.user.id;
+        const leads = org.nodes.some(n => n.kind === "project" && n.status === "active" && n.leaderId === actorId);
+        if (req.method === "GET" && url.searchParams.get("capability") === "1") {
+          sendJson(res, 200, { leads });
+          return;
+        }
+        if (!manager && !leads) {
+          sendJson(res, 403, { ok: false, message: "仅当前项目主负责人或用户管理员可访问。" });
+          return;
+        }
         const result = projectPermissions({
           cacheDir, cache: cachedUsers, org, settings, daily: shopDailyPermissions, command,
-          actor: auth.user.username || auth.user.id,
+          manager, actorId, actor: auth.user.username || auth.user.id,
         });
         sendJson(res, 200, result);
       }
