@@ -5296,7 +5296,12 @@ function normalizedReturnLedgerFacts(orders, timezone) {
 
 function materializeInventoryLedgerDate(bizDate, timezone = inventorySnapshotTimezone) {
   const openingDate = addBusinessDays(bizDate, -1);
-  const sourceSnapshots = (cachedInventorySnapshots.snapshots || []).filter((snapshot) => [openingDate, bizDate].includes(String(snapshot.date || "")));
+  // An immutable opening snapshot can still include a warehouse retired today.
+  const activeIds = new Set(warehouseConnections
+    .filter((w) => w.status !== "已停用" && !excludedWarehouses.has(w.id))
+    .map((w) => w.id));
+  const sourceSnapshots = scopedInventorySnapshots(directAuth, activeIds,
+    (cachedInventorySnapshots.snapshots || []).filter((snapshot) => [openingDate, bizDate].includes(String(snapshot.date || ""))));
   const closingSnapshot = sourceSnapshots.find((snapshot) => snapshot.date === bizDate) || null;
   const valuationPayload = closingSnapshot ? buildInventoryValuePayload({
     snapshots: [closingSnapshot],
@@ -5324,6 +5329,7 @@ function materializeInventoryLedgerDate(bizDate, timezone = inventorySnapshotTim
   const ledger = buildInventoryDailyLedger({
     bizDate,
     timezone,
+    allowedWarehouseIds: activeIds,
     snapshots: sourceSnapshots,
     outboundOrders: inventoryLedgerStore.listOrders({ warehouseIds, from: bizDate, to: bizDate }),
     inboundReceipts: stockupFacts.inboundReceipts || [],

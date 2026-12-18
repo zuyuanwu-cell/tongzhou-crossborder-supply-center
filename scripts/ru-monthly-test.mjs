@@ -7,6 +7,7 @@ import pg from "pg";
 import { createRuMonthly } from "../server/ru-warehouse-monthly.js";
 import { selfIds,retiredId,scopeEvidence,validateBusinessBinding,allowedWarehouse } from "../server/ru-warehouse-scope.js";
 import { publishOrderSnapshot } from "../server/order-snapshot-file.js";
+import { buildInventoryDailyLedger } from "../server/inventory-daily-ledger.js";
 const port=Number(process.argv[2]);
 assert.ok(port>10000 && port<65536);
 const url="postgres://postgres@127.0.0.1:"+port+"/ru_monthly_test";
@@ -31,6 +32,26 @@ try{
   assert.equal((await db.query("SELECT * FROM warehouse_orders")).rowCount,5);
   await db.query(sql("ru-retire"));
   assert.equal((await db.query("SELECT has_table_privilege('tz_ledger_runtime','ru_ops.retired_ledger','SELECT') AS allowed")).rows[0].allowed,false);
+  await db.query("INSERT INTO inventory_daily_ledger VALUES ($1),($2)",[retiredId,a]);
+  await db.query(sql("ru-archive-carryover"));
+  await db.query(sql("ru-archive-carryover"));
+  assert.deepEqual((await db.query("SELECT warehouse_id FROM inventory_daily_ledger")).rows,[{warehouse_id:a}]);
+  assert.equal((await db.query("SELECT * FROM ru_ops.retired_carryover")).rowCount,1);
+  assert.equal((await db.query("SELECT * FROM ru_ops.retired_ledger")).rowCount,1);
+  assert.equal((await db.query("SELECT has_table_privilege('tz_ledger_runtime','ru_ops.retired_carryover','SELECT') AS allowed")).rows[0].allowed,false);
+  const previous = [{warehouseId:a,sku:"A",availableQty:4},{warehouseId:retiredId,sku:"A",availableQty:500}];
+  const facts = {
+    bizDate:"2026-12-18",
+    snapshots:[{date:"2026-12-17",rows:previous},{date:"2026-12-18",rows:[{warehouseId:b,sku:"B",availableQty:2}]}],
+    returnFacts:[{warehouseId:retiredId,sku:"Z",restockedQty:3,dispositionDate:"2026-12-18"}],
+    inboundReceipts:[{destinationWarehouseId:"customer",sku:"Y",shelvedQty:1,arrivedAt:"2026-12-18 10:00:00"}],
+    inventoryMovements:[{warehouseId:retiredId,sku:"T",type:"transfer_in",quantity:8,occurredAt:"2026-12-18 09:00:00"}],
+  };
+  assert.equal(buildInventoryDailyLedger(facts).rows.length,6);
+  const active = buildInventoryDailyLedger({...facts,allowedWarehouseIds:new Set([a,b])});
+  assert.deepEqual(active.rows.map(r=>[r.warehouseId,r.openingQty,r.closingQty]),[[a,4,0],[b,0,2]]);
+  assert.equal(buildInventoryDailyLedger({...facts,allowedWarehouseIds:new Set()}).rows.length,0);
+  assert.equal(previous.length,2);
   const auth=(permissions,scopes={})=>({role:"direct",user:{id:"t",role:"direct",rolePermissions:permissions,dataScopes:scopes}});
   const admin={role:"admin",user:{id:"test-admin",role:"admin"}};
   const viewer=auth(["ru_monthly"]),manager=auth(["ru_monthly","ru_monthly_manage"]),finance=auth(["ru_monthly","ru_monthly_receive"]);

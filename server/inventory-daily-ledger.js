@@ -105,6 +105,7 @@ export function inventoryMovementsFromDailyLedger(rows = []) {
 export function buildInventoryDailyLedger({
   bizDate,
   timezone = "Asia/Shanghai",
+  allowedWarehouseIds = null,
   snapshots = [],
   outboundOrders = [],
   inboundReceipts = [],
@@ -156,7 +157,9 @@ export function buildInventoryDailyLedger({
     ...(!ordersComplete ? ["orders_incomplete"] : []),
     ...(!movementsComplete ? ["movements_incomplete"] : []),
   ];
-  const ledgerRows = [...rows.values()].map((row) => {
+  // Receipts, returns and transfers can independently introduce warehouse keys.
+  const inScope = (row) => allowedWarehouseIds === null || allowedWarehouseIds.has(row.warehouseId);
+  const ledgerRows = [...rows.values()].filter(inScope).map((row) => {
     const valuation = valuationByKey.get(row.key) || null;
     const expectedClosingQty = round(
       row.openingQty + row.inboundQty + row.returnRestockQty + row.transferInQty
