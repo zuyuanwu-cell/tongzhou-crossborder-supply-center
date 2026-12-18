@@ -1,3 +1,5 @@
+import { observeApi, monitorLoop } from "./api-latency.js";
+import { sanitizeActionLogDetails } from "./action-events.js";
 import http from "node:http";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeIpAddress } from "./client-ip.js";
@@ -47,7 +49,7 @@ import { corsHeaders, encodeJsonResponseAsync } from "./http-response.js";
 import { createMovementRiskCache } from "./movement-risk-cache.js";
 import { createRequestTiming } from "./request-timing.js";
 import { initLoginAuditStore } from "./login-audit-db.js";
-import { drainStores, storageStatus } from "./storage-projection.js";
+import { drainStores, storageStatus, storageUrl } from "./storage-projection.js";
 import { flushAllPersistSchedulers, persistSchedulerStatus, setPersistBlockReporter } from "./sqljs-persist-scheduler.js";
 import { buildStockupPayload } from "./stockup-center.js";
 import { buildStockupWarningLinkMarkdown, buildWecomImageBody, summarizeStockupWarningDeliveries } from "./stockup-warning-report.js";
@@ -422,7 +424,7 @@ let cachedWarehouseInfo = loadJsonCache(warehouseInfoCachePath) || buildWarehous
 let cachedQuickNav = loadJsonCache(quickNavCachePath) || buildQuickNavPayload([]);
 let cachedAiConfig = loadJsonCache(aiConfigCachePath) || buildAiConfig({});
 let cachedWecomNotifications = loadJsonCache(wecomNotificationCachePath) || buildWecomNotificationPayload({});
-let cachedActionLog = normalizeActionLog(loadJsonCache(actionLogCachePath));
+let cachedActionLog = normalizeActionLog(storageUrl("audit", resolve(cacheDir, "audit.sqlite")) ? {} : loadJsonCache(actionLogCachePath));
 let cachedDistributorApplications = normalizeDistributorApplications(loadJsonCache(distributorApplicationsPath));
 let cachedProductionMaterials = loadJsonCache(productionMaterialCachePath) || emptyProductionMaterialPayload("empty");
 let cachedOutsourcingOrders = attachProductionMaterialProgress(
@@ -656,6 +658,7 @@ const catalogShareApi = createCatalogShareApi({
   secure: isProductionRuntime,
   serveImage: (req, res, url, authorize) => privateCatalogImages.servePrivate(req, res, url, authorize, { thumbnail: true }),
 });
+if (loginAudit.actions) cachedActionLog = loginAudit.actions.list();
 if (loginAudit.importedIds.length) {
   const imported = new Set(loginAudit.importedIds);
   cachedActionLog.entries = cachedActionLog.entries.filter(entry => !imported.has(entry.id));
@@ -1341,21 +1344,6 @@ function normalizeDistributorApplications(input = {}) {
   };
 }
 
-function sanitizeActionLogDetails(value, depth = 0) {
-  if (depth > 3) return undefined;
-  if (Array.isArray(value)) {
-    return value.slice(0, 20).map((item) => sanitizeActionLogDetails(item, depth + 1));
-  }
-  if (!value || typeof value !== "object") return value;
-  const blocked = /password|secret|token|webhook|credential|authorization|api[-_]?key|app[-_]?key|access[-_]?key/i;
-  return Object.fromEntries(
-    Object.entries(value)
-      .filter(([key]) => !blocked.test(key))
-      .map(([key, entry]) => [key, sanitizeActionLogDetails(entry, depth + 1)])
-      .filter(([, entry]) => entry !== undefined),
-  );
-}
-
 function normalizeActionLog(input = {}) {
   const entries = Array.isArray(input?.entries) ? input.entries : [];
   return {
@@ -1395,6 +1383,14 @@ function appendActionLog(auth, action, targetType, targetName, details = {}) {
     clientIp: actionLogRequest.getStore()?.clientIp || "",
     details: sanitizeActionLogDetails(details),
   };
+  if (loginAudit.actions) {
+    loginAudit.actions.append(entry);
+    cachedActionLog.entries.unshift(entry);
+    if (cachedActionLog.entries.length > 5000) cachedActionLog.entries.length = 5000;
+    cachedActionLog.updatedAt = now;
+    cachedActionLog.total++;
+    return entry;
+  }
   cachedActionLog = normalizeActionLog({
     updatedAt: now,
     entries: [entry, ...(cachedActionLog.entries || [])],
@@ -4646,7 +4642,7 @@ function reconciliationWarehouseAllowed(item, allowedWarehouseIds) {
   return allowedWarehouseIds.has(String(item?.warehouseId || item?.destinationWarehouseId || "").trim());
 }
 
-function overseasReconciliationPayload(auth, input = {}) {
+async function overseasReconciliationPayload(auth, input = {}) {
   const cacheKey = derivedResponseKey(`overseas-reconciliation:${JSON.stringify(input)}`, auth);
   const cached = cachedDerivedResponse(cacheKey);
   if (cached) return cached;
@@ -4718,11 +4714,12 @@ function overseasReconciliationPayload(auth, input = {}) {
   const auditedMonth = completeCalendarMonth && timezone === openingSnapshotTimezone
     ? useReviewedOutbound(monthlyWarehouseEvidence(warehouseEvidenceStore, month), annualWarehouseReview, month) : null;
   const auditedIds = new Set(Object.keys(auditedMonth?.warehouses || {}).filter((id) => allowedWarehouseIds.has(id)));
-  const dailyLedgerRows = !auditedIds.size && dailyLedgerCoversComparison ? inventoryLedgerStore.listDailyLedger({
+  const dailyLedgerRows = !auditedIds.size && dailyLedgerCoversComparison ? (await inventoryLedgerStore.readDailyLedger({
+    warehouseIds: [...allowedWarehouseIds],
     from: ranges.previous.from,
     to: ranges.current.to,
     timezone,
-  }).filter((row) => reconciliationWarehouseAllowed(row, allowedWarehouseIds) && reconciliationSkuAllowed(row, scopes)) : [];
+  })).filter((row) => reconciliationWarehouseAllowed(row, allowedWarehouseIds) && reconciliationSkuAllowed(row, scopes)) : [];
   markTiming("dailyLedger");
   // The synchronized order snapshot is already decoded and kept in memory for
   // analytics. Reusing it here avoids asking sql.js to materialize and JSON.parse
@@ -5083,7 +5080,7 @@ async function refreshOverseasReconciliationReturns(auth, input = {}, { buildPay
     attemptedAt: cachedOverseasInventoryReconciliation.updatedAt,
   };
   if (!buildPayload) return refresh;
-  return { ...overseasReconciliationPayload(auth, input), refresh };
+  return { ...(await overseasReconciliationPayload(auth, input)), refresh };
 }
 
 function reconciliationReturnFactExists(factId) {
@@ -5724,7 +5721,7 @@ function scopedInventorySnapshots(auth = directAuth, activeWarehouseIds = null, 
   return snapshots.map(projectSnapshot);
 }
 
-function inventoryValuePayload(filters, auth = directAuth) {
+function inventoryValuePayload(filters, auth = directAuth, useDatabase = false) {
   const cacheKey = derivedResponseKey(`inventory-value:${JSON.stringify(filters || {})}`, auth);
   const cached = cachedDerivedResponse(cacheKey);
   if (cached) return cached;
@@ -5742,50 +5739,56 @@ function inventoryValuePayload(filters, auth = directAuth) {
   const ledgerDates = inventoryLedgerStore.listDailyLedgerDates({ from: ledgerFrom, timezone: inventorySnapshotTimezone, warehouseIds: selectedIds });
   const dates = latestSnapshotsByPeriod([...new Set([...archived.keys(), ...ledgerDates])].map((date) => ({ date })), period)
     .slice(-24).map(({ snapshot }) => snapshot.date);
-  const ledgerRows = dates.length && selectedIds.length
-    ? inventoryLedgerStore.listDailyLedger({ dates, warehouseIds: selectedIds, timezone: inventorySnapshotTimezone })
-    .map((row) => ({ ...row, country: countryByWarehouseId.get(row.warehouseId) || "" }))
-    .filter((row) => activeWarehouseIds.has(String(row.warehouseId || "")) && isWithinDataScope(row, scopes)) : [];
-  const ledgerSnapshotsByDate = new Map();
-  for (const row of ledgerRows) {
-    const snapshot = ledgerSnapshotsByDate.get(row.bizDate) || { date: row.bizDate, capturedAt: row.updatedAt || "", rows: [] };
-    snapshot.rows.push({
-      warehouseId: row.warehouseId,
-      warehouseName: row.warehouseName,
-      country: row.country,
-      sku: row.sku,
-      productName: row.productName,
-      availableQty: row.closingQty,
-      lockedQty: 0,
-      waitInQty: 0,
-      inTransitQty: row.inTransitQty,
-      faultyQty: row.faultyQty,
-      temporaryQty: row.temporaryQty,
-      totalQty: row.closingQty,
-      materializedValuation: true,
-      unitCostCny: row.unitCostCny,
-      costBasis: row.costBasis,
-      costEffectiveDate: row.costEffectiveDate,
-      rateEffectiveDate: row.rateEffectiveDate,
-      dataFlags: row.dataFlags,
-    });
-    if (String(row.updatedAt || "") > snapshot.capturedAt) snapshot.capturedAt = row.updatedAt;
-    ledgerSnapshotsByDate.set(row.bizDate, snapshot);
+  const query = { dates, warehouseIds: selectedIds, timezone: inventorySnapshotTimezone };
+  if (!dates.length || !selectedIds.length) return build([]);
+  // The synchronous agent index still uses the local projection.
+  return useDatabase ? inventoryLedgerStore.readDailyLedger(query).then(build) : build(inventoryLedgerStore.listDailyLedger(query));
+
+  function build(sourceRows) {
+    const ledgerRows = sourceRows
+      .map((row) => ({ ...row, country: countryByWarehouseId.get(row.warehouseId) || "" }))
+      .filter((row) => activeWarehouseIds.has(String(row.warehouseId || "")) && isWithinDataScope(row, scopes));
+    const ledgerSnapshotsByDate = new Map();
+    for (const row of ledgerRows) {
+      const snapshot = ledgerSnapshotsByDate.get(row.bizDate) || { date: row.bizDate, capturedAt: row.updatedAt || "", rows: [] };
+      snapshot.rows.push({
+        warehouseId: row.warehouseId,
+        warehouseName: row.warehouseName,
+        country: row.country,
+        sku: row.sku,
+        productName: row.productName,
+        availableQty: row.closingQty,
+        lockedQty: 0,
+        waitInQty: 0,
+        inTransitQty: row.inTransitQty,
+        faultyQty: row.faultyQty,
+        temporaryQty: row.temporaryQty,
+        totalQty: row.closingQty,
+        materializedValuation: true,
+        unitCostCny: row.unitCostCny,
+        costBasis: row.costBasis,
+        costEffectiveDate: row.costEffectiveDate,
+        rateEffectiveDate: row.rateEffectiveDate,
+        dataFlags: row.dataFlags,
+      });
+      if (String(row.updatedAt || "") > snapshot.capturedAt) snapshot.capturedAt = row.updatedAt;
+      ledgerSnapshotsByDate.set(row.bizDate, snapshot);
+    }
+    const rawSnapshots = dates.map((date) => archived.get(date) || { date, rows: [] });
+    const valueSnapshotsByDate = new Map(scopedInventorySnapshots(auth, new Set(selectedIds), rawSnapshots)
+      .map((snapshot) => [String(snapshot.date || ""), snapshot]));
+    for (const [date, snapshot] of ledgerSnapshotsByDate) valueSnapshotsByDate.set(date, snapshot);
+    const valueSnapshots = [...valueSnapshotsByDate.values()].sort((left, right) => String(left.date || "").localeCompare(String(right.date || "")));
+    return cacheDerivedResponse(cacheKey, buildInventoryValuePayload({
+      snapshots: valueSnapshots,
+      products: cachedProducts,
+      supplementalCosts: performanceAnalyticsStore.listSupplementalProductCosts(),
+      exchangeRates: performanceAnalyticsStore.listExchangeRates(),
+      warehouseOptions,
+      filters,
+      manageCosts: hasPermission(auth, "inventory_value_manage"),
+    }));
   }
-  const rawSnapshots = dates.map((date) => archived.get(date) || { date, rows: [] });
-  const valueSnapshotsByDate = new Map(scopedInventorySnapshots(auth, new Set(selectedIds), rawSnapshots)
-    .map((snapshot) => [String(snapshot.date || ""), snapshot]));
-  for (const [date, snapshot] of ledgerSnapshotsByDate) valueSnapshotsByDate.set(date, snapshot);
-  const valueSnapshots = [...valueSnapshotsByDate.values()].sort((left, right) => String(left.date || "").localeCompare(String(right.date || "")));
-  return cacheDerivedResponse(cacheKey, buildInventoryValuePayload({
-    snapshots: valueSnapshots,
-    products: cachedProducts,
-    supplementalCosts: performanceAnalyticsStore.listSupplementalProductCosts(),
-    exchangeRates: performanceAnalyticsStore.listExchangeRates(),
-    warehouseOptions,
-    filters,
-    manageCosts: hasPermission(auth, "inventory_value_manage"),
-  }));
 }
 
 function csvCell(value) {
@@ -5986,7 +5989,7 @@ function movementOrderCoverageDaysByWarehouse() {
   return coverage;
 }
 
-function movementComparisonPayload(params = {}, auth = directAuth) {
+async function movementComparisonPayload(params = {}, auth = directAuth) {
   const user = auth?.user || directAuth.user;
   const timezone = safeTimezone(params.timezone, movementHistoryTimezone);
   const anchorDate = params.anchorDate || dateKeyInTimezone(new Date(), timezone);
@@ -6003,11 +6006,11 @@ function movementComparisonPayload(params = {}, auth = directAuth) {
     .filter(Boolean)
     .map((snapshot) => ({ ...snapshot, rows: filterMovementHistoryRows(snapshot.rows || [], {}, user) }));
   const scopes = normalizeDataScopes(user.dataScopes);
-  const orders = inventoryLedgerStore.listOrders({
+  const orders = (await inventoryLedgerStore.readOrders({
     warehouseIds: scopes.warehouseIds,
     from: ranges.previous.from,
     to: ranges.current.to,
-  }).filter((order) => {
+  })).filter((order) => {
     if (scopes.warehouseIds.length && !scopes.warehouseIds.includes(String(order.warehouseId || ""))) return false;
     return isWithinDataScope(order, scopes);
   });
@@ -6786,7 +6789,8 @@ function performanceMaterializationContext(exchangeRates, packagingFeeRules, mia
   return { dataVersion, miaoshouSyncState };
 }
 
-function runPerformanceMaterializationWorker(workerData, onStage) {
+async function runPerformanceMaterializationWorker(workerData, onStage) {
+  await performanceAnalyticsStore.flush();
   return new Promise((resolveWorker, rejectWorker) => {
     const worker = new Worker(new URL("./performance-materialization-worker.js", import.meta.url), { workerData });
     let settled = false;
@@ -10581,13 +10585,14 @@ if (warehouseConnectionBindingMigration.changed) {
   console.info(`[warehouse-binding] normalized ${warehouseConnectionBindingMigration.changedCount} stored warehouse connections`);
 }
 
+monitorLoop();
 const server = http.createServer((req, res) => {
   const { clientIp } = loginAudit.requestIp(req);
   const audit = { clientIp };
   const clearAudit = () => { audit.clientIp = ""; };
   res.once("finish", clearAudit);
   res.once("close", clearAudit);
-  return actionLogRequest.run(audit, () => handleRequest(req, res));
+  return observeApi(req, res, () => actionLogRequest.run(audit, () => handleRequest(req, res)));
 });
 
 async function handleRequest(req, res) {
@@ -11374,7 +11379,7 @@ async function handleRequest(req, res) {
       }
       try {
         const { view, ...filters } = Object.fromEntries(url.searchParams.entries());
-        const result = overseasReconciliationPayload(auth, filters);
+        const result = await overseasReconciliationPayload(auth, filters);
         if (view === "quality") {
           const warehouses = result.warehouses.filter(row => !filters.warehouseId || row.warehouseId === filters.warehouseId);
           const items = [];
@@ -13072,7 +13077,9 @@ async function handleRequest(req, res) {
         return;
       }
       res.setHeader("Cache-Control", "no-store");
-      sendJson(res, 200, publicActionLog());
+      const filters = Object.fromEntries(url.searchParams);
+      sendJson(res, 200, loginAudit.actions && Object.keys(filters).length
+        ? loginAudit.actions.list(filters) : publicActionLog());
       return;
     }
 
@@ -14817,12 +14824,12 @@ async function handleRequest(req, res) {
         sendJson(res, 403, { ok: false, message: "当前账号没有仓库货值查看权限。" });
         return;
       }
-      const payload = inventoryValuePayload({
+      const payload = await inventoryValuePayload({
         period: url.searchParams.get("period") || "day",
         warehouseId: url.searchParams.get("warehouseId") || "",
         country: url.searchParams.get("country") || "",
         keyword: url.searchParams.get("keyword") || "",
-      }, auth);
+      }, auth, true);
       const view = url.searchParams.get("view");
       if (view === "summary") {
         sendJson(res, 200, { ...payload, rows: [], missingCostTotal: payload.missingCosts.length, missingCosts: payload.missingCosts.slice(0, 6) });
@@ -14847,13 +14854,14 @@ async function handleRequest(req, res) {
       }
       const scopes = normalizeDataScopes(auth.user?.dataScopes);
       const requestedWarehouseId = url.searchParams.get("warehouseId") || "";
-      const rows = inventoryLedgerStore.listDailyLedger({
+      const rows = (await inventoryLedgerStore.readDailyLedger({
+        warehouseIds: scopes.warehouseIds,
         from: url.searchParams.get("from") || "",
         to: url.searchParams.get("to") || "",
         warehouseId: requestedWarehouseId,
         sku: url.searchParams.get("sku") || "",
         timezone: url.searchParams.get("timezone") || "",
-      }).filter((row) => {
+      })).filter((row) => {
         if (scopes.warehouseIds.length && !scopes.warehouseIds.includes(row.warehouseId)) return false;
         return isWithinDataScope(row, scopes);
       });
@@ -15027,7 +15035,7 @@ async function handleRequest(req, res) {
         return;
       }
       try {
-        sendJson(res, 200, movementComparisonPayload({
+        sendJson(res, 200, await movementComparisonPayload({
           period: url.searchParams.get("period") || "month",
           anchorDate: url.searchParams.get("anchorDate") || "",
           from: url.searchParams.get("from") || "",
@@ -16551,7 +16559,7 @@ async function handleRequest(req, res) {
       res.writeHead(200, {
         "Content-Type": "text/csv; charset=utf-8",
         "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(`shop-directory-${new Date().toISOString().slice(0, 10)}.csv`)}`,
-        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Origin": corsAllowedOrigin,
       });
       res.end(csv);
       return;

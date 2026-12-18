@@ -9,7 +9,7 @@ mountpoint -q /data
 exec 9>"$root/.rehearse.lock"
 flock -n 9
 for key in "$@"; do
-  case "$key" in hermes|chain|ledger) ;; *) exit 2;; esac
+  case "$key" in hermes|chain|ledger|audit|bridge|daily|performance) ;; *) exit 2;; esac
   test "$(df -Pk /|awk 'NR==2{print $4}')" -gt 3660000
   src="tz_$key"
   testname=tz_drill_$(date +%s)_$$

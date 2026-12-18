@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { openRowStore } from "./storage-projection.js";
+import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import initSqlJs from "sql.js";
 import { acquireSqlJsWriterLock, persistSqlJsDatabaseAtomically } from "./sqljs-durable-store.js";
@@ -20,45 +21,8 @@ export async function initCollaborationBridgeStore(dbPath) {
   const SQL = await initSqlJs();
   mkdirSync(dirname(dbPath), { recursive: true });
   const releaseWriterLock = acquireSqlJsWriterLock(dbPath);
-  const db = existsSync(dbPath) ? new SQL.Database(readFileSync(dbPath)) : new SQL.Database();
-  db.run(`
-    PRAGMA foreign_keys = ON;
-    CREATE TABLE IF NOT EXISTS collaboration_outbox (
-      id TEXT PRIMARY KEY,
-      event_type TEXT NOT NULL,
-      payload_json TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'pending',
-      attempt_count INTEGER NOT NULL DEFAULT 0,
-      next_attempt_at TEXT NOT NULL,
-      last_error TEXT,
-      created_at TEXT NOT NULL,
-      processed_at TEXT
-    );
-    CREATE INDEX IF NOT EXISTS idx_collaboration_outbox_ready
-      ON collaboration_outbox(status, next_attempt_at, created_at);
+  const { db, projection, atomic } = await openRowStore(SQL, dbPath, "bridge").catch(error => { releaseWriterLock(); throw error; });
 
-    CREATE TABLE IF NOT EXISTS collaboration_command_inbox (
-      command_id TEXT PRIMARY KEY,
-      payload_json TEXT NOT NULL,
-      remote_status TEXT NOT NULL,
-      local_status TEXT NOT NULL,
-      result_json TEXT,
-      last_error TEXT,
-      attempt_count INTEGER NOT NULL DEFAULT 0,
-      next_attempt_at TEXT,
-      submitted_at TEXT NOT NULL,
-      received_at TEXT NOT NULL,
-      processed_at TEXT
-    );
-    CREATE INDEX IF NOT EXISTS idx_collaboration_commands_status
-      ON collaboration_command_inbox(local_status, submitted_at);
-
-    CREATE TABLE IF NOT EXISTS collaboration_bridge_state (
-      key TEXT PRIMARY KEY,
-      value TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-  `);
   const commandColumns = new Set(rows(db, "PRAGMA table_info(collaboration_command_inbox)").map((item) => item.name));
   if (!commandColumns.has("attempt_count")) db.run("ALTER TABLE collaboration_command_inbox ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 0");
   if (!commandColumns.has("next_attempt_at")) db.run("ALTER TABLE collaboration_command_inbox ADD COLUMN next_attempt_at TEXT");
@@ -69,25 +33,18 @@ export async function initCollaborationBridgeStore(dbPath) {
   // 合并写盘：5 秒内的多次改动只整库写一次；退出、备份前会立即写完（见 sqljs-persist-scheduler.js）。
   const persistScheduler = createPersistScheduler({ name: "collaboration-bridge", persistNow, delayMs: 5000 });
   function persist() {
-    persistScheduler.request();
+    if (!projection) persistScheduler.request();
   }
 
   function close() {
     try { persistScheduler.flush(); } catch (error) { console.error("[sqljs] flush before close failed", error); }
-    try { db.close(); } finally { releaseWriterLock(); }
+    try { db.close(); return projection?.close(); } finally { releaseWriterLock(); }
   }
 
   function transaction(fn) {
-    db.run("BEGIN TRANSACTION");
-    try {
-      const value = fn();
-      db.run("COMMIT");
-      persist();
-      return value;
-    } catch (error) {
-      db.run("ROLLBACK");
-      throw error;
-    }
+    const value = atomic(fn);
+    persist();
+    return value;
   }
 
   function enqueue({ id, eventType, payload, now }) {
@@ -206,6 +163,6 @@ export async function initCollaborationBridgeStore(dbPath) {
     };
   }
 
-  persistNow();
-  return { flush: () => persistScheduler.flush(), close, command, enqueue, listCommands, markCommand, markCommandRetry, markOutboxRetry, markPublished, readyCommands, readyOutbox, setState, state, status, upsertCommand };
+  if (!projection) persistNow();
+  return { flush: () => projection ? projection.drain() : persistScheduler.flush(), close, command, enqueue, listCommands, markCommand, markCommandRetry, markOutboxRetry, markPublished, readyCommands, readyOutbox, setState, state, status, upsertCommand };
 }

@@ -3,7 +3,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { reconcileMiaoshouPerformance } from "./miaoshou-performance.js";
 import { materializePerformanceFacts, supplementalDependency } from "./performance-analytics.js";
-import { initPerformanceAnalyticsStore } from "./performance-analytics-db.js";
+import { readPerformanceInputs } from "./performance-analytics-db.js";
 import { applyShopDirectoryProfile } from "./shop-directory.js";
 import { createHash } from "node:crypto";
 import { materializeWithPartitions, PARTITION_SCHEMA_VERSION } from "./performance-partitions.js";
@@ -13,7 +13,6 @@ async function run() {
   const onStage = stage => {
     if (workerData.reportProgress) parentPort.postMessage({ stage });
   };
-  const store = await initPerformanceAnalyticsStore(workerData.dbPath);
   let orderSnapshot = null;
   if (workerData.orderCachePath && existsSync(workerData.orderCachePath)) {
     try {
@@ -22,13 +21,13 @@ async function run() {
       orderSnapshot = null;
     }
   }
+  const { facts: fallbackFacts, ...miaoshouSnapshot } = await readPerformanceInputs(workerData.dbPath, !Array.isArray(orderSnapshot?.orders));
   const sourceFacts = Array.isArray(orderSnapshot?.orders)
     ? orderSnapshot.orders
-    : store.listSalesFacts();
+    : fallbackFacts;
   const sourceSyncedAt = String(orderSnapshot?.syncedAt || workerData.sourceSyncedAt || "");
   const facts = sourceFacts
     .map((fact) => applyShopDirectoryProfile(fact, workerData.shopDirectory || {}));
-  const miaoshouSnapshot = store.listMiaoshouPerformance();
   onStage("核对交易来源");
   const hybrid = reconcileMiaoshouPerformance({
     facts,
@@ -109,7 +108,6 @@ async function run() {
     rebuiltPartitionKeys: partitioned.rebuiltKeys,
     removedPartitionKeys: partitioned.removedKeys,
   });
-  store.close?.();
 }
 
 run().catch((error) => {

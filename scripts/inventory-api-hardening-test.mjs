@@ -22,7 +22,7 @@ assert.equal(serverSource.includes("minutes < 23 * 60 + 50"), true, "daily inven
 assert.equal(serverSource.includes('refreshWarehouseInventoryForSnapshot("daily_eod", date)'), true, "end-of-day snapshot preserves its business date");
 assert.match(
   serverSource,
-  /const snapshotBoundaryDates = \[[\s\S]{0,500}?\.map\(\(to\) => movementHistoryStore\.getLatestSnapshot\(\{ to, timezone \}, \{ includeRows: true \}\)\)/,
+  /const snapshotBoundaryDates = \[\s*addBusinessDays\(ranges\.previous\.from, -1\),\s*ranges\.previous\.to,\s*addBusinessDays\(ranges\.current\.from, -1\),\s*ranges\.current\.to,\s*\];[\s\S]*?new Map\(snapshotBoundaryDates\s*\.map\(\(to\) => exactInventorySnapshot\(to\) \|\| movementHistoryStore\.getLatestSnapshot\(\{ to, timezone \}, \{ includeRows: true \}\)\)/,
   "overseas reconciliation loads only the four period-boundary snapshots",
 );
 assert.equal(
@@ -42,7 +42,7 @@ assert.equal(
 );
 assert.match(
   serverSource,
-  /const dailyLedgerCoversComparison = allowedWarehouseIds\.size > 0[\s\S]{0,350}?const dailyLedgerRows = dailyLedgerCoversComparison \? inventoryLedgerStore\.listDailyLedger/,
+  /const dailyLedgerCoversComparison = allowedWarehouseIds\.size > 0[\s\S]*?const dailyLedgerRows = !auditedIds\.size && dailyLedgerCoversComparison \? \(await inventoryLedgerStore\.readDailyLedger\(\{\s*warehouseIds: \[\.\.\.allowedWarehouseIds\]/,
   "incomplete ledger coverage is detected before materializing a large comparison window",
 );
 assert.match(

@@ -1,5 +1,6 @@
+import { openRowStore } from "./storage-projection.js";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import initSqlJs from "sql.js";
 import { METRIC_FIELDS, normalizeShopFeeRules } from "./shop-daily-report.js";
@@ -138,85 +139,8 @@ function reviewFromDb(row) {
 export async function initShopDailyReportStore(dbPath) {
   const SQL = await initSqlJs();
   mkdirSync(dirname(dbPath), { recursive: true });
-  const db = existsSync(dbPath) ? new SQL.Database(readFileSync(dbPath)) : new SQL.Database();
-  db.run(`
-    CREATE TABLE IF NOT EXISTS shop_daily_meta (
-      key TEXT PRIMARY KEY,
-      value TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS shop_daily_metrics (
-      shop_key TEXT NOT NULL,
-      metric_date TEXT NOT NULL,
-      shop_name TEXT,
-      country TEXT,
-      platform TEXT,
-      currency TEXT,
-      pay_amount REAL,
-      order_count REAL,
-      impressions REAL,
-      visitors REAL,
-      add_to_cart REAL,
-      review_amount REAL,
-      review_received REAL,
-      review_count REAL,
-      ad_onsite REAL,
-      ad_offsite REAL,
-      product_cost_cny REAL,
-      operation_fee_cny REAL,
-      source TEXT,
-      field_sources TEXT,
-      updated_at TEXT NOT NULL,
-      updated_by TEXT,
-      PRIMARY KEY (shop_key, metric_date)
-    );
-    CREATE INDEX IF NOT EXISTS idx_shop_daily_metrics_date ON shop_daily_metrics (metric_date);
-    CREATE TABLE IF NOT EXISTS shop_daily_channel_metrics (
-      shop_key TEXT NOT NULL,
-      metric_date TEXT NOT NULL,
-      sales_channel TEXT NOT NULL,
-      shop_name TEXT,
-      country TEXT,
-      platform TEXT,
-      currency TEXT,
-      purchase_channel TEXT,
-      timezone TEXT,
-      definition_version TEXT,
-      data_status TEXT,
-      missing_modules TEXT,
-      values_json TEXT NOT NULL,
-      source TEXT,
-      field_sources TEXT,
-      updated_at TEXT NOT NULL,
-      updated_by TEXT,
-      PRIMARY KEY (shop_key, metric_date, sales_channel)
-    );
-    CREATE INDEX IF NOT EXISTS idx_shop_daily_channel_metrics_date ON shop_daily_channel_metrics (metric_date);
-    CREATE TABLE IF NOT EXISTS shop_review_orders (
-      id TEXT PRIMARY KEY,
-      shop_key TEXT NOT NULL,
-      shop_name TEXT,
-      order_date TEXT NOT NULL,
-      order_no TEXT,
-      amount REAL,
-      received_amount REAL,
-      quantity REAL NOT NULL DEFAULT 1,
-      note TEXT,
-      created_at TEXT NOT NULL,
-      created_by TEXT,
-      updated_at TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_shop_review_orders_date ON shop_review_orders (order_date);
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_shop_review_orders_no ON shop_review_orders (shop_key, order_no) WHERE order_no IS NOT NULL AND order_no <> '';
-    CREATE TABLE IF NOT EXISTS shop_daily_import_log (
-      id TEXT PRIMARY KEY,
-      source TEXT,
-      row_count INTEGER NOT NULL DEFAULT 0,
-      date_from TEXT,
-      date_to TEXT,
-      created_at TEXT NOT NULL,
-      created_by TEXT
-    );
-  `);
+  const { db, projection, commit, atomic } = await openRowStore(SQL, dbPath, "daily");
+
   const metricColumns = new Set(all(db, "PRAGMA table_info(shop_daily_metrics)").map((row) => text(row.name)));
   if (!metricColumns.has("field_sources")) db.run("ALTER TABLE shop_daily_metrics ADD COLUMN field_sources TEXT");
   for (const column of ["product_clicks", "confirmed_order_count", "cancelled_order_count", "ad_rebate"]) {
@@ -231,6 +155,7 @@ export async function initShopDailyReportStore(dbPath) {
   let revision = 0;
   function persist() {
     revision++;
+    if (projection) return;
     const temporaryPath = `${dbPath}.tmp`;
     writeFileSync(temporaryPath, Buffer.from(db.export()));
     renameSync(temporaryPath, dbPath);
@@ -257,22 +182,24 @@ export async function initShopDailyReportStore(dbPath) {
   function setFeeRules(rules, updatedBy = "") {
     const now = new Date().toISOString();
     const normalized = normalizeShopFeeRules((Array.isArray(rules) ? rules : []).map((rule) => ({ ...rule, updatedAt: now, updatedBy })));
-    setMeta("feeRules", JSON.stringify(normalized));
+    atomic(() => setMeta("feeRules", JSON.stringify(normalized)));
     persist();
     return normalized;
   }
 
   if (!getMeta("shopeeIdFeeRuleInitialized")) {
-    const rules = getFeeRules();
-    if (!rules.some((rule) => rule.id === "platform:shopee|ID")) {
-      const base = rules.find((rule) => rule.id === "country:ID") || rules.find((rule) => rule.id === "default");
-      setMeta("feeRules", JSON.stringify(normalizeShopFeeRules([...rules, {
-        ...base, scope: "platform", platform: "shopee", countryKey: "ID", label: "Shopee · 印度尼西亚",
-        mode: "standard", commissionRate: 0.205, reviewUnitCostCny: 15,
-        updatedAt: new Date().toISOString(), updatedBy: "Shopee 印尼费率调整",
-      }])));
-    }
-    setMeta("shopeeIdFeeRuleInitialized", "1");
+    atomic(() => {
+      const rules = getFeeRules();
+      if (!rules.some((rule) => rule.id === "platform:shopee|ID")) {
+        const base = rules.find((rule) => rule.id === "country:ID") || rules.find((rule) => rule.id === "default");
+        setMeta("feeRules", JSON.stringify(normalizeShopFeeRules([...rules, {
+          ...base, scope: "platform", platform: "shopee", countryKey: "ID", label: "Shopee · 印度尼西亚",
+          mode: "standard", commissionRate: 0.205, reviewUnitCostCny: 15,
+          updatedAt: new Date().toISOString(), updatedBy: "Shopee 印尼费率调整",
+        }])));
+      }
+      setMeta("shopeeIdFeeRuleInitialized", "1");
+    });
     persist();
   }
 
@@ -410,7 +337,7 @@ export async function initShopDailyReportStore(dbPath) {
           [randomUUID(), source, written, dateFrom, dateTo, now, updatedBy],
         );
       }
-      db.run("COMMIT");
+      commit();
     } catch (error) {
       db.run("ROLLBACK");
       throw error;
@@ -420,10 +347,12 @@ export async function initShopDailyReportStore(dbPath) {
   }
 
   function deleteMetric(shopKey, date) {
-    db.run("DELETE FROM shop_daily_metrics WHERE shop_key = ? AND metric_date = ?", [text(shopKey), text(date)]);
-    const legacyChanged = db.getRowsModified();
-    db.run("DELETE FROM shop_daily_channel_metrics WHERE shop_key = ? AND metric_date = ?", [text(shopKey), text(date)]);
-    const changed = legacyChanged + db.getRowsModified();
+    const changed = atomic(() => {
+      db.run("DELETE FROM shop_daily_metrics WHERE shop_key = ? AND metric_date = ?", [text(shopKey), text(date)]);
+      const legacyChanged = db.getRowsModified();
+      db.run("DELETE FROM shop_daily_channel_metrics WHERE shop_key = ? AND metric_date = ?", [text(shopKey), text(date)]);
+      return legacyChanged + db.getRowsModified();
+    });
     if (changed) persist();
     return changed;
   }
@@ -511,7 +440,7 @@ export async function initShopDailyReportStore(dbPath) {
           amount, received, observedAt, changed ? observedAt : existing.updated_at, observedAt, shopeeSku]);
         wrote = true;
       }
-      db.run("COMMIT");
+      commit();
     } catch (error) {
       db.run("ROLLBACK");
       throw error;
@@ -559,7 +488,7 @@ export async function initShopDailyReportStore(dbPath) {
         );
         saved.push(id);
       }
-      db.run("COMMIT");
+      commit();
     } catch (error) {
       db.run("ROLLBACK");
       throw error;
@@ -576,18 +505,22 @@ export async function initShopDailyReportStore(dbPath) {
   }
 
   function fillReviewReceipt(id, receivedAmount) {
-    db.run(
-      "UPDATE shop_review_orders SET received_amount = ?, updated_at = ? WHERE id = ? AND miaoshou_active = 1 AND received_amount IS NULL",
-      [receivedAmount, new Date().toISOString(), id],
-    );
-    const changed = db.getRowsModified();
+    const changed = atomic(() => {
+      db.run(
+        "UPDATE shop_review_orders SET received_amount = ?, updated_at = ? WHERE id = ? AND miaoshou_active = 1 AND received_amount IS NULL",
+        [receivedAmount, new Date().toISOString(), id],
+      );
+      return db.getRowsModified();
+    });
     if (changed) persist();
     return changed ? findReviewOrder({ id }) : null;
   }
 
   function deleteReviewOrder(id) {
-    db.run("DELETE FROM shop_review_orders WHERE id = ?", [text(id)]);
-    const changed = db.getRowsModified();
+    const changed = atomic(() => {
+      db.run("DELETE FROM shop_review_orders WHERE id = ?", [text(id)]);
+      return db.getRowsModified();
+    });
     if (changed) persist();
     return changed;
   }
@@ -619,6 +552,7 @@ export async function initShopDailyReportStore(dbPath) {
     fillReviewReceipt,
     deleteReviewOrder,
     metadata,
-    close: () => db.close(),
+    flush: () => projection?.drain(),
+    close: () => { db.close(); return projection?.close(); },
   };
 }

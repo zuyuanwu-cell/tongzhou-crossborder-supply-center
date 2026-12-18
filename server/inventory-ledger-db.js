@@ -207,7 +207,7 @@ export async function initInventoryLedgerStore(dbPath, legacyOrderPayload = {}) 
     }
   }
 
-  function listOrders({ warehouseIds = [], warehouseId = "", sku = "", from = "", to = "", fromExclusive = "" } = {}) {
+  function orderQuery({ warehouseIds = [], warehouseId = "", sku = "", from = "", to = "", fromExclusive = "" } = {}) {
     const clauses = [];
     const params = [];
     const ids = [...new Set([warehouseId, ...(Array.isArray(warehouseIds) ? warehouseIds : [])].map((value) => firstText(value)).filter(Boolean))];
@@ -230,15 +230,20 @@ export async function initInventoryLedgerStore(dbPath, legacyOrderPayload = {}) 
       clauses.push("ship_date <= ?");
       params.push(dateKey(to));
     }
-    const cacheKey = JSON.stringify([clauses, params]);
+    const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+    return { sql:`SELECT payload_json FROM warehouse_orders ${where} ORDER BY ship_date ASC, warehouse_id ASC, order_key ASC`, params };
+  }
+
+  function listOrders(filters) {
+    const { sql, params } = orderQuery(filters);
+    const cacheKey = JSON.stringify([sql, params]);
     const cached = orderQueryCache.get(cacheKey);
     if (cached) {
       orderQueryCache.delete(cacheKey);
       orderQueryCache.set(cacheKey, cached);
       return cached;
     }
-    const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
-    const statement = db.prepare(`SELECT payload_json FROM warehouse_orders ${where} ORDER BY ship_date ASC, warehouse_id ASC, order_key ASC`);
+    const statement = db.prepare(sql);
     try {
       statement.bind(params);
       const rows = [];
@@ -279,7 +284,7 @@ export async function initInventoryLedgerStore(dbPath, legacyOrderPayload = {}) 
     }
   }
 
-  function listDailyLedger({ from = "", to = "", warehouseId = "", sku = "", timezone = "", dates = [], warehouseIds = [] } = {}) {
+  function ledgerQuery({ from = "", to = "", warehouseId = "", sku = "", timezone = "", dates = [], warehouseIds = [] } = {}) {
     const clauses = [];
     const params = [];
     for (const [column, value] of [["biz_date >=", from], ["biz_date <=", to], ["warehouse_id =", warehouseId], ["sku =", sku ? firstText(sku).toUpperCase() : ""], ["timezone =", timezone]]) {
@@ -293,7 +298,25 @@ export async function initInventoryLedgerStore(dbPath, legacyOrderPayload = {}) 
       params.push(...values);
     }
     const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
-    return all(db, `SELECT * FROM inventory_daily_ledger ${where} ORDER BY biz_date ASC, warehouse_id ASC, sku ASC`, params).map(ledgerFromDb);
+    return { sql:`SELECT * FROM inventory_daily_ledger ${where} ORDER BY biz_date ASC, warehouse_id ASC, sku ASC`, params };
+  }
+
+  function listDailyLedger(filters) {
+    const { sql, params } = ledgerQuery(filters);
+    return all(db, sql, params).map(ledgerFromDb);
+  }
+
+  async function readRows(query, filters, convert, local) {
+    if (!projection) return local(filters);
+    const { sql, params } = query(filters);
+    let i = 0;
+    const result = await projection.read(sql.replaceAll("?", () => "$" + (++i)), params);
+    const output = [];
+    for (let j = 0; j < result.length; j++) {
+      if (j && j % 2000 === 0) await new Promise(resolve => setImmediate(resolve));
+      output.push(convert(result[j]));
+    }
+    return output;
   }
 
   function listDailyLedgerDates({ from, timezone, warehouseIds }) {
@@ -349,6 +372,8 @@ export async function initInventoryLedgerStore(dbPath, legacyOrderPayload = {}) 
     getDailyLedgerCoverage,
     getMeta,
     listDailyLedger,
+    readDailyLedger: filters => readRows(ledgerQuery, filters, ledgerFromDb, listDailyLedger),
+    readOrders: filters => readRows(orderQuery, filters, orderFromDb, listOrders),
     listDailyLedgerDates,
     listIndexes,
     listOrders,

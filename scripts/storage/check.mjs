@@ -18,24 +18,26 @@ for (const [key,path,label] of [["system","/","系统盘"],["backup","/data","�
   } catch { alert("香港"+label+"状态读取失败"); }
 }
 try {
+  const enabled=JSON.parse(readFileSync("/etc/tz-supply-storage/active.json","utf8"));
+  const keys=["hermes","ledger","chain","bridge","performance","daily","audit"].filter(k=>enabled[k]);
   const sql=`SELECT json_build_object('connections',count(*) FILTER(WHERE backend_type='client backend'),
     'capacity',current_setting('max_connections')::int,
-    'slow',count(*) FILTER(WHERE state='active' AND now()-query_start>interval '30 seconds' AND datname IN ('tz_hermes','tz_ledger','tz_chain','tongzhou_analytics') AND backend_type='client backend' AND application_name NOT IN ('pg_dump','pg_restore')),
+    'slow',count(*) FILTER(WHERE state='active' AND now()-query_start>interval '30 seconds' AND datname IN ('tz_hermes','tz_ledger','tz_chain','tz_audit','tz_bridge','tz_performance','tz_daily','tongzhou_analytics') AND backend_type='client backend' AND application_name NOT IN ('pg_dump','pg_restore')),
     'blocked',count(*) FILTER(WHERE wait_event_type='Lock' AND now()-query_start>interval '10 seconds'),
-    'writers',count(*) FILTER(WHERE datname IN ('tz_hermes','tz_ledger','tz_chain') AND application_name LIKE 'supply-%'))
+    'writers',count(DISTINCT datname) FILTER(WHERE datname IN (${keys.map(k=>"'tz_"+k+"'").join(',')}) AND application_name='supply-' || substr(datname,4)))
     FROM pg_stat_activity`;
   const pg=result.postgres=JSON.parse(cmd("docker",["exec","tongzhou-analytics-analytics-postgres-1","sh","-c",
     'exec psql -XAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"',"--",sql]));
   if (pg.connections>=pg.capacity*0.8) alert("PostgreSQL 连接使用量已达 80%");
   if (pg.slow || pg.blocked) alert(`PostgreSQL 长查询 ${pg.slow} 条，锁等待 ${pg.blocked} 条`);
-  if (existsSync("/etc/tz-supply-storage/active.json") && pg.writers<3) alert("业务数据库连接不完整");
+  if (existsSync("/etc/tz-supply-storage/active.json") && pg.writers<keys.length) alert("业务数据库连接不完整");
 } catch { alert("香港 PostgreSQL 连接检查失败"); }
 for (const [name,label] of [["local","本地"],["offsite","广州异地"]]) {
   const seconds=age("/data/tongzhou-backup/tongzhou-supply/pg-nightly/"+name+"-ok");
   result[name+"AgeSeconds"]=seconds;
   if (seconds===null || seconds>32*3600) alert(label+"备份尚无记录或已超过 32 小时");
 }
-for (const name of ["hermes-integration","inventory-ledger","business-chain"]) {
+for (const name of ["hermes-integration","inventory-ledger","business-chain","audit","collaboration-bridge","performance-analytics","shop-daily-report"]) {
   const path=cache+"/"+name+".sqlite.pg-log";
   if (!existsSync(path)) continue;
   try {

@@ -1,4 +1,6 @@
+import { timeStorage } from "./api-latency.js";
 import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, unlinkSync, renameSync, openSync, closeSync, fsyncSync } from "node:fs";
+import pg from "pg";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { connect, digest, tables, history, hydrate, insert } from "./storage-postgres.js";
@@ -69,7 +71,7 @@ async function apply(client,defs,entry) {
         await client.query(`DELETE FROM ${t.name} t USING json_populate_recordset(NULL::${t.name},$1::json) r WHERE ${match}`,[JSON.stringify(remove)]);
       }
     }
-    for (const t of defs) if (entry.data[t.name]) await insert(client,t,entry.data[t.name].put,true);
+    for (const t of defs) if (entry.data[t.name]) await insert(client,t,entry.data[t.name].put,t.name !== "action_events");
     await client.query("UPDATE tz_storage SET seq=$1",[entry.seq]);
     await client.query("COMMIT");
   } catch (e) { await client.query("ROLLBACK").catch(()=>{}); throw e; }
@@ -84,6 +86,33 @@ export function storageUrl(key, dbPath) {
   const url = config && JSON.parse(readFileSync(config,"utf8"))[key];
   if (!url && existsSync(dbPath+".pg-log")) throw Error("Refusing stale SQLite fallback: "+key);
   return url;
+}
+
+// Boot from an exact verified migration image once. Later starts replay pending
+// writes before reading the database and never load the retired SQLite file.
+export async function openRowStore(SQL, dbPath, key) {
+  const url = storageUrl(key, dbPath);
+  const image = !existsSync(dbPath + ".pg-log") && existsSync(dbPath) ? readFileSync(dbPath) : null;
+  const db = image ? new SQL.Database(image) : new SQL.Database();
+  try {
+    db.run(storeSchemas[key].sql);
+    // REPLACE may remove an old row with a different primary key through a unique index.
+    if (url) db.run("PRAGMA recursive_triggers=ON");
+    const projection = url ? await openProjection(db, dbPath, key, url, image && digest(image)) : null;
+    function commit() {
+      if (projection) projection.commit();
+      else db.run("COMMIT");
+    }
+    function atomic(fn) {
+      db.run("BEGIN");
+      try {
+        const result = fn();
+        commit();
+        return result;
+      } catch (error) { db.run("ROLLBACK"); throw error; }
+    }
+    return { db, projection, commit, atomic };
+  } catch (e) { db.close(); throw e; }
 }
 
 // A local fsynced outbox keeps the synchronous store contract. A single ordered consumer
@@ -136,7 +165,9 @@ export async function openProjection(db, dbPath, key, url, bootstrapHash=null) {
       const entry=JSON.parse(readFileSync(path,"utf8"));
       if (entry.generation!==generation || entry.seq!==applied+1 || entry.hash!==digest(JSON.stringify(entry.data)))
         throw Error("Invalid pending storage entry");
+      const began = performance.now();
       await apply(client,defs,entry);
+      timeStorage("postgres", key, began);
       applied++;
       unlinkSync(path);
     }
@@ -185,9 +216,24 @@ export async function openProjection(db, dbPath, key, url, bootstrapHash=null) {
     await client.query("COMMIT");
     capture(db,defs);
   } catch(e) { await client.end(); throw e; }
+  let readers;
   const store={
+    async read(sql, params) {
+      await drain();
+      // A separate, bounded read pool cannot interleave with writer transactions.
+      if (!readers) {
+        readers = new pg.Pool({ connectionString: url, max: 2, idleTimeoutMillis: 20000,
+          application_name: "supply-read-" + key, connectionTimeoutMillis: 5000,
+          options: "-c default_transaction_read_only=on -c search_path=public -c statement_timeout=20000" });
+        readers.on("error", e => console.error("[storage] reader", key, e.code || "disconnected"));
+      }
+      const began = performance.now();
+      try { return (await readers.query(sql, params)).rows; }
+      finally { timeStorage("read", key, began); }
+    },
     commit() {
       if (stopped || failure || client.lost || seq-applied>=1000) throw Error("Storage writer unavailable: "+key);
+      const began = performance.now();
       const data=changes(db,defs);
       if (!Object.keys(data).length) { db.run("COMMIT"); return; }
       if (data[history]) db.run("DELETE FROM agent_case_events");
@@ -198,6 +244,7 @@ export async function openProjection(db, dbPath, key, url, bootstrapHash=null) {
         durable(file,dir,JSON.stringify(entry));
         db.run("COMMIT");
       } catch (err) { fail(err); throw err; }
+      timeStorage("journal", key, began);
       if (!since) since=Date.now();
       seq++;
       start();
@@ -210,7 +257,7 @@ export async function openProjection(db, dbPath, key, url, bootstrapHash=null) {
     status() { return { name:key, engine:"postgresql", pending:seq-applied, since, failed:Boolean(failure || client.lost) }; },
     async close() {
       try { await drain(); }
-      finally { stopped=true; clearTimeout(retry); stores.delete(key); await client.end(); }
+      finally { stopped=true; clearTimeout(retry); stores.delete(key); await Promise.all([readers?.end(),client.end()]); }
     }
   };
   stores.set(key,store);

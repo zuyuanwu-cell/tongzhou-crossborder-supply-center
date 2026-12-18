@@ -7,7 +7,7 @@ import { connect, digest, tables, history, scan, hydrate, insert } from "../serv
 
 const [, , mode, key, file, config] = process.argv;
 if (!Object.prototype.hasOwnProperty.call(storeSchemas, key) || !["stage","refresh","verify","restore"].includes(mode))
-  throw Error("usage: storage-migrate.mjs stage|refresh|verify|restore hermes|ledger|chain file.sqlite config.json");
+  throw Error("usage: storage-migrate.mjs stage|refresh|verify|restore storeKey file.sqlite config.json");
 const schema = storeSchemas[key];
 const SQL = await init();
 const blank = new SQL.Database();
@@ -83,11 +83,12 @@ try {
   if (mode === "refresh") {
     if (state.activated || Number(state.seq)) throw Error("Cannot refresh an activated store");
     if (state.source === sourceHash) { console.log("Source unchanged",key); }
-    else if (key === "ledger" && process.env.TZ_REFRESH_STAGED_LEDGER === "1") {
+    else if ((key === "ledger" && process.env.TZ_REFRESH_STAGED_LEDGER === "1") ||
+             (["bridge","audit","performance","daily"].includes(key) && process.env.TZ_REFRESH_STAGED_STORE === key)) {
       // This path is limited to an unactivated shadow copy. The previous verified
       // image stays visible until the replacement has passed all per-table hashes.
       validate();
-      await client.query("TRUNCATE inventory_ledger_meta, warehouse_orders, inventory_daily_ledger");
+      await client.query("TRUNCATE " + defs.map(t => t.name).join(","));
       for (const t of defs) { await copy(t); await check(t); }
       await client.query("UPDATE tz_storage SET source=$1,manifest=$2 WHERE name=$3 AND NOT activated AND seq=0",[sourceHash,summary,key]);
     } else {

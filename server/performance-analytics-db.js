@@ -1,5 +1,7 @@
+import { connect } from "./storage-postgres.js";
+import { storageUrl, openRowStore } from "./storage-projection.js";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import initSqlJs from "sql.js";
 import { classifyMiaoshouAfterSalesStatus, optionalFee } from "./miaoshou-performance.js";
@@ -232,7 +234,7 @@ function miaoshouCancellationFromDb(row) {
 export async function initPerformanceAnalyticsStore(dbPath) {
   const SQL = await initSqlJs();
   mkdirSync(dirname(dbPath), { recursive: true });
-  const db = existsSync(dbPath) ? new SQL.Database(readFileSync(dbPath)) : new SQL.Database();
+  const { db, projection, commit, atomic } = await openRowStore(SQL, dbPath, "performance");
   const miaoshouBundleCache = new Map();
   const miaoshouBundleCacheLimit = 4;
 
@@ -246,161 +248,7 @@ export async function initPerformanceAnalyticsStore(dbPath) {
     while (miaoshouBundleCache.size > miaoshouBundleCacheLimit) miaoshouBundleCache.delete(miaoshouBundleCache.keys().next().value);
     return bundle;
   }
-  db.run(`
-    CREATE TABLE IF NOT EXISTS performance_meta (
-      key TEXT PRIMARY KEY,
-      value TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS performance_sales_facts (
-      id TEXT PRIMARY KEY,
-      source_system TEXT NOT NULL,
-      source_order_id TEXT,
-      source_line_id TEXT,
-      order_no TEXT,
-      order_date TEXT,
-      shipped_at TEXT,
-      created_at TEXT,
-      warehouse_id TEXT,
-      warehouse_name TEXT,
-      country TEXT,
-      status TEXT,
-      platform TEXT,
-      shop_name TEXT,
-      shop_code TEXT,
-      project_group TEXT,
-      sku TEXT,
-      product_name TEXT,
-      quantity REAL NOT NULL DEFAULT 0,
-      sales_amount REAL NOT NULL DEFAULT 0,
-      currency TEXT,
-      sales_amount_scope TEXT,
-      sales_amount_source TEXT,
-      sales_amount_order_total REAL NOT NULL DEFAULT 0,
-      sales_amount_allocation_residual REAL NOT NULL DEFAULT 0,
-      sales_amount_valid INTEGER NOT NULL DEFAULT 0,
-      updated_at TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_performance_fact_date ON performance_sales_facts (order_date);
-    CREATE INDEX IF NOT EXISTS idx_performance_fact_sku ON performance_sales_facts (sku);
-    CREATE INDEX IF NOT EXISTS idx_performance_fact_scope ON performance_sales_facts (country, warehouse_id, platform, shop_name);
-    CREATE TABLE IF NOT EXISTS performance_exchange_rates (
-      currency TEXT NOT NULL,
-      effective_date TEXT NOT NULL,
-      rate_to_cny REAL NOT NULL,
-      source TEXT,
-      updated_at TEXT NOT NULL,
-      PRIMARY KEY (currency, effective_date)
-    );
-    CREATE TABLE IF NOT EXISTS performance_supplemental_costs (
-      sku TEXT NOT NULL,
-      country_key TEXT NOT NULL,
-      country_name TEXT NOT NULL,
-      product_name TEXT,
-      unit_cost_cny REAL NOT NULL,
-      effective_date TEXT NOT NULL,
-      enabled INTEGER NOT NULL DEFAULT 1,
-      note TEXT,
-      source TEXT,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      updated_by TEXT,
-      PRIMARY KEY (sku, country_key, effective_date)
-    );
-    CREATE INDEX IF NOT EXISTS idx_performance_supplemental_cost_lookup
-      ON performance_supplemental_costs (sku, country_key, enabled, effective_date);
-    CREATE TABLE IF NOT EXISTS miaoshou_performance_orders (
-      identity TEXT PRIMARY KEY,
-      op_order_id TEXT,
-      platform TEXT,
-      shop_id TEXT,
-      platform_order_sn TEXT,
-      site TEXT,
-      currency TEXT,
-      product_amount REAL NOT NULL DEFAULT 0,
-      order_amount REAL NOT NULL DEFAULT 0,
-      pay_amount REAL NOT NULL DEFAULT 0,
-      estimated_shipping_fee REAL NOT NULL DEFAULT 0,
-      actual_shipping_cost REAL NOT NULL DEFAULT 0,
-      commission_fee REAL NOT NULL DEFAULT 0,
-      escrow_amount REAL NOT NULL DEFAULT 0,
-      discount_amount REAL NOT NULL DEFAULT 0,
-      exchange_rate REAL NOT NULL DEFAULT 0,
-      payment_method TEXT,
-      platform_order_status TEXT,
-      app_order_status TEXT,
-      app_order_status_text TEXT,
-      order_started_at TEXT,
-      order_modified_at TEXT,
-      paid_at TEXT,
-      delivered_at TEXT,
-      refunded_at TEXT,
-      settled_at TEXT,
-      finished_at TEXT,
-      updated_at TEXT NOT NULL
-    );
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_miaoshou_performance_order_no
-      ON miaoshou_performance_orders (platform, shop_id, platform_order_sn);
-    CREATE INDEX IF NOT EXISTS idx_miaoshou_performance_platform_order_sn
-      ON miaoshou_performance_orders (platform_order_sn);
-    CREATE INDEX IF NOT EXISTS idx_miaoshou_performance_order_date
-      ON miaoshou_performance_orders (order_started_at, order_modified_at);
-    CREATE TABLE IF NOT EXISTS miaoshou_performance_items (
-      identity TEXT PRIMARY KEY,
-      order_identity TEXT NOT NULL,
-      op_order_item_id TEXT,
-      op_order_package_item_id TEXT,
-      platform_sku_id TEXT,
-      platform_outer_sku_id TEXT,
-      quantity REAL NOT NULL DEFAULT 0,
-      original_price REAL NOT NULL DEFAULT 0,
-      discounted_price REAL NOT NULL DEFAULT 0,
-      gift INTEGER NOT NULL DEFAULT 0,
-      updated_at TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_miaoshou_performance_item_order
-      ON miaoshou_performance_items (order_identity);
-    CREATE TABLE IF NOT EXISTS miaoshou_performance_returns (
-      identity TEXT PRIMARY KEY,
-      order_identity TEXT NOT NULL,
-      op_order_id TEXT,
-      platform TEXT,
-      shop_id TEXT,
-      platform_order_sn TEXT,
-      platform_return_sn TEXT,
-      currency TEXT,
-      refund_amount REAL NOT NULL DEFAULT 0,
-      status TEXT,
-      platform_return_status TEXT,
-      app_return_status TEXT,
-      app_return_status_text TEXT,
-      reverse_type TEXT,
-      created_at TEXT,
-      modified_at TEXT,
-      finished_at TEXT,
-      finalized INTEGER NOT NULL DEFAULT 0,
-      updated_at TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_miaoshou_performance_return_order
-      ON miaoshou_performance_returns (order_identity);
-    CREATE TABLE IF NOT EXISTS miaoshou_performance_cancellations (
-      identity TEXT PRIMARY KEY,
-      order_identity TEXT NOT NULL,
-      op_order_id TEXT,
-      platform TEXT,
-      shop_id TEXT,
-      platform_order_sn TEXT,
-      status TEXT,
-      app_cancel_status TEXT,
-      app_cancel_status_text TEXT,
-      reason TEXT,
-      created_at TEXT,
-      modified_at TEXT,
-      finalized INTEGER NOT NULL DEFAULT 0,
-      updated_at TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_miaoshou_performance_cancel_order
-      ON miaoshou_performance_cancellations (order_identity);
-  `);
+
   const factColumns = new Set(all(db, "PRAGMA table_info(performance_sales_facts)").map((row) => text(row.name)));
   const factMigrations = [
     ["sales_amount_source", "TEXT"],
@@ -422,9 +270,10 @@ export async function initPerformanceAnalyticsStore(dbPath) {
   // 合并写盘：15 秒内的多次改动只整库写一次；退出、备份前会立即写完（见 sqljs-persist-scheduler.js）。
   const persistScheduler = createPersistScheduler({ name: "performance-analytics", persistNow, delayMs: 15000 });
   function persist() {
-    persistScheduler.request();
+    if (!projection) persistScheduler.request();
   }
   function persistImmediately() {
+    if (projection) return;
     persistScheduler.request();
     persistScheduler.flush();
   }
@@ -528,7 +377,7 @@ export async function initPerformanceAnalyticsStore(dbPath) {
       }
       setMeta("sourceSyncedAt", sourceSyncedAt);
       setMeta("rebuiltAt", now);
-      db.run("COMMIT");
+      commit();
       persist();
       return getMetadata();
     } catch (error) {
@@ -579,7 +428,7 @@ export async function initPerformanceAnalyticsStore(dbPath) {
   }
 
   function setMiaoshouPerformanceSyncState(state = {}) {
-    setMeta("miaoshouPerformanceSyncState", JSON.stringify(state && typeof state === "object" ? state : {}));
+    atomic(() => setMeta("miaoshouPerformanceSyncState", JSON.stringify(state && typeof state === "object" ? state : {})));
     persist();
     return getMiaoshouPerformanceSyncState();
   }
@@ -684,7 +533,7 @@ export async function initPerformanceAnalyticsStore(dbPath) {
         setMeta("miaoshouLastInputVersion", inputDataVersion);
       }
       setMeta("miaoshouLastChangedRows", String(changedRows));
-      db.run("COMMIT");
+      commit();
       if (changedRows > 0) invalidateMiaoshouBundleCache();
       persist();
       return getMetadata();
@@ -815,7 +664,7 @@ export async function initPerformanceAnalyticsStore(dbPath) {
           [rate.currency, rate.effectiveDate, rate.rateToCny, rate.source, now],
         );
       }
-      db.run("COMMIT");
+      commit();
       if (source === "manual") persistImmediately(); else persist();
       return listExchangeRates();
     } catch (error) {
@@ -915,7 +764,7 @@ export async function initPerformanceAnalyticsStore(dbPath) {
             text(actor),
         ]);
       }
-      db.run("COMMIT");
+      commit();
       costSnapshot = undefined;
     } catch (error) {
       db.run("ROLLBACK");
@@ -936,7 +785,7 @@ export async function initPerformanceAnalyticsStore(dbPath) {
   }
 
   function setExchangeRateSyncState(state = {}) {
-    setMeta("exchangeRateSyncState", JSON.stringify(state));
+    atomic(() => setMeta("exchangeRateSyncState", JSON.stringify(state)));
     persist();
     return getExchangeRateSyncState();
   }
@@ -957,28 +806,29 @@ export async function initPerformanceAnalyticsStore(dbPath) {
       ...(settings && typeof settings === "object" && !Array.isArray(settings) ? settings : {}),
       updatedAt: new Date().toISOString(),
     };
-    setMeta("performanceSettings", JSON.stringify(next));
+    atomic(() => setMeta("performanceSettings", JSON.stringify(next)));
     persistImmediately(); // 人工修改的设置立即写盘
     return getPerformanceSettings();
   }
 
   if (!getMeta("miaoshouDataVersion")) {
     const metadata = getMetadata();
-    setMeta("miaoshouDataVersion", createHash("sha1").update(JSON.stringify([
+    atomic(() => setMeta("miaoshouDataVersion", createHash("sha1").update(JSON.stringify([
       metadata.miaoshouOrderCount,
       metadata.miaoshouItemCount,
       metadata.miaoshouReturnCount,
-    ])).digest("hex").slice(0, 16));
+    ])).digest("hex").slice(0, 16)));
   }
 
   upsertExchangeRates([
     { currency: "CNY", effectiveDate: "2000-01-01", rateToCny: 1, source: "system" },
     { currency: "RMB", effectiveDate: "2000-01-01", rateToCny: 1, source: "system" },
   ], "system");
-  persistNow();
+  if (!projection) persistNow();
 
   return {
-    flush: () => persistScheduler.flush(),
+    close: () => { db.close(); return projection?.close(); },
+    flush: () => projection ? projection.drain() : persistScheduler.flush(),
     dbPath,
     getMiaoshouPerformanceSyncState,
     getPerformanceSettings,
@@ -1006,3 +856,33 @@ export async function initPerformanceAnalyticsStore(dbPath) {
 }
 
 export { legacyCorrectedOrders };
+
+// The materializer runs in a worker. It must never acquire the writer lock,
+// modify rates, or load the retired SQLite snapshot after a PostgreSQL cutover.
+export async function readPerformanceInputs(dbPath, needFacts) {
+  const url = storageUrl("performance", dbPath);
+  if (!url) {
+    const SQL = await initSqlJs();
+    const db = new SQL.Database(readFileSync(dbPath));
+    try { return await snapshot(sql => all(db, sql)); } finally { db.close(); }
+  }
+  const client = await connect(url, "materializer");
+  try {
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const result = await snapshot(async sql => (await client.query(sql)).rows);
+    await client.query("COMMIT");
+    return result;
+  } finally { await client.end(); }
+
+  async function snapshot(read) {
+    const desc = url ? "DESC NULLS LAST" : "DESC";
+    const asc = url ? "ASC NULLS FIRST" : "ASC";
+    return {
+      facts: needFacts ? (await read("SELECT * FROM performance_sales_facts ORDER BY order_date " + desc + ", id")).map(factFromDb) : [],
+      orders: (await read("SELECT * FROM miaoshou_performance_orders ORDER BY order_started_at " + desc + ", identity")).map(miaoshouOrderFromDb),
+      items: (await read("SELECT * FROM miaoshou_performance_items ORDER BY order_identity " + asc + ", identity")).map(miaoshouItemFromDb),
+      returns: (await read("SELECT * FROM miaoshou_performance_returns ORDER BY created_at " + desc + ", identity")).map(miaoshouReturnFromDb),
+      cancellations: (await read("SELECT * FROM miaoshou_performance_cancellations ORDER BY created_at " + desc + ", identity")).map(miaoshouCancellationFromDb),
+    };
+  }
+}

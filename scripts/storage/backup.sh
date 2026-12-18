@@ -16,7 +16,14 @@ test "$(df -Pk /data|awk 'NR==2{print $4}')" -gt 6500000
 tmp=$(mktemp -d "$vault/.work-XXXXXXXX")
 trap 'if [[ "$tmp" = "$vault"/.work-???????? ]]; then find "$tmp" -depth -delete; fi' EXIT
 cd "$tmp"
-for db in tongzhou_analytics tz_hermes tz_ledger tz_chain; do
+stores=(tongzhou_analytics tz_hermes tz_ledger tz_chain)
+extra=$(node -e 'const cfg=require(process.argv[1]); for(const [k,f] of Object.entries({audit:"audit",bridge:"collaboration-bridge",performance:"performance-analytics",daily:"shop-daily-report"})){
+  const marker=require("fs").existsSync(process.argv[2]+"/.cache/"+f+".sqlite.pg-log/generation");
+  if (marker!==Boolean(cfg[k])) throw Error("Active config mismatch: "+k);
+  if(marker) console.log("tz_"+k);
+}' "$cfg/active.json" "$live")
+for db in $extra; do stores+=("$db"); done
+for db in "${stores[@]}"; do
   docker exec "$pg" sh -c 'exec pg_dump -U "$POSTGRES_USER" -d "$1" --no-acl --no-owner -Fc -Z 3' -- "$db" > "$db.dump"
   docker exec -i "$pg" pg_restore -l < "$db.dump" > "$db.toc"
   grep -q ' TABLE DATA ' "$db.toc"
@@ -44,7 +51,7 @@ for (const name of fs.readdirSync(".cache").filter(n=>n.endsWith(".sqlite"))) {
   db.close();
   fs.writeFileSync(path.join(directory,name),src,{mode:0o600});
 }
-for(const name of ["collector-center.json","collector-incidents.json","collector-watch.json","shop-daily-ingest-idempotency.json","orders-sync.json"]) {
+for(const name of ["action-log.json","collector-center.json","collector-incidents.json","collector-watch.json","shop-daily-ingest-idempotency.json","orders-sync.json"]) {
   const src=fs.readFileSync(path.join(".cache",name));
   JSON.parse(src);
   fs.writeFileSync(path.join(directory,name),src,{mode:0o600});

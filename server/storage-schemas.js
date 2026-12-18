@@ -1,5 +1,303 @@
 // The checked-in schema is shared by local projections and the migration tool.
 export const storeSchemas = {
+  bridge: { name: "collaboration-bridge", sql: `
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE IF NOT EXISTS collaboration_outbox (
+      id TEXT PRIMARY KEY,
+      event_type TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      attempt_count INTEGER NOT NULL DEFAULT 0,
+      next_attempt_at TEXT NOT NULL,
+      last_error TEXT,
+      created_at TEXT NOT NULL,
+      processed_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_collaboration_outbox_ready
+      ON collaboration_outbox(status, next_attempt_at, created_at);
+
+    CREATE TABLE IF NOT EXISTS collaboration_command_inbox (
+      command_id TEXT PRIMARY KEY,
+      payload_json TEXT NOT NULL,
+      remote_status TEXT NOT NULL,
+      local_status TEXT NOT NULL,
+      result_json TEXT,
+      last_error TEXT,
+      attempt_count INTEGER NOT NULL DEFAULT 0,
+      next_attempt_at TEXT,
+      submitted_at TEXT NOT NULL,
+      received_at TEXT NOT NULL,
+      processed_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_collaboration_commands_status
+      ON collaboration_command_inbox(local_status, submitted_at);
+
+    CREATE TABLE IF NOT EXISTS collaboration_bridge_state (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+  ` },
+  performance: { name: "performance-analytics", sql: `
+    CREATE TABLE IF NOT EXISTS performance_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS performance_sales_facts (
+      id TEXT PRIMARY KEY,
+      source_system TEXT NOT NULL,
+      source_order_id TEXT,
+      source_line_id TEXT,
+      order_no TEXT,
+      order_date TEXT,
+      shipped_at TEXT,
+      created_at TEXT,
+      warehouse_id TEXT,
+      warehouse_name TEXT,
+      country TEXT,
+      status TEXT,
+      platform TEXT,
+      shop_name TEXT,
+      shop_code TEXT,
+      project_group TEXT,
+      sku TEXT,
+      product_name TEXT,
+      quantity REAL NOT NULL DEFAULT 0,
+      sales_amount REAL NOT NULL DEFAULT 0,
+      currency TEXT,
+      sales_amount_scope TEXT,
+      sales_amount_source TEXT,
+      sales_amount_order_total REAL NOT NULL DEFAULT 0,
+      sales_amount_allocation_residual REAL NOT NULL DEFAULT 0,
+      sales_amount_valid INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_performance_fact_date ON performance_sales_facts (order_date);
+    CREATE INDEX IF NOT EXISTS idx_performance_fact_sku ON performance_sales_facts (sku);
+    CREATE INDEX IF NOT EXISTS idx_performance_fact_scope ON performance_sales_facts (country, warehouse_id, platform, shop_name);
+    CREATE TABLE IF NOT EXISTS performance_exchange_rates (
+      currency TEXT NOT NULL,
+      effective_date TEXT NOT NULL,
+      rate_to_cny REAL NOT NULL,
+      source TEXT,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (currency, effective_date)
+    );
+    CREATE TABLE IF NOT EXISTS performance_supplemental_costs (
+      sku TEXT NOT NULL,
+      country_key TEXT NOT NULL,
+      country_name TEXT NOT NULL,
+      product_name TEXT,
+      unit_cost_cny REAL NOT NULL,
+      effective_date TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      note TEXT,
+      source TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      updated_by TEXT,
+      PRIMARY KEY (sku, country_key, effective_date)
+    );
+    CREATE INDEX IF NOT EXISTS idx_performance_supplemental_cost_lookup
+      ON performance_supplemental_costs (sku, country_key, enabled, effective_date);
+    CREATE TABLE IF NOT EXISTS miaoshou_performance_orders (
+      identity TEXT PRIMARY KEY,
+      op_order_id TEXT,
+      platform TEXT,
+      shop_id TEXT,
+      platform_order_sn TEXT,
+      site TEXT,
+      currency TEXT,
+      product_amount REAL NOT NULL DEFAULT 0,
+      order_amount REAL NOT NULL DEFAULT 0,
+      pay_amount REAL NOT NULL DEFAULT 0,
+      estimated_shipping_fee REAL NOT NULL DEFAULT 0,
+      actual_shipping_cost REAL NOT NULL DEFAULT 0,
+      commission_fee REAL NOT NULL DEFAULT 0,
+      escrow_amount REAL NOT NULL DEFAULT 0,
+      discount_amount REAL NOT NULL DEFAULT 0,
+      exchange_rate REAL NOT NULL DEFAULT 0,
+      payment_method TEXT,
+      platform_order_status TEXT,
+      app_order_status TEXT,
+      app_order_status_text TEXT,
+      order_started_at TEXT,
+      order_modified_at TEXT,
+      paid_at TEXT,
+      delivered_at TEXT,
+      refunded_at TEXT,
+      settled_at TEXT,
+      finished_at TEXT,
+      updated_at TEXT NOT NULL,
+      fee_mask INTEGER
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_miaoshou_performance_order_no
+      ON miaoshou_performance_orders (platform, shop_id, platform_order_sn);
+    CREATE INDEX IF NOT EXISTS idx_miaoshou_performance_platform_order_sn
+      ON miaoshou_performance_orders (platform_order_sn);
+    CREATE INDEX IF NOT EXISTS idx_miaoshou_performance_order_date
+      ON miaoshou_performance_orders (order_started_at, order_modified_at);
+    CREATE TABLE IF NOT EXISTS miaoshou_performance_items (
+      identity TEXT PRIMARY KEY,
+      order_identity TEXT NOT NULL,
+      op_order_item_id TEXT,
+      op_order_package_item_id TEXT,
+      platform_sku_id TEXT,
+      platform_outer_sku_id TEXT,
+      quantity REAL NOT NULL DEFAULT 0,
+      original_price REAL NOT NULL DEFAULT 0,
+      discounted_price REAL NOT NULL DEFAULT 0,
+      gift INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_miaoshou_performance_item_order
+      ON miaoshou_performance_items (order_identity);
+    CREATE TABLE IF NOT EXISTS miaoshou_performance_returns (
+      identity TEXT PRIMARY KEY,
+      order_identity TEXT NOT NULL,
+      op_order_id TEXT,
+      platform TEXT,
+      shop_id TEXT,
+      platform_order_sn TEXT,
+      platform_return_sn TEXT,
+      currency TEXT,
+      refund_amount REAL NOT NULL DEFAULT 0,
+      status TEXT,
+      platform_return_status TEXT,
+      app_return_status TEXT,
+      app_return_status_text TEXT,
+      reverse_type TEXT,
+      created_at TEXT,
+      modified_at TEXT,
+      finished_at TEXT,
+      finalized INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_miaoshou_performance_return_order
+      ON miaoshou_performance_returns (order_identity);
+    CREATE TABLE IF NOT EXISTS miaoshou_performance_cancellations (
+      identity TEXT PRIMARY KEY,
+      order_identity TEXT NOT NULL,
+      op_order_id TEXT,
+      platform TEXT,
+      shop_id TEXT,
+      platform_order_sn TEXT,
+      status TEXT,
+      app_cancel_status TEXT,
+      app_cancel_status_text TEXT,
+      reason TEXT,
+      created_at TEXT,
+      modified_at TEXT,
+      finalized INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_miaoshou_performance_cancel_order
+      ON miaoshou_performance_cancellations (order_identity);
+  ` },
+  daily: { name: "shop-daily-report", sql: `
+    CREATE TABLE IF NOT EXISTS shop_daily_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS shop_daily_metrics (
+      shop_key TEXT NOT NULL,
+      metric_date TEXT NOT NULL,
+      shop_name TEXT,
+      country TEXT,
+      platform TEXT,
+      currency TEXT,
+      pay_amount REAL,
+      order_count REAL,
+      impressions REAL,
+      visitors REAL,
+      add_to_cart REAL,
+      review_amount REAL,
+      review_received REAL,
+      review_count REAL,
+      ad_onsite REAL,
+      ad_offsite REAL,
+      product_cost_cny REAL,
+      operation_fee_cny REAL,
+      source TEXT,
+      field_sources TEXT,
+      updated_at TEXT NOT NULL,
+      updated_by TEXT,
+      product_clicks REAL, confirmed_order_count REAL, cancelled_order_count REAL, ad_rebate REAL,
+      PRIMARY KEY (shop_key, metric_date)
+    );
+    CREATE INDEX IF NOT EXISTS idx_shop_daily_metrics_date ON shop_daily_metrics (metric_date);
+    CREATE TABLE IF NOT EXISTS shop_daily_channel_metrics (
+      shop_key TEXT NOT NULL,
+      metric_date TEXT NOT NULL,
+      sales_channel TEXT NOT NULL,
+      shop_name TEXT,
+      country TEXT,
+      platform TEXT,
+      currency TEXT,
+      purchase_channel TEXT,
+      timezone TEXT,
+      definition_version TEXT,
+      data_status TEXT,
+      missing_modules TEXT,
+      values_json TEXT NOT NULL,
+      source TEXT,
+      field_sources TEXT,
+      updated_at TEXT NOT NULL,
+      updated_by TEXT,
+      PRIMARY KEY (shop_key, metric_date, sales_channel)
+    );
+    CREATE INDEX IF NOT EXISTS idx_shop_daily_channel_metrics_date ON shop_daily_channel_metrics (metric_date);
+    CREATE TABLE IF NOT EXISTS shop_review_orders (
+      id TEXT PRIMARY KEY,
+      shop_key TEXT NOT NULL,
+      shop_name TEXT,
+      order_date TEXT NOT NULL,
+      order_no TEXT,
+      amount REAL,
+      received_amount REAL,
+      quantity REAL NOT NULL DEFAULT 1,
+      note TEXT,
+      created_at TEXT NOT NULL,
+      created_by TEXT,
+      updated_at TEXT NOT NULL,
+      miaoshou_observed_at TEXT, miaoshou_active INTEGER NOT NULL DEFAULT 1, miaoshou_shopee_sku INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_shop_review_orders_date ON shop_review_orders (order_date);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_shop_review_orders_no ON shop_review_orders (shop_key, order_no) WHERE order_no IS NOT NULL AND order_no <> '';
+    CREATE TABLE IF NOT EXISTS shop_daily_import_log (
+      id TEXT PRIMARY KEY,
+      source TEXT,
+      row_count INTEGER NOT NULL DEFAULT 0,
+      date_from TEXT,
+      date_to TEXT,
+      created_at TEXT NOT NULL,
+      created_by TEXT
+    );
+  ` },
+  audit: { name: "audit", sql: `
+    CREATE TABLE IF NOT EXISTS login_events (
+      id TEXT PRIMARY KEY, at REAL NOT NULL, channel TEXT NOT NULL, method TEXT NOT NULL,
+      username TEXT NOT NULL, userid TEXT NOT NULL, displayname TEXT NOT NULL, role TEXT NOT NULL,
+      outcome TEXT NOT NULL, reason TEXT NOT NULL, httpstatus INTEGER NOT NULL,
+      clientip TEXT NOT NULL, peerip TEXT NOT NULL, useragent TEXT NOT NULL, origin TEXT NOT NULL, durationms INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS login_events_recent ON login_events(at DESC,id DESC);
+    CREATE INDEX IF NOT EXISTS login_events_by_outcome ON login_events(outcome,at DESC);
+    CREATE INDEX IF NOT EXISTS login_events_by_channel ON login_events(channel,at DESC);
+    CREATE TABLE IF NOT EXISTS login_audit_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS login_event_collector_nodes (
+      eventid TEXT PRIMARY KEY, nodeid TEXT NOT NULL, nodename TEXT NOT NULL, nodehostname TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS action_events (
+      id TEXT PRIMARY KEY, created_at TEXT NOT NULL, ordinal INTEGER NOT NULL UNIQUE,
+      action TEXT NOT NULL, target_type TEXT NOT NULL, target_name TEXT NOT NULL,
+      actor_id TEXT NOT NULL, actor_name TEXT NOT NULL, actor_role TEXT NOT NULL,
+      client_ip TEXT NOT NULL, details_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS action_recent ON action_events(created_at DESC,ordinal DESC);
+    CREATE INDEX IF NOT EXISTS action_by_actor ON action_events(actor_id,created_at DESC);
+    CREATE INDEX IF NOT EXISTS action_by_target ON action_events(target_type,created_at DESC);
+  ` },
   hermes: { name: "hermes-integration", sql: `
     PRAGMA foreign_keys = ON;
     CREATE TABLE IF NOT EXISTS hermes_conversations (

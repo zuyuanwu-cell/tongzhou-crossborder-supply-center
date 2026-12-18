@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { createTrustedProxySet, normalizeIpAddress, resolveRequestIp } from "./client-ip.js";
-import { dirname } from "node:path";
+import { openRowStore, storageUrl } from "./storage-projection.js";
+import { actionRepository } from "./action-events.js";
+import { dirname, join } from "node:path";
 import initSqlJs from "sql.js";
 import { createPersistScheduler } from "./sqljs-persist-scheduler.js";
 
@@ -61,25 +63,14 @@ export async function initLoginAuditStore(dbPath, {
 } = {}) {
   const Sql = await initSqlJs();
   mkdirSync(dirname(dbPath), { recursive: true });
-  const db = existsSync(dbPath) ? new Sql.Database(readFileSync(dbPath)) : new Sql.Database();
+  const auditPath = join(dirname(dbPath), "audit.sqlite");
+  const pgAudit = Boolean(storageUrl("audit", auditPath));
+  if (pgAudit) dbPath = auditPath;
+  const { db, projection, atomic } = await openRowStore(Sql, dbPath, "audit");
+  const actions = projection ? actionRepository(db, atomic) : null;
   const trust = createTrustedProxySet(trustedProxies);
   const retain = Number.isInteger(retentionQuarters) ? Math.min(12, Math.max(1, retentionQuarters)) : 1;
-  db.run([
-    "CREATE TABLE IF NOT EXISTS login_events (",
-    " id TEXT PRIMARY KEY, at INTEGER NOT NULL, channel TEXT NOT NULL, method TEXT NOT NULL, username TEXT NOT NULL,",
-    " userId TEXT NOT NULL, displayName TEXT NOT NULL, role TEXT NOT NULL,",
-    " outcome TEXT NOT NULL, reason TEXT NOT NULL, httpStatus INTEGER NOT NULL,",
-    " clientIp TEXT NOT NULL, peerIp TEXT NOT NULL, userAgent TEXT NOT NULL, origin TEXT NOT NULL, durationMs INTEGER",
-    ");",
-    "CREATE INDEX IF NOT EXISTS login_events_recent ON login_events(at DESC, id DESC);",
-    "CREATE INDEX IF NOT EXISTS login_events_by_outcome ON login_events(outcome, at DESC);",
-    "CREATE TABLE IF NOT EXISTS login_audit_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
-    "CREATE TABLE IF NOT EXISTS login_event_collector_nodes (",
-    " eventId TEXT PRIMARY KEY, nodeId TEXT NOT NULL, nodeName TEXT NOT NULL, nodeHostname TEXT NOT NULL",
-    ");",
-  ].join("\n"));
-
-  const disk = createPersistScheduler({
+  const disk = projection ? { request() {}, flush: projection.drain, status: projection.status } : createPersistScheduler({
     name: "login-audit", delayMs: persistDelayMs,
     persistNow() {
       const temporary = dbPath + "." + process.pid + ".tmp";
@@ -109,29 +100,31 @@ export async function initLoginAuditStore(dbPath, {
     const key = year + "-" + (month / 3 + 1);
     if (!force && cleaned === key) return;
     const cutoff = Date.UTC(year, month - 3 * retain, 1) - BEIJING_OFFSET_MS;
-    db.run("DELETE FROM login_events WHERE at < ?", [cutoff]);
-    db.run("DELETE FROM login_event_collector_nodes WHERE eventId NOT IN (SELECT id FROM login_events)");
-    db.run("INSERT OR REPLACE INTO login_audit_settings VALUES ('last_cleaned_quarter', ?)", [key]);
+    atomic(() => {
+      db.run("DELETE FROM login_events WHERE at < ?", [cutoff]);
+      db.run("DELETE FROM login_event_collector_nodes WHERE eventId NOT IN (SELECT id FROM login_events)");
+      db.run("INSERT OR REPLACE INTO login_audit_settings VALUES ('last_cleaned_quarter', ?)", [key]);
+    });
     cleaned = key;
     disk.request();
   }
 
   const migratedIds = [];
-  for (const entry of legacyEntries) {
+  for (const entry of pgAudit ? [] : legacyEntries) {
     const previous = legacyEvent(entry);
     if (!previous) continue;
     insert(previous);
     migratedIds.push(entry.id);
   }
   cleanQuarter(Boolean(migratedIds.length));
-  disk.flush();
+  await disk.flush();
   // The operation log copy may only be removed once SQLite is durable.
   const importedIds = disk.status().pending ? [] : migratedIds;
 
   function record(req, { channel, username = "", user, outcome, reason, httpStatus, startedAt, node }) {
     cleanQuarter();
     const id = randomUUID();
-    insert({
+    atomic(() => insert({
       id, at: now(), channel, username: user?.username || username,
       method: channel === "setup" ? "setup" : reason === "collector_paired" ? "node_pair"
         : reason === "access_code_disabled" ? "legacy_access_code" : "account_password",
@@ -140,20 +133,23 @@ export async function initLoginAuditStore(dbPath, {
       outcome, reason: REASONS.has(reason) ? reason : "internal_error", httpStatus,
       durationMs: Number.isFinite(startedAt) ? Math.max(0, Math.round(performance.now() - startedAt)) : null,
       ...loginRequestMetadata(req, trust),
-    });
+    }));
     disk.request();
     return id;
   }
 
   function linkCollectorNode(eventId, userId, node) {
     if (!eventId) return false;
-    db.run(`INSERT INTO login_event_collector_nodes (eventId, nodeId, nodeName, nodeHostname)
-      SELECT id, ?, ?, ? FROM login_events
-      WHERE id = ? AND userId = ? AND channel = 'collector' AND outcome = 'success' AND at >= ?
-      ON CONFLICT(eventId) DO UPDATE SET nodeId = excluded.nodeId, nodeName = excluded.nodeName,
-        nodeHostname = excluded.nodeHostname WHERE login_event_collector_nodes.nodeId = ''`,
-    [text(node.id), text(node.name, 120), text(node.hostname, 120), eventId, userId, now() - 10 * 60 * 1000]);
-    if (!db.getRowsModified()) return false;
+    const changed = atomic(() => {
+      db.run(`INSERT INTO login_event_collector_nodes (eventId, nodeId, nodeName, nodeHostname)
+        SELECT id, ?, ?, ? FROM login_events
+        WHERE id = ? AND userId = ? AND channel = 'collector' AND outcome = 'success' AND at >= ?
+        ON CONFLICT(eventId) DO UPDATE SET nodeId = excluded.nodeId, nodeName = excluded.nodeName,
+          nodeHostname = excluded.nodeHostname WHERE login_event_collector_nodes.nodeId = ''`,
+      [text(node.id), text(node.name, 120), text(node.hostname, 120), eventId, userId, now() - 10 * 60 * 1000]);
+      return db.getRowsModified();
+    });
+    if (!changed) return false;
     disk.request();
     return true;
   }
@@ -184,7 +180,9 @@ export async function initLoginAuditStore(dbPath, {
     const total = Number(db.exec("SELECT COUNT(*)" + fromEvents + where, args)[0].values[0][0]);
     const pages = Math.max(1, Math.ceil(total / QUERY_LIMIT));
     const currentPage = Math.min(pages, Math.max(1, Math.trunc(Number(page)) || 1));
-    const statement = db.prepare(`SELECT login_events.*, coalesce(nodeId, '') AS nodeId,
+    const statement = db.prepare(`SELECT id,at,channel,method,username,userid AS userId,displayname AS displayName,
+      role,outcome,reason,httpstatus AS httpStatus,clientip AS clientIp,peerip AS peerIp,useragent AS userAgent,
+      origin,durationms AS durationMs, coalesce(nodeId, '') AS nodeId,
       coalesce(nodeName, '') AS nodeName, coalesce(nodeHostname, '') AS nodeHostname` +
       fromEvents + where + " ORDER BY at DESC, id DESC LIMIT ? OFFSET ?");
     const entries = [];
@@ -209,7 +207,7 @@ export async function initLoginAuditStore(dbPath, {
     }));
   }
 
-  return { record, linkCollectorNode, list, reviewEntries, importedIds, cleanQuarter, flush: disk.flush,
+  return { actions, close: async () => { await disk.flush(); db.close(); await projection?.close(); }, record, linkCollectorNode, list, reviewEntries, importedIds, cleanQuarter, flush: disk.flush,
     requestIp: req => resolveRequestIp(req, trust),
   };
 }
