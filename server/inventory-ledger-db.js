@@ -1,3 +1,4 @@
+import { Worker } from "node:worker_threads";
 import { digest } from "./storage-postgres.js";
 import { openProjection, storageUrl } from "./storage-projection.js";
 import { storeSchemas } from "./storage-schemas.js";
@@ -31,7 +32,7 @@ function dateKey(value) {
   return firstText(value).match(/^\d{4}-\d{2}-\d{2}/)?.[0] || "";
 }
 
-function orderKey(order, index = 0) {
+export function orderKey(order, index = 0) {
   return [
     firstText(order?.warehouseId, order?.warehouseName),
     firstText(order?.orderId, order?.orderNo, order?.externalOrderNo),
@@ -93,7 +94,9 @@ export async function initInventoryLedgerStore(dbPath, legacyOrderPayload = {}) 
   const orderQueryCache = new Map();
   const orderQueryCacheLimit = 2;
 
+  let orderRevision = 0;
   function invalidateOrderQueryCache() {
+    orderRevision++;
     orderQueryCache.clear();
   }
 
@@ -126,7 +129,7 @@ export async function initInventoryLedgerStore(dbPath, legacyOrderPayload = {}) 
     return all(db, "SELECT value FROM inventory_ledger_meta WHERE key = ?", [key])[0]?.value || "";
   }
 
-  function insertOrderRows(rows, updatedAt = new Date().toISOString()) {
+  function insertOrderRows(rows, updatedAt = new Date().toISOString(), positions = null) {
     const statement = db.prepare(`INSERT INTO warehouse_orders
       (order_key, warehouse_id, sku, ship_date, quantity, order_no, line_id, payload_json, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -135,17 +138,20 @@ export async function initInventoryLedgerStore(dbPath, legacyOrderPayload = {}) 
         payload_json=excluded.payload_json,updated_at=excluded.updated_at
       WHERE warehouse_orders.payload_json IS NOT excluded.payload_json OR warehouse_orders.line_id IS NOT excluded.line_id`);
     try {
-      rows.forEach((order, index) => statement.run([
-        orderKey(order, index),
-        firstText(order?.warehouseId, order?.warehouseName),
-        firstText(order?.sku, order?.countrySku).toUpperCase(),
-        dateKey(order?.shippedAt || order?.createdAt),
-        number(order?.quantity || order?.shippedQty),
-        firstText(order?.orderNo, order?.orderId, order?.externalOrderNo),
-        firstText(order?.lineId, order?.orderItemId, index),
-        JSON.stringify(order || {}),
-        updatedAt,
-      ]));
+      rows.forEach((order, offset) => {
+        const index = positions ? positions[offset] : offset;
+        statement.run([
+          orderKey(order, index),
+          firstText(order?.warehouseId, order?.warehouseName),
+          firstText(order?.sku, order?.countrySku).toUpperCase(),
+          dateKey(order?.shippedAt || order?.createdAt),
+          number(order?.quantity || order?.shippedQty),
+          firstText(order?.orderNo, order?.orderId, order?.externalOrderNo),
+          firstText(order?.lineId, order?.orderItemId, index),
+          JSON.stringify(order || {}),
+          updatedAt,
+        ]);
+      });
     } finally {
       statement.free();
     }
@@ -189,6 +195,32 @@ export async function initInventoryLedgerStore(dbPath, legacyOrderPayload = {}) 
       db.run("ROLLBACK");
       throw error;
     }
+  }
+
+  async function syncOrderFile(snapshotPath, metadata, isCurrent) {
+    if (!projection) throw Error("PostgreSQL required for background comparison");
+    const revision = orderRevision;
+    await projection.drain();
+    const diff = await new Promise((resolve, reject) => {
+      const worker = new Worker(new URL("./order-delta-worker.js", import.meta.url), { workerData: { snapshotPath, dbPath } });
+      worker.once("message", resolve);
+      worker.once("error", reject);
+      worker.once("exit", () => reject(Error("Order comparison exited without a result")));
+    });
+    // A later write always wins. No SQLite transaction is held across an await.
+    if (!isCurrent()) return null;
+    if (revision !== orderRevision) throw Error("Order projection changed during comparison");
+    const at = new Date().toISOString();
+    db.run("BEGIN");
+    try {
+      if (diff.remove.length) db.run("DELETE FROM warehouse_orders WHERE order_key IN (SELECT value FROM json_each(?))", [JSON.stringify(diff.remove)]);
+      insertOrderRows(diff.rows, at, diff.positions);
+      setMeta("ordersUpdatedAt", at);
+      setMeta("orderSyncMetadata", metadata);
+      projection.commit();
+      invalidateOrderQueryCache();
+    } catch (error) { db.run("ROLLBACK"); throw error; }
+    return { version:diff.version, upserted:diff.rows.length, removed:diff.remove.length };
   }
 
   function replaceWarehouseOrders(warehouseIds, orders, { persist: shouldPersist = true } = {}) {
@@ -379,6 +411,7 @@ export async function initInventoryLedgerStore(dbPath, legacyOrderPayload = {}) 
     listOrders,
     persist,
     replaceAllOrders,
+    syncOrderFile: projection ? syncOrderFile : null,
     replaceWarehouseOrders,
     upsertDailyLedger,
     upsertOrders,

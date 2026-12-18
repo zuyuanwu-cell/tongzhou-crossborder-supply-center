@@ -1,3 +1,4 @@
+import { contentDigest } from "./snapshot-version.js";
 import { observeApi, monitorLoop } from "./api-latency.js";
 import { sanitizeActionLogDetails } from "./action-events.js";
 import http from "node:http";
@@ -380,7 +381,6 @@ const inventorySnapshotCapturesInFlight = new Set();
 const movementSnapshotCapturesInFlight = new Set();
 let movementOrderFileRevision = 0;
 let cachedOrdersSync = loadJsonCache(orderCachePath) || { syncedAt: "", orders: [], results: [] };
-const ARRAY_CONTENT_VOLATILE_KEYS = new Set(["syncedAt", "fetchedAt", "capturedAt"]);
 const arrayContentVersionCache = new WeakMap();
 let lastSavedOrderContentVersion = "";
 let cachedOrderSyncJobs = loadJsonCache(orderSyncJobsCachePath) || { updatedAt: "", jobs: [] };
@@ -1144,7 +1144,7 @@ function saveMovementHistoryCache(payload) {
   invalidateDerivedResponses();
 }
 
-function saveOrderCache(payload) {
+function writeOrderSnapshot(payload) {
   // The order snapshot is the source of truth for the background analytics
   // worker. Keeping this compact cuts synchronous serialization and disk I/O;
   // rebuilding the 60k+ row sql.js table in the API process used to freeze all
@@ -1154,17 +1154,21 @@ function saveOrderCache(payload) {
   writeFileSync(temporaryOrderPath, JSON.stringify(payload), { encoding: "utf8", mode: 0o600 });
   renameSync(temporaryOrderPath, orderCachePath);
   movementOrderFileRevision += 1;
+}
+
+function saveOrderCache(payload) {
+  writeOrderSnapshot(payload);
   // 订单内容没有变化时（定时同步大多如此），保留经营分析缓存和物化结果，避免无谓的全量重算。
   // 每次保存都重新计算，防止数组被原地修改后沿用旧版本号。
   if (Array.isArray(payload?.orders)) arrayContentVersionCache.delete(payload.orders);
   const contentVersion = arrayContentVersion(payload?.orders);
   if (contentVersion !== lastSavedOrderContentVersion) {
-    lastSavedOrderContentVersion = contentVersion;
     inventoryLedgerStore.replaceAllOrders(payload?.orders || [], {
       syncedAt: payload?.syncedAt || "",
       dataRevisionAt: payload?.dataRevisionAt || "",
       results: payload?.results || [],
     });
+    lastSavedOrderContentVersion = contentVersion;
     clearPerformanceAnalyticsResponseCache();
     setImmediate(() => {
       if (backgroundJobsEnabled) void warmPerformanceAnalyticsMaterialization();
@@ -1178,17 +1182,33 @@ function arrayContentVersion(rows) {
   if (!Array.isArray(rows)) return "";
   const cached = arrayContentVersionCache.get(rows);
   if (cached) return cached;
-  const lines = rows.map((row) => JSON.stringify(row, (key, value) => (ARRAY_CONTENT_VOLATILE_KEYS.has(key) ? undefined : value)) || "");
-  lines.sort();
-  const hash = createHash("sha1");
-  hash.update(String(rows.length));
-  for (const line of lines) {
-    hash.update(line);
-    hash.update("\n");
-  }
-  const version = hash.digest("hex").slice(0, 16);
+  const version = contentDigest(rows);
   arrayContentVersionCache.set(rows, version);
   return version;
+}
+
+async function saveScheduledOrders(payload) {
+  if (!inventoryLedgerStore.syncOrderFile) return saveOrderCache(payload);
+  const started = performance.now();
+  writeOrderSnapshot(payload);
+  const revision = movementOrderFileRevision;
+  const current = () => revision === movementOrderFileRevision && cachedOrdersSync === payload;
+  const written = performance.now();
+  invalidateDerivedResponses();
+  const delta = await inventoryLedgerStore.syncOrderFile(orderCachePath, {
+    syncedAt: payload.syncedAt || "", dataRevisionAt: payload.dataRevisionAt || "", results: payload.results || [],
+  }, current);
+  if (!delta || !current()) return;
+  arrayContentVersionCache.set(payload.orders, delta.version);
+  invalidateDerivedResponses();
+  if (delta.version !== lastSavedOrderContentVersion) {
+    lastSavedOrderContentVersion = delta.version;
+    clearPerformanceAnalyticsResponseCache();
+    setImmediate(() => { if (backgroundJobsEnabled) void warmPerformanceAnalyticsMaterialization(); });
+  }
+  console.info("[order-delta]", JSON.stringify({ at:new Date().toISOString(), rows:payload.orders.length,
+    upserted:delta.upserted, removed:delta.removed, writeMs:Math.round(written-started),
+    comparisonAndCommitMs:Math.round(performance.now()-written) }));
 }
 
 function saveOrderSyncJobsCache() {
@@ -8530,13 +8550,13 @@ async function runOrderSyncJob(jobId) {
     saveOrderSyncJobsCache();
   }
 
+  await saveScheduledOrders(cachedOrdersSync);
   job.status = hadFailure ? "partial" : "completed";
   job.completedAt = new Date().toISOString();
   job.currentWarehouseId = "";
   job.currentWarehouseName = "";
   job.currentChunkLabel = "";
   job.message = hadFailure ? "Completed with partial failures" : "Completed";
-  saveOrderCache(cachedOrdersSync);
   saveOrderSyncJobsCache();
   clearPerformanceAnalyticsResponseCache();
   try {

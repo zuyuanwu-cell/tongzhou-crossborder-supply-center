@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 // Explicit offline migration and recovery. Uses credentials from a protected file, never argv.
 import { readFileSync, existsSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
@@ -88,8 +90,23 @@ try {
       // This path is limited to an unactivated shadow copy. The previous verified
       // image stays visible until the replacement has passed all per-table hashes.
       validate();
-      await client.query("TRUNCATE " + defs.map(t => t.name).join(","));
-      for (const t of defs) { await copy(t); await check(t); }
+      let changed = defs;
+      const previous = process.env.TZ_VERIFIED_SQLITE;
+      if (previous && ["performance","bridge"].includes(key)) {
+        // Reuse an already verified table only when an independent SQLite reader
+        // proves every value is identical in both SHA-bound input images.
+        const diff = JSON.parse(execFileSync("python3", [fileURLToPath(new URL("./storage/compare-images.py",import.meta.url)),
+          previous, file, state.source, sourceHash], { input:JSON.stringify(defs),encoding:"utf8",timeout:120000 }));
+        changed = defs.filter(t => diff.includes(t.name));
+        for (const t of defs.filter(t=>!diff.includes(t.name))) {
+          const old = state.manifest[t.name];
+          if (!old?.hash || old.count !== Number((await client.query("SELECT count(*) FROM " + t.name)).rows[0].count))
+            throw Error("Unverified previous table: " + t.name);
+          summary[t.name]=old;
+        }
+      }
+      if (changed.length) await client.query("TRUNCATE " + changed.map(t => t.name).join(","));
+      for (const t of changed) { await copy(t); await check(t); }
       await client.query("UPDATE tz_storage SET source=$1,manifest=$2 WHERE name=$3 AND NOT activated AND seq=0",[sourceHash,summary,key]);
     } else {
       if (key !== "hermes") throw Error("Changed input requires staging a fresh database");

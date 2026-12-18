@@ -1,0 +1,42 @@
+import { strict as assert } from "node:assert";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { initInventoryLedgerStore } from "../server/inventory-ledger-db.js";
+import { contentDigest } from "../server/snapshot-version.js";
+const root = process.argv[2];
+process.env.SUPPLY_STORAGE_CONFIG = join(root, "local.json");
+const u = new URL(JSON.parse(readFileSync(process.env.SUPPLY_STORAGE_CONFIG)).ledger);
+assert.equal(u.hostname,"127.0.0.1");
+assert.equal(u.pathname,"/tz_ledger");
+assert.ok(Number(u.port)>10000);
+const file=join(root,"test-orders.json");
+const ledger=await initInventoryLedgerStore(join(root,"ledger.sqlite"));
+const item=(id,quantity)=>({warehouseId:"w",orderId:id,sku:"abc",quantity,shippedAt:"2026-12-12"});
+const orders=[item("a",1),item("b",2),item("c",3)];
+const sync=async (current=true)=>{
+  writeFileSync(file, JSON.stringify({orders}));
+  const result=await ledger.syncOrderFile(file,{},()=>current);
+  if (current) {
+    assert.equal(result.version,contentDigest(orders));
+    assert.deepEqual(await ledger.readOrders(),ledger.listOrders());
+  }
+  return result;
+};
+ledger.replaceAllOrders(orders);
+assert.equal((await sync()).upserted,0);
+orders[1].quantity=9;
+assert.equal(await sync(false),null);
+assert.equal(ledger.listOrders()[1].quantity,2);
+const correction=await sync();
+assert.equal(correction.upserted,1);
+assert.equal(correction.removed,0);
+assert.equal(ledger.listOrders()[1].quantity,9);
+assert.equal((await sync()).upserted,0);
+orders.pop();
+assert.equal((await sync()).removed,1);
+orders.push({...item("new",1),lineId:"L"},{...item("new",7),lineId:"L"});
+assert.equal((await sync()).upserted,1);
+assert.equal(ledger.listOrders().find(x=>x.orderId==="new").quantity,7);
+assert.equal((await sync()).upserted,0);
+await ledger.close();
+console.log("Order snapshot differential sync, superseded writes, fallback line keys, duplicate keys and restartable repeats passed");
