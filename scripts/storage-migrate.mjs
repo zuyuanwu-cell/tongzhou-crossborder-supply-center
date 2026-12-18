@@ -83,7 +83,14 @@ try {
   if (mode === "refresh") {
     if (state.activated || Number(state.seq)) throw Error("Cannot refresh an activated store");
     if (state.source === sourceHash) { console.log("Source unchanged",key); }
-    else {
+    else if (key === "ledger" && process.env.TZ_REFRESH_STAGED_LEDGER === "1") {
+      // This path is limited to an unactivated shadow copy. The previous verified
+      // image stays visible until the replacement has passed all per-table hashes.
+      validate();
+      await client.query("TRUNCATE inventory_ledger_meta, warehouse_orders, inventory_daily_ledger");
+      for (const t of defs) { await copy(t); await check(t); }
+      await client.query("UPDATE tz_storage SET source=$1,manifest=$2 WHERE name=$3 AND NOT activated AND seq=0",[sourceHash,summary,key]);
+    } else {
       if (key !== "hermes") throw Error("Changed input requires staging a fresh database");
       // Only case events are append-only. Cold rows were checked on staging and are rechecked by verify.
       const old = state.manifest[history];
