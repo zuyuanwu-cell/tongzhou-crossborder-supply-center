@@ -44,6 +44,11 @@ export const storeSchemas = {
       completed_at TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
+      input_text TEXT NOT NULL DEFAULT '',
+      parent_run_id TEXT,
+      plan_json TEXT NOT NULL DEFAULT '{"steps":[]}',
+      checkpoint_json TEXT,
+      stage_no INTEGER NOT NULL DEFAULT 1,
       FOREIGN KEY(conversation_id) REFERENCES hermes_conversations(id)
     );
     CREATE INDEX IF NOT EXISTS idx_hermes_runs_user_status ON hermes_runs(user_id, status, updated_at);
@@ -115,7 +120,8 @@ export const storeSchemas = {
       last_notified_severity TEXT,
       version INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
+      updated_at TEXT NOT NULL,
+      change_summary_json TEXT NOT NULL DEFAULT '{"changed":false,"summary":"暂无变化记录","added":[],"updated":[],"removed":[]}'
     );
     CREATE INDEX IF NOT EXISTS idx_agent_cases_status ON agent_exception_cases(status, severity, last_seen_at);
     CREATE INDEX IF NOT EXISTS idx_agent_cases_scope ON agent_exception_cases(warehouse_id, sku, status);
