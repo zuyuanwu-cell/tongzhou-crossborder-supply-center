@@ -1418,7 +1418,20 @@ class Collector {
   }
 
   /** 中台店铺自动匹配：名称（忽略大小写/空格/符号）一致且站点一致。 */
-  matchZhongtaiShop(storeName, site, identity = null, platformId = "") {
+  matchZhongtaiShop(storeName, site, identity = null, platformId = "", storeId = "") {
+    if (platformId === "shopee") {
+      const shops = this.config().zhongtaiShops || [];
+      const scoped = shops.filter(shop => site && shop.countryCode === site && String(shop.platform).toLowerCase() === "shopee");
+      if (shops.some(shop => shop.bindingRequired)) {
+        const pinned = scoped.filter(shop => storeId && shop.ziniaoStoreId === String(storeId));
+        return pinned.length === 1 ? pinned[0] : null;
+      }
+      // Legacy directories have no stable IDs. Never guess from usernames or substrings.
+      const name = String(identity?.shopName || storeName || "").normalize("NFKC").trim().toLowerCase();
+      const exact = scoped.filter(shop => name && [shop.shopName, shop.miaoshouShopName, shop.miaoshouAlias, shop.rawName]
+        .some(value => String(value || "").normalize("NFKC").trim().toLowerCase() === name));
+      return exact.length === 1 ? exact[0] : null;
+    }
     const candidates = [
       ...(Array.isArray(identity?.shopNames) ? identity.shopNames : []),
       identity?.username,
@@ -1432,7 +1445,24 @@ class Collector {
     return null;
   }
 
+  verifyShopeeIdentity(store, targets, identity) {
+    if (!(this.config().zhongtaiShops || []).some(shop => shop.bindingRequired)) return;
+    const shop = this.matchZhongtaiShop(store.storeName, targets[0]?.country, identity, "shopee", store.storeId);
+    const id = String(identity?.shopId || "");
+    const norm = value => String(value || "").normalize("NFKC").toLowerCase().replace(/[\s\p{P}\p{S}_]+/gu, "");
+    const name = norm(identity?.shopName || identity?.username);
+    const known = name && shop?.verifiedNames?.some(value => norm(value) === name);
+    if (!shop || targets.length !== 1 || shop.shopKey !== targets[0].shopKey ||
+        (identity?.region && identity.region.toUpperCase() !== shop.countryCode) ||
+        (id ? !/^\d{7,}$/.test(id) || (shop.expectedShopId && id !== shop.expectedShopId) ||
+          (shop.expectedSuffix && !id.endsWith(shop.expectedSuffix)) || (!shop.expectedShopId && !shop.expectedSuffix && !known) : !known)) {
+      throw Object.assign(new Error("Shopee 登录店铺与中台绑定冲突或无法核实身份，已停止本店上传。请核对紫鸟店铺和站点。"),
+        { code: "STORE_MAPPING_REQUIRED", retryable: false });
+    }
+  }
+
   matchZhongtaiShopName(storeName, site, platformId = "") {
+    if (platformId === "shopee") return this.matchZhongtaiShop(storeName, site, null, platformId);
     const shops = this.config().zhongtaiShops || [];
     if (!shops.length) return null;
     const norm = (value) => String(value || "").normalize("NFKC").toLowerCase().replace(/[\s\p{P}\p{S}_]+/gu, "");
@@ -1480,9 +1510,11 @@ class Collector {
       const settings = config.stores[store.storeId] || {};
       const template = this.templateFor(settings, platform);
       const { site } = platform.storeSite(store);
-      const manual = (settings.targets || []).filter((target) => target.enabled !== false && (target.shopName || target.shopKey));
-      const matched = manual.length ? null : this.matchZhongtaiShop(store.storeName, site, settings.identity, platform.id);
+      const locked = platform.id === "shopee" && (config.zhongtaiShops || []).some(shop => shop.bindingRequired);
+      const manual = locked ? [] : (settings.targets || []).filter((target) => target.enabled !== false && (target.shopName || target.shopKey));
+      const matched = manual.length ? null : this.matchZhongtaiShop(store.storeName, site, settings.identity, platform.id, store.storeId);
       return {
+        locked,
         storeId: store.storeId,
         storeName: store.storeName,
         platformName: store.platformName,
@@ -1527,13 +1559,14 @@ class Collector {
       }
       const { site } = platform.storeSite(store);
       const origin = this.storeOrigin(store, platform, settings);
-      let targets = (settings.targets || []).filter((target) => target.enabled !== false && (target.shopName || target.shopKey));
+      const locked = platform.id === "shopee" && (config.zhongtaiShops || []).some(shop => shop.bindingRequired);
+      let targets = locked ? [] : (settings.targets || []).filter((target) => target.enabled !== false && (target.shopName || target.shopKey));
       if (!targets.length) {
         if (!site) {
           skipped.push({ storeId: store.storeId, storeName: store.storeName, reason: "无法从紫鸟平台名识别站点，请在店铺里手动选择" });
           continue;
         }
-        const matched = this.matchZhongtaiShop(store.storeName, site, settings.identity, platform.id);
+        const matched = this.matchZhongtaiShop(store.storeName, site, settings.identity, platform.id, store.storeId);
         targets = [{ id: `auto-${store.storeId}`, shopName: matched?.shopName || store.storeName, shopKey: matched?.shopKey || "", country: site, auto: true }];
       }
       targets = targets.map((target, index) => ({ ...target, id: target.id || `t${index}`, country: target.country || site }));
@@ -1623,6 +1656,13 @@ class Collector {
       setStage("page_ready");
       await this.ensurePage(store.storeId, platform, page);
       if (rebateHistory) {
+        let identity;
+        if ((this.config().zhongtaiShops || []).some(shop => shop.bindingRequired)) {
+          const check = await this.runReplayBatches({ storeId: store.storeId, storeName: store.storeName,
+            requests: platform.identityRequests(origin), platform, page, timeoutMs: 60000, onProgress });
+          identity = platform.parseIdentity(check.results);
+          this.verifyShopeeIdentity(store, targets, identity);
+        }
         setStage("ad_credits");
         onProgress({ storeId: store.storeId, phase: "ad_credits", message: store.storeName + "：核对历史免费广告额度" });
         const credits = await collectShopeeAdCredits({
@@ -1633,6 +1673,8 @@ class Collector {
         for (const [date, credit] of credits) {
           rows.push({
             _storeId: store.storeId, _rebateHistory: true, shopKey: target.shopKey, shopName: target.shopName,
+            evidence: { storeId: store.storeId, site: target.country, shopeeShopId: identity?.shopId,
+              shopRegion: identity?.region, platformShopName: identity?.shopName || identity?.username },
             country: creditSite.code, platform: "shopee", currency: creditSite.currency, date, adRebate: credit.amount,
           });
         }
@@ -1653,7 +1695,7 @@ class Collector {
           });
           for (const target of targets) {
             if (!target.auto || target.shopKey) continue;
-            const matched = this.matchZhongtaiShop(store.storeName, target.country, pageIdentity, platform.id);
+            const matched = this.matchZhongtaiShop(store.storeName, target.country, pageIdentity, platform.id, store.storeId);
             if (matched) Object.assign(target, { shopKey: matched.shopKey, shopName: matched.shopName });
           }
         }
@@ -1691,15 +1733,16 @@ class Collector {
         timeoutMs,
         onProgress,
       });
-      // 记住店铺身份；自动对应没对上的，用 Shopee 登录名 / 店铺名再对一次。
+      // Re-check the live session even when the plan already has a target.
       const identity = pageIdentity || (platform.parseIdentity ? platform.parseIdentity(replay.results) : null);
+      if (platform.id === "shopee" && mode === "upload") this.verifyShopeeIdentity(store, targets, identity);
       if (identity) {
         this.store.update((config) => {
           config.stores[store.storeId] = { ...(config.stores[store.storeId] || { storeId: store.storeId, storeName: store.storeName }), identity };
         });
         for (const target of targets) {
           if (!target.auto || target.shopKey) continue;
-          const matched = this.matchZhongtaiShop(store.storeName, target.country, identity, platform.id);
+          const matched = this.matchZhongtaiShop(store.storeName, target.country, identity, platform.id, store.storeId);
           if (matched) Object.assign(target, { shopKey: matched.shopKey, shopName: matched.shopName });
         }
       }
@@ -1864,6 +1907,8 @@ class Collector {
             evidence: {
               storeId: store.storeId,
               storeName: store.storeName,
+              ...(platform.id === "shopee" ? { shopeeShopId: identity?.shopId, shopRegion: identity?.region,
+                platformShopName: identity?.shopName || identity?.username } : {}),
               site: target.country,
               origin,
               templateId: template.id || "",

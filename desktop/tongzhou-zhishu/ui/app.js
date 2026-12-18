@@ -228,7 +228,7 @@ function viewStores() {
   const shops = config.zhongtaiShops || [];
   return `
     <h1>店铺</h1>
-    <p class="subtitle">紫鸟里的 Shopee 店铺会自动参与采集，并按店铺名自动对应中台店铺。对不上的店铺在右侧选一下即可。</p>
+    <p class="subtitle">已绑定的 Shopee 店铺按紫鸟店铺编号对应，上传前会核对登录身份和站点。未核实的店铺暂停写入。</p>
     <div class="toolbar">
       <button class="btn" data-action="stores-refresh" ${S.busy.stores ? "disabled" : ""}>${S.busy.stores ? "读取中…" : "重新读取紫鸟店铺"}</button>
       <input placeholder="搜索店铺" data-bind="storeFilter" value="${esc(S.storeFilter)}" style="width:200px">
@@ -246,9 +246,9 @@ function viewStores() {
           <td><input type="checkbox" data-action="store-toggle" data-id="${esc(store.storeId)}" ${store.enabled ? "checked" : ""}></td>
           <td><b>${esc(store.storeName)}</b><div class="muted small">${esc(store.platformName)}</div></td>
           <td>${store.site ? esc((sites.find((site) => site.code === store.site) || {}).name || store.site) : `<span class="tag warn">未识别</span>`}</td>
-          <td>${multi ? store.targets.map((item) => `<span class="tag info">${esc(item.shopName)}</span>`).join(" ") : `
+          <td>${store.locked ? (selected ? `<b>${esc(target.shopName)}</b><div><span class="tag ok">中台已绑定</span></div>` : '<span class="tag warn">待核实 · 暂停写入</span>') : multi ? store.targets.map((item) => `<span class="tag info">${esc(item.shopName)}</span>`).join(" ") : `
             <select data-action="store-shop" data-id="${esc(store.storeId)}" style="max-width:320px">
-              <option value="">${target.auto && !target.matched ? `（未对上）按「${esc(store.storeName)}」新建` : `按「${esc(target.shopName)}」`}</option>
+              <option value="">${target.auto && !target.matched ? "待核实 · 暂停写入" : `按「${esc(target.shopName)}」`}</option>
               ${options.map((shop) => `<option value="${esc(shop.shopKey)}" ${shop.shopKey === selected ? "selected" : ""}>${esc(shop.shopName)}${shop.country ? ` · ${esc(shop.country)}` : ""}</option>`).join("")}
             </select>
             ${target.auto && target.matched ? `<span class="tag ok">自动对应</span>` : ""}${target.auto && !target.matched && shops.length ? `<span class="tag warn">请选择</span>` : ""}`}

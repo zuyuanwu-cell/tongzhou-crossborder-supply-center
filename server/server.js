@@ -121,6 +121,7 @@ import { createPerformanceAnalyticsQueryService } from "./performance-query-serv
 import { miaoshouBusinessDate, normalizeMiaoshouRevenueBasis, MIAOSHOU_REVENUE_BASES } from "./miaoshou-performance.js";
 import { formatDailyRow, buildShopDailyReport, normalizeShopFeeRule, parseShopDailyImport, prepareShopDailyMetrics, validateShopFeeRule, METRIC_FIELDS as SHOP_DAILY_METRIC_FIELDS } from "./shop-daily-report.js";
 import { buildShopDailyCoverage, dateTime as shopDailyDateTime, selectShopDailyRecollect } from "./shop-daily-coverage.js";
+import { loadShopeeBindings } from "./shopee-bindings.js";
 import { initShopDailyReportStore } from "./shop-daily-report-db.js";
 import { projectShopDailyRow, projectShopDailyTikTok, projectShopReviewOrder, shopDailyPermissions } from "./shop-daily-access.js";
 import { createShopDailyIngestIdempotency } from "./shop-daily-ingest-idempotency.js";
@@ -199,6 +200,7 @@ loadEnvFile();
 const port = Number(process.env.API_PORT || 8787);
 const backgroundJobsEnabled = process.env.BACKGROUND_JOBS_ENABLED !== "false";
 const cacheDir = resolve(process.env.CACHE_DIR || resolve(process.cwd(), ".cache"));
+const shopeeBindings = loadShopeeBindings(cacheDir);
 const warehouseRentStore = createWarehouseRentStore(resolve(cacheDir, "warehouse-rent"));
 const warehouseRentSyncIds = new Set(String(process.env.WMS_RENT_SYNC_WAREHOUSE_IDS || "").split(",").map((id) => id.trim()).filter(Boolean));
 const warehouseRentCodes = new Map(String(process.env.WMS_RENT_WAREHOUSE_CODES || "").split(",")
@@ -7099,7 +7101,7 @@ async function shopDailyContext(auth, { dateFrom = "", dateTo = "", reviewOrders
         filters: { dateFrom, dateTo },
         scopes: scopesWithShops,
         queryType: "shop-daily",
-        params: { orderNos, scopeOnly },
+        params: { orderNos, scopeOnly, aliases: shopeeBindings.aliases },
       });
     }
   } catch (error) {
@@ -7108,9 +7110,15 @@ async function shopDailyContext(auth, { dateFrom = "", dateTo = "", reviewOrders
   }
   if (queryResult.dataVersion !== materialization.dataVersion) throw new Error("订单版本已更新，请刷新日报。");
   const visibleShopKeys = queryResult.visibleShopKeys === null ? null : new Set(queryResult.visibleShopKeys || []);
-  const allShops = materialization.shopDirectory?.shops || [];
+  const allShops = shopeeBindings.profiles(materialization.shopDirectory?.shops || [],
+    miaoshouAutomation.shopDirectoryContext().shops || []);
   const directoryShopKeys = new Set(allShops.map((shop) => shop.key));
-  const shops = allShops.filter((shop) => visibleShopKeys === null || visibleShopKeys.has(shop.key));
+  const shops = allShops.filter((shop) => {
+    if (visibleShopKeys !== null && !visibleShopKeys.has(shop.key)) return false;
+    const target = shopeeBindings.byKey.get(shop.key)?.shopKey;
+    return !target || target === shop.key || !directoryShopKeys.has(target) ||
+      (visibleShopKeys !== null && !visibleShopKeys.has(target));
+  });
   return {
     directoryShopKeys,
     exchangeRates,
@@ -7321,8 +7329,17 @@ async function canAccessShopDailyShops(auth, shopKeys) {
   return visibleShopKeys !== null && shopKeys.every((key) => visibleShopKeys.has(key));
 }
 
-async function importShopDailyMetrics({ rows = [], source = "import", dryRun = false, auth = directAuth, errors: parseErrors = [], skipped = 0, columns = [], preserveAdRebate = false } = {}) {
+async function importShopDailyMetrics({ rows = [], source = "import", dryRun = false, auth = directAuth, errors: parseErrors = [], skipped = 0, columns = [], preserveAdRebate = false, pinIdentities } = {}) {
   const context = await shopDailyContext(auth, { scopeOnly: true });
+  if (pinIdentities) {
+    const directory = new Map(context.shops.map(shop => [shop.key, shop]));
+    for (const row of rows) {
+      const binding = shopeeBindings.byKey.get(row.shopKey);
+      if (binding && directory.get(row.shopKey)?.miaoshouShopId !== binding.miaoshouShopId) {
+        throw Object.assign(Error("中台妙手店铺绑定已变更，整批未写入。"), { code: "STORE_MAPPING_REQUIRED" });
+      }
+    }
+  }
   const prepared = prepareShopDailyMetrics(rows, context.shops);
   const visibleRows = context.visibleShopKeys === null
     ? prepared.rows
@@ -7347,6 +7364,7 @@ async function importShopDailyMetrics({ rows = [], source = "import", dryRun = f
   if (dryRun || !visibleRows.length || (source === "import" && context.visibleShopKeys !== null && (scopeRejected || prepared.errors.length))) {
     return preview;
   }
+  pinIdentities?.();
   const result = shopDailyReportStore.upsertMetrics(visibleRows, { source, updatedBy: shopDailyActor(auth) || source, preserveAdRebate });
   // resolved：每行最终写入的店铺（采集证据按它归档）；调用方用完后不返回给客户端。
   return { ...preview, written: result.written, resolved: visibleRows.map((row) => ({ shopKey: row.shopKey, shopName: row.shopName, date: row.date, lines: row.lines || [] })) };
@@ -8599,6 +8617,7 @@ async function buildShopDailyOrdersResponse(params = {}, auth = directAuth) {
       scopes: scopesWithShops,
       queryType: "shop-daily-orders",
       params: {
+        aliases: shopeeBindings.aliases,
         shopKey: String(params.shopKey || ""),
         platform: String(params.platform || ""),
         search: String(params.search || "").slice(0, 120),
@@ -15746,9 +15765,10 @@ async function handleRequest(req, res) {
         sendJson(res, 401, { ok: false, message: "采集令牌无效。" });
         return;
       }
-      const context = await shopDailyContext(directAuth, {});
+      const context = await shopDailyContext(directAuth, { scopeOnly: true });
       const shops = context.shops.map((shop) => ({
         shopKey: String(shop.key || ""),
+        miaoshouShopId: String(shop.miaoshouShopId || ""),
         shopName: String(shop.displayName || shop.rawName || ""),
         rawName: String(shop.rawName || ""),
         alias: String(shop.alias || ""),
@@ -15759,7 +15779,7 @@ async function handleRequest(req, res) {
         platform: String(shop.platform || ""),
         projectGroup: String(shop.projectGroup || ""),
       })).filter((shop) => shop.shopKey && shop.shopName);
-      sendJson(res, 200, { ok: true, shops });
+      sendJson(res, 200, { ok: true, shops: shopeeBindings.directory(collectorNodeFromRequest(req)?.id, shops) });
       return;
     }
 
@@ -15824,6 +15844,7 @@ async function handleRequest(req, res) {
       }).filter((row) => /^\d{4}-\d{2}-\d{2}$/.test(row.date));
       const source = String(body.source || "ziniao").replace(/[^a-z0-9_-]/gi, "").slice(0, 32) || "ziniao";
       try {
+        const pinIdentities = shopeeBindings.validate(ingestNode, rows, inputRows, normalizedCountryKey);
         if (source === "shopee_ad_history") {
           const stores = new Map(collectorCenter.storeIndex()
             .filter(store => store.nodeId === ingestNode?.id && store.enabled && store.matched && /shopee/i.test(store.platform))
@@ -15836,7 +15857,7 @@ async function handleRequest(req, res) {
             return;
           }
         }
-        const { resolved, ...result } = await importShopDailyMetrics({ rows, source: source === "shopee_ad_history" ? "ziniao" : source, dryRun: Boolean(body.dryRun), auth: directAuth, preserveAdRebate: source === "shopee_ad_history" });
+        const { resolved, ...result } = await importShopDailyMetrics({ rows, source: source === "shopee_ad_history" ? "ziniao" : source, dryRun: Boolean(body.dryRun), auth: directAuth, preserveAdRebate: source === "shopee_ad_history", pinIdentities });
         if (!result.dryRun && result.written) {
           appendActionLog(directAuth, "采集写入店铺日报", "shop_daily_report", `${result.dateFrom}~${result.dateTo}`, { rows: result.written, source });
           if (ingestNode && source !== "shopee_ad_history" && Array.isArray(resolved)) {
@@ -15848,6 +15869,10 @@ async function handleRequest(req, res) {
         sendJson(res, 200, result);
       } catch (error) {
         shopDailyIngestIdempotency.abort(idempotencyKey, requestDigest);
+        if (error.code === "STORE_MAPPING_REQUIRED") {
+          sendJson(res, 409, { ok: false, code: error.code, message: error.message });
+          return;
+        }
         throw error;
       }
       return;

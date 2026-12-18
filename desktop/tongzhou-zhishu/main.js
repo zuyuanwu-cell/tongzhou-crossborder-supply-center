@@ -303,6 +303,9 @@ async function startCollect({ storeIds = null, dates = null, mode = "upload", re
     agent.activity = { at: Date.now() };
     agent.progress = "";
     if (trigger === "schedule") store.update(config => { config.scheduledAt = new Date().toISOString(); });
+    if (mode === "upload" && readToken()) {
+      await refreshZhongtaiShops().catch(error => log("warn", "读取中台店铺失败，沿用上次名单，上传时由中台再次校验：" + error.message));
+    }
     const result = await collector.collect({
       storeIds,
       dates,
@@ -425,7 +428,7 @@ handle("zhongtai:test", async () => {
 
 async function refreshZhongtaiShops() {
   const shops = await zhongtai().listShops();
-  if (Array.isArray(shops)) store.update((config) => {
+  if (Array.isArray(shops) && shops.length) store.update((config) => {
     config.zhongtaiShops = shops;
   });
   return shops || [];
@@ -502,7 +505,10 @@ handle("cli:pick", async () => {
   return result.filePaths[0];
 });
 
-handle("stores:refresh", async () => collector.refreshStores());
+handle("stores:refresh", async () => {
+  if (readToken()) await refreshZhongtaiShops().catch(error => log("warn", "刷新中台店铺失败：" + error.message));
+  return collector.refreshStores();
+});
 
 handle("stores:save", (mapping) => {
   if (!mapping.storeId) throw new Error("缺少店铺 ID");

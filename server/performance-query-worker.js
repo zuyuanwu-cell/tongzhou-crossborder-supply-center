@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { buildPerformanceAnalyticsPayload, normalizedCountryKey, summarizeProfitRisk } from "./performance-analytics.js";
 import { buildOrderAnalysisFromFacts, prepareOrderAnalysis } from "./order-analysis.js";
+import { canonicalDailyFacts } from "./shopee-bindings.js";
 import { aggregateSystemShopDaily, buildShopDailyOrderDrilldown } from "./shop-daily-report.js";
 import { readPartitionIndex, readPartitionRows } from "./performance-partitions.js";
 
@@ -205,7 +206,8 @@ function queryShopDaily(message) {
   // 测评订单号可能早于查询区间，需要在全部事实里查找；否则只扫描日期区间。
   const source = orderNos.length ? facts : dateSlice(filters);
   const scopedFacts = scoped ? source.filter((row) => withinScope(row, scopes)) : source;
-  const payload = aggregateSystemShopDaily(scopedFacts, { dateFrom: text(filters.dateFrom), dateTo: text(filters.dateTo), orderNos });
+  const dailyFacts = canonicalDailyFacts(scopedFacts, message.params?.aliases, visibleShopKeys);
+  const payload = aggregateSystemShopDaily(dailyFacts, { dateFrom: text(filters.dateFrom), dateTo: text(filters.dateTo), orderNos });
   return {
     payload,
     visibleShopKeys,
@@ -220,7 +222,8 @@ function queryShopDailyOrders(message) {
   const scoped = hasDataScope(scopes);
   const rangedFacts = dateSlice(message.filters || {});
   const scopedFacts = scoped ? rangedFacts.filter((row) => withinScope(row, scopes)) : rangedFacts;
-  const payload = buildShopDailyOrderDrilldown(scopedFacts, {
+  const dailyFacts = canonicalDailyFacts(scopedFacts, message.params?.aliases, shopDailyVisibleKeys(scopes));
+  const payload = buildShopDailyOrderDrilldown(dailyFacts, {
     ...(message.filters || {}),
     ...(message.params || {}),
   });
