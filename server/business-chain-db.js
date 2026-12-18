@@ -1,3 +1,4 @@
+import { storeSchemas } from "./storage-schemas.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import initSqlJs from "sql.js";
@@ -67,87 +68,7 @@ export async function initBusinessChainStore(dbPath) {
   const SQL = await initSqlJs();
   mkdirSync(dirname(dbPath), { recursive: true });
   const db = existsSync(dbPath) ? new SQL.Database(readFileSync(dbPath)) : new SQL.Database();
-  db.run(`
-    PRAGMA foreign_keys = ON;
-    CREATE TABLE IF NOT EXISTS bc_documents (
-      id TEXT PRIMARY KEY,
-      form_key TEXT NOT NULL,
-      source_form_id TEXT NOT NULL,
-      source_data_id TEXT NOT NULL,
-      document_type TEXT NOT NULL,
-      document_type_label TEXT NOT NULL,
-      chain_id TEXT,
-      document_no TEXT,
-      contract_no TEXT,
-      contract_line_no TEXT,
-      upstream_nos_json TEXT NOT NULL DEFAULT '[]',
-      linked_record_ids_json TEXT NOT NULL DEFAULT '[]',
-      status TEXT,
-      customer_id TEXT,
-      customer_name TEXT,
-      supplier_id TEXT,
-      supplier_name TEXT,
-      currency TEXT,
-      quantity REAL NOT NULL DEFAULT 0,
-      amount REAL NOT NULL DEFAULT 0,
-      payable_amount REAL NOT NULL DEFAULT 0,
-      paid_amount REAL NOT NULL DEFAULT 0,
-      occurred_at TEXT,
-      updated_at TEXT,
-      is_internal INTEGER NOT NULL DEFAULT 0,
-      internal_inferred INTEGER NOT NULL DEFAULT 0,
-      raw_json TEXT NOT NULL DEFAULT '{}',
-      indexed_at TEXT NOT NULL,
-      UNIQUE(source_form_id, source_data_id)
-    );
-    CREATE INDEX IF NOT EXISTS idx_bc_documents_type ON bc_documents(document_type, occurred_at);
-    CREATE INDEX IF NOT EXISTS idx_bc_documents_chain ON bc_documents(chain_id, document_type);
-    CREATE INDEX IF NOT EXISTS idx_bc_documents_no ON bc_documents(document_no);
-    CREATE INDEX IF NOT EXISTS idx_bc_documents_contract ON bc_documents(contract_no);
-    CREATE INDEX IF NOT EXISTS idx_bc_documents_supplier ON bc_documents(supplier_id, supplier_name);
-    CREATE TABLE IF NOT EXISTS bc_document_lines (
-      id TEXT PRIMARY KEY,
-      document_id TEXT NOT NULL,
-      line_uuid TEXT,
-      sku TEXT,
-      name TEXT,
-      unit TEXT,
-      quantity REAL NOT NULL DEFAULT 0,
-      amount REAL NOT NULL DEFAULT 0,
-      reference_no TEXT,
-      contract_no TEXT,
-      contract_line_no TEXT,
-      linked_record_ids_json TEXT NOT NULL DEFAULT '[]',
-      FOREIGN KEY(document_id) REFERENCES bc_documents(id) ON DELETE CASCADE
-    );
-    CREATE INDEX IF NOT EXISTS idx_bc_lines_document ON bc_document_lines(document_id);
-    CREATE INDEX IF NOT EXISTS idx_bc_lines_sku ON bc_document_lines(sku);
-    CREATE INDEX IF NOT EXISTS idx_bc_lines_uuid ON bc_document_lines(line_uuid);
-    CREATE TABLE IF NOT EXISTS bc_relations (
-      id TEXT PRIMARY KEY,
-      from_document_id TEXT NOT NULL,
-      to_document_id TEXT NOT NULL,
-      relation_type TEXT NOT NULL,
-      match_method TEXT NOT NULL,
-      confidence REAL NOT NULL,
-      UNIQUE(from_document_id, to_document_id, relation_type)
-    );
-    CREATE INDEX IF NOT EXISTS idx_bc_relations_from ON bc_relations(from_document_id);
-    CREATE INDEX IF NOT EXISTS idx_bc_relations_to ON bc_relations(to_document_id);
-    CREATE TABLE IF NOT EXISTS bc_sync_state (
-      form_key TEXT PRIMARY KEY,
-      source_form_id TEXT NOT NULL,
-      label TEXT NOT NULL,
-      status TEXT NOT NULL,
-      last_started_at TEXT,
-      last_success_at TEXT,
-      last_full_sync_at TEXT,
-      last_error TEXT,
-      record_count INTEGER NOT NULL DEFAULT 0,
-      duration_ms INTEGER NOT NULL DEFAULT 0,
-      updated_at TEXT NOT NULL
-    );
-  `);
+  db.run(storeSchemas.chain.sql);
 
   function persistNow() {
     writeFileSync(dbPath, Buffer.from(db.export()));

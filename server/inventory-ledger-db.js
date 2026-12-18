@@ -1,3 +1,4 @@
+import { storeSchemas } from "./storage-schemas.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import initSqlJs from "sql.js";
@@ -95,57 +96,7 @@ export async function initInventoryLedgerStore(dbPath, legacyOrderPayload = {}) 
     return rows;
   }
 
-  db.run(`
-    PRAGMA user_version = 1;
-    CREATE TABLE IF NOT EXISTS inventory_ledger_meta (
-      key TEXT PRIMARY KEY,
-      value TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS warehouse_orders (
-      order_key TEXT PRIMARY KEY,
-      warehouse_id TEXT NOT NULL,
-      sku TEXT NOT NULL,
-      ship_date TEXT NOT NULL,
-      quantity REAL NOT NULL,
-      order_no TEXT,
-      line_id TEXT,
-      payload_json TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_warehouse_orders_range ON warehouse_orders (warehouse_id, sku, ship_date);
-    CREATE INDEX IF NOT EXISTS idx_warehouse_orders_date ON warehouse_orders (ship_date, warehouse_id);
-    CREATE TABLE IF NOT EXISTS inventory_daily_ledger (
-      biz_date TEXT NOT NULL,
-      timezone TEXT NOT NULL,
-      warehouse_id TEXT NOT NULL,
-      warehouse_name TEXT,
-      sku TEXT NOT NULL,
-      product_name TEXT,
-      opening_qty REAL NOT NULL DEFAULT 0,
-      inbound_qty REAL NOT NULL DEFAULT 0,
-      return_restock_qty REAL NOT NULL DEFAULT 0,
-      transfer_in_qty REAL NOT NULL DEFAULT 0,
-      transfer_out_qty REAL NOT NULL DEFAULT 0,
-      order_outbound_qty REAL NOT NULL DEFAULT 0,
-      other_outbound_qty REAL NOT NULL DEFAULT 0,
-      adjust_qty REAL NOT NULL DEFAULT 0,
-      closing_qty REAL NOT NULL DEFAULT 0,
-      faulty_qty REAL NOT NULL DEFAULT 0,
-      temporary_qty REAL NOT NULL DEFAULT 0,
-      in_transit_qty REAL NOT NULL DEFAULT 0,
-      variance_qty REAL NOT NULL DEFAULT 0,
-      unit_cost_cny REAL,
-      inventory_value_cny REAL NOT NULL DEFAULT 0,
-      cost_basis TEXT,
-      cost_effective_date TEXT,
-      rate_effective_date TEXT,
-      data_flags_json TEXT NOT NULL DEFAULT '[]',
-      updated_at TEXT NOT NULL,
-      PRIMARY KEY (biz_date, timezone, warehouse_id, sku)
-    );
-    CREATE INDEX IF NOT EXISTS idx_inventory_daily_ledger_range ON inventory_daily_ledger (biz_date, warehouse_id, sku);
-    CREATE INDEX IF NOT EXISTS idx_inventory_daily_ledger_warehouse_date ON inventory_daily_ledger (warehouse_id, biz_date);
-  `);
+  db.run(storeSchemas.ledger.sql);
 
   function persistNow() {
     writeFileSync(dbPath, Buffer.from(db.export()));
