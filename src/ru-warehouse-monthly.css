@@ -1,0 +1,41 @@
+.ru-month{color:#162f51;display:grid;gap:20px;min-width:0;align-content:start}
+.ru-month header,.ru-month .ru-tools,.ru-month .ru-actions{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+.ru-month h2,.ru-month h3,.ru-month p{margin:0}
+.ru-month h2{font-size:23px;letter-spacing:.02em}
+.ru-month h3{font-size:16px}
+.ru-month p,.ru-month footer,.ru-month small{font-size:13px;color:#5a718e;line-height:1.7;margin-top:5px}
+.ru-month button,.ru-month input{background:white;color:#244363;display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:7px 13px;border:1px solid #d5e1ee;border-radius:8px;font:inherit;font-size:13px}
+.ru-month button{cursor:pointer;font-weight:600}
+.ru-month button:hover{border-color:#3976c9;color:#1955aa}
+.ru-month button:disabled{opacity:.55;cursor:wait}
+.ru-month .ru-main{background:#1858bc;border-color:#1858bc;color:white}
+.ru-month .ru-main:hover{background:#154a99;color:white}
+.ru-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+.ru-month article,.ru-month .ru-sheet{background:#fff;border:1px solid #dce5f2;border-radius:13px;min-width:0;overflow:hidden}
+.ru-month article{padding:20px;display:grid;gap:11px;font-size:14px}
+.ru-month article strong{font-size:clamp(24px,2vw,35px);font-variant-numeric:tabular-nums;line-height:1.12}
+.ru-month article:first-child{background:#143c71;color:#fff;border-color:#143c71}
+.ru-month article:first-child small{color:#dbeafd}
+.ru-month .ru-sheet header{padding:20px 22px;border-bottom:1px solid #e5ebf4}
+.ru-month .ru-empty{display:grid;gap:7px;justify-items:center;text-align:center;padding:50px 18px;color:#4f6988}
+.ru-month .ru-empty strong{color:#274868;font-size:15px}
+.ru-month .ru-empty svg{margin-bottom:6px;color:#487ab8}
+.ru-month .ru-scroll{overflow:auto}
+.ru-month table{width:100%;min-width:720px;border-collapse:collapse;font-size:13px}
+.ru-month th,.ru-month td{padding:14px 18px;text-align:left;border-bottom:1px solid #e5ebf4;white-space:normal;overflow-wrap:anywhere}
+.ru-month th{color:#57708c;background:#f6f9fd}
+.ru-month td small{display:block;max-width:260px}
+.ru-month .ru-actions{justify-content:flex-start;gap:5px}
+.ru-month .ru-actions button{padding:4px 7px;min-height:28px;font-size:12px}
+.ru-month .ru-state{border-radius:6px;display:inline-flex;align-items:center;gap:4px;background:#ecf0f7;color:#526781;padding:5px 8px;white-space:nowrap}
+.ru-month .ru-state.paid{background:#ddf5eb;color:#09654e}
+.ru-month .ru-state.unpaid,.ru-month .ru-warning{background:#fff2de;color:#92490c}
+.ru-month .ru-warning{padding:10px 15px;border-radius:7px}
+.ru-month dialog{margin:auto;border:none;border-radius:14px;max-width:min(420px,94vw);padding:26px;color:#162f51;box-shadow:0 12px 80px #12264044}
+.ru-month dialog::backdrop{background:#122e5159}
+.ru-month form,.ru-month label{display:grid;gap:12px}
+.ru-month label{gap:7px;font-size:14px;min-width:0}
+.ru-month form input{min-width:0;width:100%;box-sizing:border-box}
+.ru-month form .ru-tools{justify-content:flex-end;margin-top:12px}
+@media(max-width:1020px){.ru-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:580px){.ru-stats{grid-template-columns:1fr 1fr;gap:7px}.ru-month article{padding:12px;gap:6px}.ru-month .ru-sheet header{padding:13px}.ru-month small{font-size:11px}.ru-month{gap:12px}}

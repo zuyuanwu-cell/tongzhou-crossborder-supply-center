@@ -63,6 +63,9 @@ import { createWmsProductPriceSyncService } from "./wms-product-price-sync.js";
 import { createSkuCodingRegistry } from "./sku-coding-registry.js";
 import { createSkuCodingService } from "./sku-coding-service.js";
 import { normalizeWarehouseConnectionBindings, resolveWarehouseBinding, warehouseBindingChanged } from "./warehouse-binding.js";
+import { createRuMonthly } from "./ru-warehouse-monthly.js";
+import { publishOrderSnapshot } from "./order-snapshot-file.js";
+import { allowedWarehouse, retiredId, selfIds, validateBusinessBinding, withoutWarehouseRows, businessJobs, scopeEvidence } from "./ru-warehouse-scope.js";
 import { collectWarehouseInventorySync } from "./warehouse-inventory-sync.js";
 import { addOpeningWarehouse, openingCaptureDate, openingSnapshotTimezone, resolveDailyOpening } from "./opening-inventory-snapshot.js";
 import { exportMonthlyConsumption, monthlyConsumptionExportPart } from "./monthly-consumption-export.js";
@@ -396,8 +399,20 @@ let cachedStockupWorkflow = loadJsonCache(stockupWorkflowCachePath) || {
 };
 let stockupWorkflowRefreshError = "";
 let cachedWmsStockupPushes = recoverInterruptedWmsPushes(loadJsonCache(wmsStockupPushCachePath));
-const warehouseConnectionBindingMigration = normalizeWarehouseConnectionBindings(loadJsonCache(warehouseConnectionsPath) || WAREHOUSE_CONNECTIONS);
+const savedConnections = loadJsonCache(warehouseConnectionsPath) || WAREHOUSE_CONNECTIONS;
+const scopedRussianWarehouses = savedConnections.some(w => selfIds.includes(w.id) || w.id === retiredId) || Boolean(process.env.SUPPLY_STORAGE_CONFIG);
+const outsideBusiness = w => w.id===retiredId || w.businessScope==="customer" || (scopedRussianWarehouses && !allowedWarehouse({...w,status:""}));
+const excludedConnections = savedConnections.filter(outsideBusiness);
+const excludedWarehouses = new Set([retiredId,...excludedConnections.map(w=>w.id)]);
+const warehouseConnectionBindingMigration = normalizeWarehouseConnectionBindings(savedConnections.filter(w=>!outsideBusiness(w)));
 let warehouseConnections = warehouseConnectionBindingMigration.connections;
+cachedWarehouseSync = withoutWarehouseRows(cachedWarehouseSync, excludedWarehouses, ["inventory","products","results"]);
+cachedOrdersSync = withoutWarehouseRows(cachedOrdersSync, excludedWarehouses, ["orders","results"]);
+cachedStockupSync = withoutWarehouseRows(cachedStockupSync, excludedWarehouses, ["orders","results","monthlyReceipts"]);
+cachedOrderSyncJobs = businessJobs(cachedOrderSyncJobs, excludedWarehouses);
+scopeEvidence(warehouseEvidenceStore, excludedWarehouses);
+scopeEvidence(annualWarehouseReview, excludedWarehouses);
+const ruMonthly = createRuMonthly(storageUrl("ledger", inventoryLedgerDbPath));
 const skuCodingRegistry = createSkuCodingRegistry({ filePath: skuCodingRegistryPath });
 const skuCodingService = createSkuCodingService({
   registry: skuCodingRegistry,
@@ -1116,6 +1131,9 @@ function ensurePerformanceMaterializationCacheLoaded() {
       performanceMaterializationMetadataPath,
       performanceMaterializationCachePath,
     );
+    if (performanceAnalyticsMaterializedCache && JSON.stringify(performanceAnalyticsMaterializedCache).includes(retiredId)) {
+      performanceAnalyticsMaterializedCache = null;
+    }
     performanceAnalyticsMaterializedCacheLoaded = true;
   }
   return performanceAnalyticsMaterializedCache;
@@ -1190,7 +1208,10 @@ function arrayContentVersion(rows) {
 async function saveScheduledOrders(payload) {
   if (!inventoryLedgerStore.syncOrderFile) return saveOrderCache(payload);
   const started = performance.now();
-  writeOrderSnapshot(payload);
+  const previous = movementOrderFileRevision;
+  if (!await publishOrderSnapshot(orderCachePath,payload,
+    () => previous === movementOrderFileRevision && cachedOrdersSync === payload)) return;
+  movementOrderFileRevision++;
   const revision = movementOrderFileRevision;
   const current = () => revision === movementOrderFileRevision && cachedOrdersSync === payload;
   const written = performance.now();
@@ -1241,7 +1262,7 @@ function saveWmsStockupPushCache() {
 }
 
 function saveWarehouseConnections() {
-  saveJsonCache(warehouseConnectionsPath, warehouseConnections);
+  saveJsonCache(warehouseConnectionsPath, [...warehouseConnections, ...excludedConnections]);
   invalidateDerivedResponses();
 }
 
@@ -5896,6 +5917,7 @@ function filterMovementHistoryRows(rows, { warehouseId = "", sku = "" } = {}, us
     ? new Set()
     : stockupExcludedWarehouseIdentifiers();
   return (rows || []).filter((row) => {
+    if (excludedWarehouses.has(row.warehouseId)) return false;
     if (isExcludedWarehouseRecord(row, excludedWarehouseIdentifiers)) return false;
     if (warehouseId && row.warehouseId !== warehouseId) return false;
     if (scopes.warehouseIds.length && !scopes.warehouseIds.includes(String(row.warehouseId || ""))) return false;
@@ -6369,7 +6391,9 @@ function movementResponsePayload(auth = directAuth, options = {}) {
   if (options.background && ((scoped.orders.orders?.length || 0) >= 10000 || (scoped.products.catalog?.length || 0) >= 1000)) {
     return runMovementQuery({ products: scoped.products, warehouse: scoped.warehouse, orders: scoped.orders, connections, options: calculationOptions })
       .then(({ payload, diagnostics, reviewGroups }) => {
-        if (cacheKey !== derivedResponseKey("movement", auth)) throw new Error("数据已更新，请重新读取库存风险。");
+        if (cacheKey !== derivedResponseKey(applyStockupExclusions ? "movement" : "movement_unfiltered", auth)) {
+          throw Object.assign(new Error("数据已更新，请重新读取库存风险。"), { code:"movement_superseded" });
+        }
         return finishMovementResponse(context, payload, diagnostics, reviewGroups);
       });
   }
@@ -8019,7 +8043,7 @@ function selectedOrderSyncWarehouses(warehouseIds = [], { includeAllWhenEmpty = 
   const selected = ids.size
     ? warehouseConnections.filter((connection) => ids.has(connection.id))
     : (includeAllWhenEmpty ? warehouseConnections : []);
-  return selected;
+  return selected.filter(w=>w.status!=="已停用" && !excludedWarehouses.has(w.id));
 }
 
 function unknownOrderSyncWarehouseIds(warehouseIds = []) {
@@ -8560,6 +8584,7 @@ async function runOrderSyncJob(jobId) {
   saveOrderSyncJobsCache();
   clearPerformanceAnalyticsResponseCache();
   try {
+    await prepareScheduledMovement(false);
     upsertMovementSnapshot(dateKeyInTimezone(new Date(), movementHistoryTimezone), "order_sync_job", movementHistoryTimezone);
   } catch (error) {
     console.error("[movement-history] capture after order sync failed", error);
@@ -9000,6 +9025,7 @@ async function refreshWarehouseStockupCache() {
   };
   saveStockupCache(cachedStockupSync);
 
+  await prepareScheduledMovement(true);
   return buildCurrentStockupPayload({ notify: true, reason: "wms_sync" });
 }
 
@@ -9444,8 +9470,23 @@ async function runScheduledProductSync() {
   return result;
 }
 
+async function prepareScheduledMovement(applyStockupExclusions) {
+  const started = performance.now();
+  for (let attempt=0; attempt<3; attempt++) {
+    try {
+      await movementResponsePayload(directAuth, { applyStockupExclusions, background:true });
+      console.info("[movement-ready]", JSON.stringify({ at:new Date().toISOString(), applyStockupExclusions,
+        elapsedMs:Math.round(performance.now()-started), attempts:attempt+1 }));
+      return;
+    } catch(e) {
+      if (e.code!=="movement_superseded" || attempt===2) throw e;
+    }
+  }
+}
+
 async function runScheduledInventorySync() {
   const result = await refreshWarehouseInventoryForSnapshot("scheduled_inventory_sync");
+  await prepareScheduledMovement(false);
   upsertMovementSnapshot(dateKeyInTimezone(new Date(), movementHistoryTimezone), "scheduled_inventory_sync", movementHistoryTimezone);
   console.log(`[sync-scheduler] warehouse inventory refreshed at ${new Date().toISOString()}`);
   return result;
@@ -9466,6 +9507,7 @@ async function runScheduledOrderSync() {
   if (activeOrderSyncJobPromise) await activeOrderSyncJobPromise;
   const completed = findOrderSyncJob(job.id);
   if (completed?.status === "failed") throw new Error(completed.message || "Scheduled order sync failed");
+  await prepareScheduledMovement(true);
   buildCurrentStockupPayload({ notify: true, reason: "scheduled_order_sync" });
   lastAutoSyncAt = new Date().toISOString();
   console.log(`[sync-scheduler] ${warehouseOrderIncrementalDays}-day order window refreshed at ${lastAutoSyncAt}`);
@@ -15194,16 +15236,17 @@ async function handleRequest(req, res) {
       }
 
       let importedCount = 0;
+      const candidateConnections = warehouseConnections.slice();
       for (const imported of importedWarehouses) {
         if (!imported || typeof imported !== "object") continue;
-        const existingIndex = warehouseConnections.findIndex((connection) => connection.id === imported.id);
-        if (existingIndex >= 0) {
-          warehouseConnections[existingIndex] = buildWarehouseConnection(imported, warehouseConnections[existingIndex]);
-        } else {
-          warehouseConnections.push(buildWarehouseConnection(imported));
-        }
+        const existingIndex = candidateConnections.findIndex((connection) => connection.id === imported.id);
+        const candidate = buildWarehouseConnection(imported, candidateConnections[existingIndex]);
+        if (scopedRussianWarehouses || candidate.id===retiredId) validateBusinessBinding(candidate,candidateConnections[existingIndex]);
+        if (existingIndex>=0) candidateConnections[existingIndex] = candidate;
+        else candidateConnections.push(candidate);
         importedCount += 1;
       }
+      warehouseConnections = candidateConnections;
       saveWarehouseConnections();
       appendActionLog(getAuth(req), "导入仓库配置", "warehouse", "仓库配置批量导入", {
         importedCount,
@@ -16780,6 +16823,24 @@ async function handleRequest(req, res) {
       return;
     }
 
+    if (url.pathname === "/api/ru-warehouse-monthly") {
+      const auth = getAuth(req);
+      res.setHeader("Cache-Control","no-store");
+      try {
+        if (req.method==="GET") sendJson(res,200,await ruMonthly.read(auth,url.searchParams.get("month")));
+        else if (req.method==="POST") {
+          const event = await ruMonthly.change(auth,await parseRequestBody(req,4096));
+          appendActionLog(auth,event.action,"ru_warehouse_monthly",event.name,event.details);
+          sendJson(res,200,{ok:true});
+        } else sendJson(res,405,{ok:false,message:"请求方法不支持。"});
+      } catch(error) {
+        const status = error.statusCode || (error instanceof SyntaxError?400:503);
+        if (status>=500) console.error("[ru-monthly] request failed",error.code || "database");
+        sendJson(res,status,{ok:false,message:status>=500?"暂时无法核实月结数据，请刷新核对后重试。":error.message});
+      }
+      return;
+    }
+
     if (url.pathname === "/api/order-analysis" && req.method === "GET") {
       const auth = getAuth(req);
       if (!hasPermission(auth, "order_analysis")) {
@@ -17506,6 +17567,7 @@ async function handleRequest(req, res) {
       const previousConnection = warehouseConnections[index];
       const previousWarehouseCode = previousConnection.warehouseCode || previousConnection.warehouseId || "";
       const nextConnection = buildWarehouseConnection(payload, previousConnection);
+      if (scopedRussianWarehouses) validateBusinessBinding(nextConnection,previousConnection);
       const bindingChanged = warehouseBindingChanged(previousConnection, nextConnection);
       if (bindingChanged) {
         pruneWarehouseCaches([
@@ -17540,6 +17602,7 @@ async function handleRequest(req, res) {
       const payload = await parseRequestBody(req);
       const connection = buildWarehouseConnection(payload);
 
+      if (scopedRussianWarehouses || connection.id===retiredId) validateBusinessBinding(connection);
       warehouseConnections = [connection, ...warehouseConnections];
       saveWarehouseConnections();
       appendActionLog(getAuth(req), "新增仓库授权", "warehouse", connection.name || connection.id, {

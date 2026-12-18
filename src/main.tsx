@@ -1,4 +1,5 @@
 import { SystemPerformance } from "./SystemPerformance";
+import { RuWarehouseMonthly } from "./RuWarehouseMonthly";
 import { DecisionBoard } from "./DecisionBoard";
 import { InventoryReview, ReviewDelta } from "./QualityReview";
 import { CostPreview, ProfitReview, RiskStrip, useDashboardRisk } from "./ProfitReview";
@@ -497,6 +498,7 @@ const navItems = [
   { label: "生产中心", icon: Factory, hash: "#production", section: "stockup", childOf: "备货中心", permission: "production_view" },
   { label: "业务链路", icon: GitBranch, hash: "#business-chain", section: "stockup", childOf: "备货中心", permission: "business_chain_view", adminOnly: true },
   { label: "订单分析", icon: FileText, hash: "#order-analysis", section: "analysis", permission: "order_analysis" },
+  { label: "俄罗斯仓月结", icon: FileText, hash: "#ru-warehouse-monthly", section: "analysis", permission: "ru_monthly" },
   { label: "店铺日报", icon: Store, hash: "#shop-daily", section: "analysis", permission: "shop_daily_view" },
   { label: "经营贡献", icon: BarChart3, hash: "#performance", section: "analysis", permission: "performance_analysis" },
   { label: "复盘中心", icon: Activity, hash: "#review-center", section: "analysis", permission: "action_log", adminOnly: true },
@@ -1655,6 +1657,7 @@ function App() {
         // The reconciliation page owns its date filters and refresh lifecycle.
         break;
       case "#system-backup":
+      case "#ru-warehouse-monthly":
         // The backup page owns its job polling and credentials lifecycle.
         break;
       case "#inventory-value":
@@ -2318,6 +2321,8 @@ function App() {
           />
         ) : activeView === "复盘中心" ? (
           <ReviewCenter />
+        ) : activeView === "俄罗斯仓月结" ? (
+          <RuWarehouseMonthly key={currentUser.id} />
         ) : activeView === "订单分析" ? (
           <OrderAnalysisPage
             payload={orderAnalysisPayload}
