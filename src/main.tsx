@@ -1,3 +1,5 @@
+import { RoleVersions } from "./RoleVersions";
+import { ProjectPermissions } from "./ProjectPermissions";
 import { AccessInspector, RoleImpact } from "./AccessReview";
 import { reviewRole, type RoleReview } from "./api";
 import { DirectoryPanel } from "./DirectoryPanel";
@@ -8988,7 +8990,8 @@ type RoleDraft = {
 
 function UserManagement({ userPayload, projectTeams, warehousePayload }: { userPayload: UserManagementPayload | null; projectTeams: WecomProjectTeam[]; warehousePayload: WarehousePayload | null }) {
   const confirm = useConfirm();
-  const [workspace, setWorkspace] = React.useState<"users" | "roles" | "org" | "directory" | "inspect">("users");
+  const [workspace, setWorkspace] = React.useState<"users" | "roles" | "org" | "directory" | "inspect" | "projects">("users");
+  const [versionId, viewVersions] = React.useState("");
   const [localPayload, setLocalPayload] = React.useState<UserManagementPayload | null>(null);
   const [message, setMessage] = React.useState("");
   const [saving, setSaving] = React.useState(false);
@@ -9469,6 +9472,7 @@ function UserManagement({ userPayload, projectTeams, warehousePayload }: { userP
         <button type="button" className={workspace === "users" ? "active" : ""} onClick={() => setWorkspace("users")}><Lock size={16} />用户账号<span>{users.length}</span></button>
         <button type="button" className={workspace === "roles" ? "active" : ""} onClick={() => setWorkspace("roles")}><ShieldCheck size={16} />角色模板<span>{roles.length}</span></button>
         <button type="button" className={workspace === "inspect" ? "active" : ""} onClick={() => setWorkspace("inspect")}><ShieldCheck size={16} />权限查询</button>
+        <button type="button" className={workspace === "projects" ? "active" : ""} onClick={() => setWorkspace("projects")}>项目权限</button>
         <button type="button" className={workspace === "org" ? "active" : ""} onClick={() => setWorkspace("org")}><Network size={16} />组织架构</button>
         <button type="button" className={workspace === "directory" ? "active" : ""} onClick={() => setWorkspace("directory")}>简道云成员</button>
       </nav>
@@ -9477,7 +9481,13 @@ function UserManagement({ userPayload, projectTeams, warehousePayload }: { userP
 
       {profile && <UserProfile user={profile} catalog={permissionCatalog} warehouses={warehouseOptions}
         onClose={() => openProfile("")} onSaved={refreshOrg} />}
-      {workspace === "inspect" ? (visiblePayload ? <AccessInspector payload={visiblePayload} openProfile={openProfile} /> : <p>正在读取账号…</p>) :
+      {versionId && <RoleVersions id={versionId} catalog={permissionCatalog} close={() => viewVersions("")} save={result => {
+        setLocalPayload(result);
+        viewVersions("");
+        if (editingRoleId === versionId) setEditingRoleId("");
+        setMessage("角色已按历史模板保存为新版本，当前成员和个人例外保持不变。");
+      }} />}
+      {workspace === "projects" ? <ProjectPermissions /> : workspace === "inspect" ? (visiblePayload ? <AccessInspector payload={visiblePayload} openProfile={openProfile} /> : <p>正在读取账号…</p>) :
        workspace === "directory" ? <DirectoryPanel users={users} onProfile={openProfile} onSync={async () => setLocalPayload(await fetchUsers())} /> :
        workspace === "org" ? <OrganizationPanel revisionKey={orgRevision} onProfile={openProfile} userIds={users.map(u => u.id)} /> : workspace === "roles" ? (
         <>
@@ -9501,6 +9511,7 @@ function UserManagement({ userPayload, projectTeams, warehousePayload }: { userP
                   <dl><div><dt>成员</dt><dd>{role.memberCount}</dd></div><div><dt>默认权限</dt><dd>{role.permissions.length}</dd></div><div><dt>状态</dt><dd>{role.status === "active" ? "启用" : "停用"}</dd></div></dl>
                   <footer>
                     <button type="button" className="ghost-button compact-button" onClick={() => openRoleEditor(role)}><Settings size={14} />编辑</button>
+                    <button type="button" className="ghost-button compact-button" onClick={() => viewVersions(role.id)}>版本记录</button>
                     {!role.system ? <button type="button" className="ghost-button compact-button" onClick={() => openRoleEditor(role, true)}><Copy size={14} />复制</button> : null}
                     {!role.system ? <button type="button" className="ghost-button compact-button danger-button" disabled={actionRoleId === role.id || role.memberCount > 0} onClick={() => void handleDeleteRole(role)}><Trash2 size={14} />删除</button> : null}
                   </footer>

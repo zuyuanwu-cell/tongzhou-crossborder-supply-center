@@ -4964,7 +4964,7 @@ export function createRole(input: { name: string; description?: string; type: "d
   });
 }
 
-export function updateRole(id: string, input: { name?: string; description?: string; permissions?: string[]; status?: UserStatus }) {
+export function updateRole(id: string, input: { name?: string; description?: string; permissions?: string[]; status?: UserStatus; reviewToken?: string; baseUpdatedAt?: string; restoreVersion?: number }) {
   return requestJson<UserManagementPayload & { role: UserRoleDefinition }>(`/api/roles/${encodeURIComponent(id)}`, {
     method: "PATCH",
     body: JSON.stringify(input),
@@ -8321,6 +8321,7 @@ export function jdyDirectory(command?:Record<string,unknown>){
 
 type PermissionDelta = { added: string[]; removed: string[] };
 export type RoleReview = PermissionDelta & {
+  restoreVersion?: number;
   reviewToken: string;
   previousName: string;
   previousDescription: string;
@@ -8338,4 +8339,27 @@ export type AccessReview = {
 };
 export function inspectUserAccess(userId: string, signal: AbortSignal) {
   return requestJson<AccessReview>("/api/access-review/user", {method:"POST", body:JSON.stringify({ userId }), signal});
+}
+
+export type RoleVersion = Pick<UserRoleDefinition,"id"|"name"|"description"|"type"|"status"|"updatedAt"|"permissions"> & {
+  number: number; actor: string; source?: number;
+};
+export function fetchRoleVersions(id: string) {
+  return requestJson<{versions:RoleVersion[]}>(`/api/role-versions?id=${encodeURIComponent(id)}`);
+}
+export type ProjectAction="view"|"edit"|"cost"|"profit";
+export type ProjectRow={key:string;existing:ProjectAction[];planned:ProjectAction[];blocked:ProjectAction[]};
+export type ProjectDraft={projectId:string;userId:string;roleId:string;keys:string[];actions:ProjectAction[];reason:string;expiresAt:string};
+export type ProjectSnapshot={
+  revision:string;
+  projects:Array<{id:string;name:string;parent:string;members:Array<{id:string;label:string}>;shops:string[]}>;
+  roles:Array<{id:string;name:string;number:number}>;
+  plans:Array<ProjectDraft & {id:string;at:string;projectName:string;member:string;roleName:string;number:number;actor:string;status:string;rows:ProjectRow[];revokedAt?:string;revokedBy?:string;revocationReason?:string}>;
+};
+export type PlanPreview={token:string;rows:ProjectRow[]};
+export function projectSnapshot(command?:Record<string,unknown>){
+  return requestJson<ProjectSnapshot>("/api/project-permissions",command?{method:"POST",body:JSON.stringify(command)}:{});
+}
+export function previewPlan(draft:ProjectDraft,revision:string){
+  return requestJson<PlanPreview>("/api/project-permissions",{method:"POST",body:JSON.stringify({...draft,revision,action:"preview"})});
 }

@@ -1,3 +1,5 @@
+import { projectPermissions } from "./project-permissions.js";
+import { roleVersions, versionInput, saveVersion } from "./role-versions.js";
 import {previewRole, checkReviewedRole, inspectAccess} from "./access-review.js";
 import { createDirectory } from "./jdy-directory.js";
 import { renameSync } from "node:fs";
@@ -56,7 +58,7 @@ import { collectWarehouseInventorySync } from "./warehouse-inventory-sync.js";
 import { buildWmsPushTask, buildWmsWarehouseOptions, normalizeWmsPushStore, publicWmsPushTasks, recoverInterruptedWmsPushes, upsertWmsPushTask } from "./wms-stockup-push.js";
 import { authenticateLocalUser, createLocalUser, createSessionToken, jdyUserRecordData, jdyUserStatusData, normalizeRole, normalizeStoredUser, normalizeUiLocale, publicUser, userPermissionConfiguration, verifySessionToken } from "./user-auth.js";
 import { hasPermission, isWithinDataScope, normalizeDataScopes, projectCatalogProduct, projectProductBase, sanitizePermissionUpdate } from "./access-control.js";
-import { BUILTIN_ROLE_IDS, createUserRole, deleteUserRole, normalizeUserRoles, projectUserRoles, replaceUserRole, resolveUserRole, updateUserRole } from "./user-roles.js";
+import { BUILTIN_ROLE_IDS, createUserRole, deleteUserRole, normalizeUserRoles, projectUserRoles, resolveUserRole, updateUserRole } from "./user-roles.js";
 import { createAgentIndexLayer } from "./agent-index.js";
 import { createAgentApiKeyStore } from "./agent-api-keys.js";
 import { initMiaoshouAutomation } from "./miaoshou-automation.js";
@@ -3098,6 +3100,7 @@ function migrateLegacyAdminUser(payload) {
     systemPreferences: {
       locale: normalizeUiLocale(payload.systemPreferences?.locale),
     },
+    roleHistory: payload.roleHistory,
     users,
     migration: {
       name: "legacy-direct-admin-to-admin",
@@ -3117,6 +3120,7 @@ function saveUsersCache() {
     systemPreferences: {
       locale: normalizeUiLocale(cachedUsers.systemPreferences?.locale),
     },
+    roleHistory: cachedUsers.roleHistory,
     roles: cachedUsers.roles,
     users: cachedUsers.users,
   });
@@ -12903,6 +12907,28 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (["/api/role-versions", "/api/project-permissions"].includes(url.pathname) && ["GET", "POST"].includes(req.method)) {
+      const command = req.method === "POST" ? await parseRequestBody(req, 128 * 1024) : undefined;
+      const auth = getAuth(req);
+      if (!hasPermission(auth, "users")) {
+        sendJson(res, auth.role === "guest" ? 401 : 403, { ok: false, message: "需要用户管理权限。" });
+        return;
+      }
+      res.setHeader("Cache-Control", "no-store");
+      if (url.pathname === "/api/role-versions") {
+        sendJson(res, 200, { versions: roleVersions(cachedUsers, url.searchParams.get("id")) });
+      } else {
+        const settings = cachedOrderAnalysisSettings;
+        const org = organization({ cacheDir, users: cachedUsers.users, settings, teams: [] });
+        const result = projectPermissions({
+          cacheDir, cache: cachedUsers, org, settings, daily: shopDailyPermissions, command,
+          actor: auth.user.username || auth.user.id,
+        });
+        sendJson(res, 200, result);
+      }
+      return;
+    }
+
     if (["/api/access-review/role", "/api/access-review/user"].includes(url.pathname) && req.method === "POST") {
       const input = await parseRequestBody(req, 64 * 1024);
       const auth = getAuth(req);
@@ -12912,7 +12938,7 @@ const server = http.createServer(async (req, res) => {
       }
       res.setHeader("Cache-Control", "no-store");
       if (url.pathname === "/api/access-review/role") {
-        sendJson(res, 200, previewRole(cachedUsers, input.id || "", input));
+        sendJson(res, 200, previewRole(cachedUsers, input.id || "", versionInput(cachedUsers, input.id, input)));
       } else {
         const account = cachedUsers.users.find(u => u.id === input.userId);
         if (!account) {
@@ -12934,9 +12960,7 @@ const server = http.createServer(async (req, res) => {
       const payload = await parseRequestBody(req);
       checkReviewedRole(cachedUsers, "", payload);
       const role = createUserRole(cachedUsers.roles || [], payload);
-      cachedUsers.roles = [...(cachedUsers.roles || []), role];
-      cachedUsers.syncedAt = new Date().toISOString();
-      saveUsersCache();
+      saveVersion(cachedUsers, usersCachePath, role, auth.user.username || auth.user.id);
       appendActionLog(auth, "创建角色", "user_role", role.name, {
         roleId: role.id,
         roleType: role.type,
@@ -12958,13 +12982,12 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const roleId = decodeURIComponent(roleMatch[1]);
-      const payload = await parseRequestBody(req);
+      const payload = versionInput(cachedUsers, roleId, await parseRequestBody(req));
       checkReviewedRole(cachedUsers, roleId, payload);
       const updatedRole = updateUserRole(cachedUsers.roles || [], roleId, payload);
-      cachedUsers.roles = replaceUserRole(cachedUsers.roles || [], updatedRole);
-      cachedUsers.syncedAt = new Date().toISOString();
-      saveUsersCache();
-      appendActionLog(auth, "更新角色", "user_role", updatedRole.name, {
+      const number = saveVersion(cachedUsers, usersCachePath, updatedRole, auth.user.username || auth.user.id, payload.restoreVersion);
+      appendActionLog(auth, payload.restoreVersion ? "回退角色" : "更新角色", "user_role", updatedRole.name, {
+        number, restoreVersion: payload.restoreVersion,
         roleId: updatedRole.id,
         roleType: updatedRole.type,
         permissionCount: updatedRole.permissions.length,

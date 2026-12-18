@@ -36,6 +36,7 @@ export function previewRole({ roles, users }, id, input) {
     }
   }
   const result = {
+    restoreVersion: input.restoreVersion,
     previousName: previous?.name || "",
     previousDescription: previous?.description || "",
     name: proposed.name,

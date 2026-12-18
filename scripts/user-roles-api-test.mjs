@@ -176,6 +176,42 @@ try {
   );
   assert.equal(updatedMember.permissions.includes("dashboard"), false);
 
+  const url = "/api/role-versions?id=" + roleId;
+  const projects = "/api/project-permissions";
+  for (const path of [url, projects]) {
+    assert.equal((await jsonRequest(path)).response.status, 401);
+    assert.equal((await jsonRequest(path, { token: memberToken })).response.status, 403);
+  }
+  const getVersions = async () => (await jsonRequest(url, { token })).payload.versions;
+  assert.equal((await getVersions()).length, 2);
+  const restore = { id: roleId, restoreVersion: 1, baseUpdatedAt: updated.payload.role.updatedAt };
+  assert.equal((await patch(restore)).response.status, 409);
+  const rollback = await review("role", restore);
+  assert.equal(rollback.response.status, 200);
+  assert.ok(rollback.payload.members[0].added.includes("dashboard"));
+  const restoreRequest = { ...restore, permissions: ["users"], reviewToken: rollback.payload.reviewToken };
+  const restored = await patch(restoreRequest);
+  assert.equal(restored.response.status, 200, restored.payload.message);
+  assert.deepEqual(restored.payload.role.permissions, created.payload.role.permissions);
+  assert.deepEqual(
+    restored.payload.users.find((u) => u.id === userId).permissionOverrides,
+    updatedMember.permissionOverrides,
+  );
+  assert.equal((await patch(restoreRequest)).response.status, 409);
+  await stopServer();
+  startServer();
+  await waitForServer();
+  const versions = await getVersions();
+  assert.deepEqual(
+    versions.map((v) => v.number),
+    [1, 2, 3],
+  );
+  assert.equal(versions[2].source, 1);
+  const beforeRead = readFileSync(join(cacheDir, "users.json"), "utf8");
+  assert.equal((await jsonRequest("/api/role-versions?id=role-direct", { token })).payload.versions.length, 1);
+  assert.equal((await jsonRequest(projects, { token })).response.status, 200);
+  assert.equal(readFileSync(join(cacheDir, "users.json"), "utf8"), beforeRead);
+
   const assignedDelete = await jsonRequest(`/api/roles/${encodeURIComponent(roleId)}`, {
     token,
     method: "DELETE",

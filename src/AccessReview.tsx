@@ -49,7 +49,7 @@ export function RoleImpact({
         if (!busy) onCancel();
       }}
     >
-      <h2>角色变更预览</h2>
+      <h2>{review.restoreVersion ? "回退至 V" + review.restoreVersion + " · 影响预览" : "角色变更预览"}</h2>
       <p>
         {review.previousName === review.name
           ? review.name
