@@ -23,6 +23,14 @@ extra=$(node -e 'const cfg=require(process.argv[1]); for(const [k,f] of Object.e
   if(marker) console.log("tz_"+k);
 }' "$cfg/active.json" "$live")
 for db in $extra; do stores+=("$db"); done
+if node -e 'process.exit(require(process.argv[1]).records ? 0 : 1)' "$cfg/active.json";then
+  test -f "$live/.cache/.records-active"
+  health=$(docker exec "$pg" sh -c 'exec psql -XqAt -U "$POSTGRES_USER" -d tz_records -c "$1"' -- "SELECT count(*) FROM record_checks WHERE name='capture' AND last_ok>now()-interval '2 minutes' AND failures=0 AND file_count>0 AND (SELECT count(*) FROM jdy_versions WHERE current_version)=7")
+  if test "$health" != 1;then echo "WARNING: records capture behind, backing up last committed data" >&2;fi
+  stores+=(tz_records)
+else
+  test ! -e "$live/.cache/.records-active"
+fi
 for db in "${stores[@]}"; do
   docker exec "$pg" sh -c 'exec pg_dump -U "$POSTGRES_USER" -d "$1" --no-acl --no-owner -Fc -Z 3' -- "$db" > "$db.dump"
   docker exec -i "$pg" pg_restore -l < "$db.dump" > "$db.toc"

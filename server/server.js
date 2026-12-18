@@ -31,6 +31,7 @@ import {
 } from "./outsourcing-cache-policy.js";
 import { buildSupplierRedactionEntries } from "./supplier-privacy.js";
 import { buildProductionTimelines } from "./production-timeline.js";
+import { startSources } from "./jdy-store.js";
 import { sampleCatalogRecords, sampleProductBaseRecords } from "./sample-data.js";
 import { JIANYUN_FORMS } from "./field-mapping.js";
 import { WAREHOUSE_CONNECTIONS, WMS_PROVIDERS } from "./warehouse-config.js";
@@ -216,7 +217,7 @@ function currentReviewTeam(req, auth, payload, writing = false) {
 }
 
 const distDir = resolve(process.cwd(), "dist");
-const productCachePath = resolve(cacheDir, "products.json");
+
 const warehouseCachePath = resolve(cacheDir, "warehouse-sync.json");
 const inventorySnapshotCachePath = resolve(cacheDir, "inventory-snapshots.json");
 const legacyOpeningCachePath = resolve(cacheDir, "legacy-opening-snapshots.json");
@@ -291,9 +292,9 @@ const orderSyncJobsCachePath = resolve(cacheDir, "order-sync-jobs.json");
 const orderAnalysisSettingsPath = resolve(cacheDir, "order-analysis-settings.json");
 const warehouseConnectionsPath = resolve(cacheDir, "warehouse-connections.json");
 const wmsProductPriceSyncPath = resolve(cacheDir, "wms-product-price-sync.json");
-const qualificationCachePath = resolve(cacheDir, "qualifications.json");
-const assetCachePath = resolve(cacheDir, "assets.json");
-const warehouseInfoCachePath = resolve(cacheDir, "warehouse-info.json");
+
+
+
 const quickNavCachePath = resolve(cacheDir, "quick-nav.json");
 const aiConfigCachePath = resolve(cacheDir, "ai-config.json");
 const wecomNotificationCachePath = resolve(cacheDir, "wecom-notifications.json");
@@ -312,7 +313,7 @@ const aiVideoPublicDir = resolve(process.cwd(), "public", "ai-videos");
 const stockupCachePath = resolve(cacheDir, "stockup-sync.json");
 const stockupDecisionCachePath = resolve(cacheDir, "stockup-decisions.json");
 const stockupPlanCachePath = resolve(cacheDir, "stockup-plans.json");
-const stockupWorkflowCachePath = resolve(cacheDir, "stockup-workflow.json");
+
 const skuCodingRegistryPath = resolve(cacheDir, "sku-coding.json");
 const stockupCollaborationDbPath = resolve(process.env.STOCKUP_COLLABORATION_DB_PATH || resolve(cacheDir, "stockup-collaboration.sqlite"));
 const hermesIntegrationDbPath = resolve(process.env.HERMES_INTEGRATION_DB_PATH || resolve(cacheDir, "hermes-integration.sqlite"));
@@ -337,8 +338,8 @@ const domesticInventoryDbPath = resolve(process.env.DOMESTIC_INVENTORY_DB_PATH |
 const businessChainDbPath = resolve(process.env.BUSINESS_CHAIN_DB_PATH || resolve(cacheDir, "business-chain.sqlite"));
 const collaborationBridgeDbPath = resolve(process.env.COLLABORATION_BRIDGE_DB_PATH || resolve(cacheDir, "collaboration-bridge.sqlite"));
 const wmsStockupPushCachePath = resolve(cacheDir, "wms-stockup-pushes.json");
-const outsourcingOrderCachePath = resolve(cacheDir, "outsourcing-orders.json");
-const productionMaterialCachePath = resolve(cacheDir, "production-materials.json");
+
+
 const usersCachePath = resolve(cacheDir, "users.json");
 const miaoshouTaskDbPath = resolve(process.env.MIAOSHOU_TASK_DB_PATH || resolve(cacheDir, "miaoshou-tasks.sqlite"));
 const performanceMaterializationCachePath = resolve(cacheDir, "performance-analytics-materialized.json.gz");
@@ -373,7 +374,8 @@ const orderSyncChunkDays = Math.max(1, Math.min(30, Number(process.env.ORDER_SYN
 const inventorySnapshotTimezone = process.env.INVENTORY_SNAPSHOT_TIMEZONE || "Asia/Shanghai";
 const movementHistoryTimezone = process.env.MOVEMENT_HISTORY_TIMEZONE || inventorySnapshotTimezone;
 const corsAllowedOrigin = String(process.env.CORS_ALLOWED_ORIGIN || "https://gyl.tongzhoukuajing.com").trim();
-let cachedProducts = loadProductCache() || buildProductPayload(sampleProductBaseRecords, sampleCatalogRecords, "sample");
+const jdy = await startSources(cacheDir);
+let cachedProducts = jdy.get("products") || buildProductPayload(sampleProductBaseRecords, sampleCatalogRecords, "sample");
 let cachedWarehouseSync = loadJsonCache(warehouseCachePath) || { syncedAt: "", products: [], inventory: [], results: [] };
 let cachedInventorySnapshots = loadJsonCache(inventorySnapshotCachePath) || { updatedAt: "", lastSnapshotAt: "", snapshots: [] };
 const legacyOpeningByDate = loadJsonCache(legacyOpeningCachePath)?.byDate || {};
@@ -392,7 +394,7 @@ let cachedOverseasInventoryReconciliation = loadJsonCache(overseasInventoryRecon
 let cachedStockupSync = loadJsonCache(stockupCachePath) || { syncedAt: "", orders: [], results: [] };
 let cachedStockupDecisions = loadJsonCache(stockupDecisionCachePath) || { updatedAt: "", decisions: {} };
 let cachedStockupPlans = normalizeStockupPlans(loadJsonCache(stockupPlanCachePath));
-let cachedStockupWorkflow = loadJsonCache(stockupWorkflowCachePath) || {
+let cachedStockupWorkflow = jdy.get("stockup-workflow") || {
   ...buildStockupWorkflowPayload({}, "warming"),
   syncedAt: "",
   warnings: ["后台正在准备备货执行数据，稍后会自动显示。"],
@@ -433,17 +435,17 @@ const wmsProductPriceSyncService = createWmsProductPriceSyncService({
   fetchWarehouseCatalog: (connection) => syncWarehouseConnection(effectiveWarehousePriceConnection(connection)),
   updatePurchasePrice: (connection, input) => updateWarehouseProductPurchasePrice(effectiveWarehousePriceConnection(connection), input),
 });
-let cachedQualifications = loadJsonCache(qualificationCachePath) || buildQualificationPayload([], "empty");
-let cachedAssets = loadJsonCache(assetCachePath) || buildAssetPayload([], "empty");
-let cachedWarehouseInfo = loadJsonCache(warehouseInfoCachePath) || buildWarehouseInfoPayload([], "empty");
+let cachedQualifications = jdy.get("qualifications") || buildQualificationPayload([], "empty");
+let cachedAssets = jdy.get("assets") || buildAssetPayload([], "empty");
+let cachedWarehouseInfo = jdy.get("warehouse-info") || buildWarehouseInfoPayload([], "empty");
 let cachedQuickNav = loadJsonCache(quickNavCachePath) || buildQuickNavPayload([]);
 let cachedAiConfig = loadJsonCache(aiConfigCachePath) || buildAiConfig({});
 let cachedWecomNotifications = loadJsonCache(wecomNotificationCachePath) || buildWecomNotificationPayload({});
 let cachedActionLog = normalizeActionLog(storageUrl("audit", resolve(cacheDir, "audit.sqlite")) ? {} : loadJsonCache(actionLogCachePath));
 let cachedDistributorApplications = normalizeDistributorApplications(loadJsonCache(distributorApplicationsPath));
-let cachedProductionMaterials = loadJsonCache(productionMaterialCachePath) || emptyProductionMaterialPayload("empty");
+let cachedProductionMaterials = jdy.get("production-materials") || emptyProductionMaterialPayload("empty");
 let cachedOutsourcingOrders = attachProductionMaterialProgress(
-  loadJsonCache(outsourcingOrderCachePath) || buildOutsourcingOrderPayload([], "empty"),
+  jdy.get("outsourcing-orders") || buildOutsourcingOrderPayload([], "empty"),
   cachedProductionMaterials,
 );
 const movementHistoryStore = await initMovementHistoryStore(movementHistoryDbPath, cachedMovementHistory);
@@ -1085,10 +1087,6 @@ function cachePerformanceAnalyticsResponse(key, payload) {
   return payload;
 }
 
-function loadProductCache() {
-  return loadJsonCache(productCachePath);
-}
-
 function loadJsonCache(path) {
   if (!existsSync(path)) return null;
   try {
@@ -1137,12 +1135,6 @@ function ensurePerformanceMaterializationCacheLoaded() {
     performanceAnalyticsMaterializedCacheLoaded = true;
   }
   return performanceAnalyticsMaterializedCache;
-}
-
-function saveProductCache(payload) {
-  saveJsonCache(productCachePath, payload);
-  clearPerformanceAnalyticsResponseCache();
-  invalidateDerivedResponses();
 }
 
 function saveWarehouseCache(payload) {
@@ -1266,18 +1258,6 @@ function saveWarehouseConnections() {
   invalidateDerivedResponses();
 }
 
-function saveQualificationCache(payload) {
-  saveJsonCache(qualificationCachePath, payload);
-}
-
-function saveAssetCache(payload) {
-  saveJsonCache(assetCachePath, payload);
-}
-
-function saveWarehouseInfoCache(payload) {
-  saveJsonCache(warehouseInfoCachePath, payload);
-}
-
 function saveQuickNavCache() {
   cachedQuickNav = buildQuickNavPayload(cachedQuickNav.categories || []);
   saveJsonCache(quickNavCachePath, cachedQuickNav);
@@ -1299,15 +1279,6 @@ function saveDistributorApplicationsCache(input) {
   saveJsonCache(temporaryPath, next);
   renameSync(temporaryPath, distributorApplicationsPath);
   cachedDistributorApplications = next;
-}
-
-function saveOutsourcingOrderCache(payload) {
-  saveJsonCache(outsourcingOrderCachePath, payload);
-  invalidateDerivedResponses();
-}
-
-function saveProductionMaterialCache(payload) {
-  saveJsonCache(productionMaterialCachePath, payload);
 }
 
 function normalizeOrderAnalysisSettings(input = {}) {
@@ -8936,18 +8907,18 @@ function mergeLateOrderSyncResult(connection, result, days) {
   console.log(`[orders-sync] background completed ${connection.name || connection.id}: ${snapshot.orderCount} visible orders${snapshot.usingPreviousSuccessfulData ? " (retained previous snapshot)" : ""}`);
 }
 
-const stockupWorkflowRefresh = createSingleFlight(async () => {
+const stockupWorkflowRefresh = createSingleFlight(() => jdy.run(["stockup-workflow"], async () => {
   const workflow = await loadStockupWorkflow();
   const readFailures = (workflow.warnings || []).filter((warning) => /读取失败/.test(String(warning)));
   if (readFailures.length) {
     stockupWorkflowRefreshError = `简道云暂时未能完成备货数据同步（${readFailures.length} 个数据表），系统将自动重试`;
     throw new Error(stockupWorkflowRefreshError);
   }
+  await jdy.publish({"stockup-workflow":workflow});
   cachedStockupWorkflow = workflow;
   stockupWorkflowRefreshError = "";
-  saveJsonCache(stockupWorkflowCachePath, cachedStockupWorkflow);
   return cachedStockupWorkflow;
-});
+}));
 
 function refreshStockupWorkflowCache() {
   return stockupWorkflowRefresh.run();
@@ -9234,21 +9205,16 @@ async function handleSync(req, res) {
   sendJson(res, 200, { ok: true, ...productResponsePayload(cachedProducts, auth, "detail") });
 }
 
-async function refreshProductCache() {
-  if (!hasJdyCredentials()) {
-    cachedProducts = buildProductPayload(sampleProductBaseRecords, sampleCatalogRecords, "sample");
-    saveProductCache(cachedProducts);
-    return {
-      warning: "未配置 JIANYUN_API_KEY，已使用样例数据。复制 .env.example 为 .env 后填入 API Key 即可同步真实数据。",
-      ...filterProductPayload(cachedProducts, directAuth),
-    };
-  }
-
+const productRefresh = createSingleFlight(() => jdy.run(["products"], async () => {
   const { baseRecords, catalogRecords, russiaSecondWarehouseCostRecords } = await fetchAllJdyProducts();
-  cachedProducts = buildProductPayload(baseRecords, catalogRecords, "jiandaoyun", russiaSecondWarehouseCostRecords);
-  saveProductCache(cachedProducts);
+  const next = buildProductPayload(baseRecords, catalogRecords, "jiandaoyun", russiaSecondWarehouseCostRecords);
+  await jdy.publish({products:next});
+  cachedProducts = next;
+  clearPerformanceAnalyticsResponseCache();
+  invalidateDerivedResponses();
   return filterProductPayload(cachedProducts, directAuth);
-}
+}));
+function refreshProductCache() { return productRefresh.run(); }
 
 async function handleQualificationSync(req, res) {
   if (!hasPermission(getAuth(req), "qualification_sync")) {
@@ -9260,22 +9226,14 @@ async function handleQualificationSync(req, res) {
   sendJson(res, 200, result);
 }
 
-async function refreshQualificationCache() {
-  if (!hasJdyCredentials()) {
-    cachedQualifications = buildQualificationPayload([], "empty");
-    saveQualificationCache(cachedQualifications);
-    return {
-      ...cachedQualifications,
-      warning: "未配置 JIANYUN_API_KEY，暂未同步真实资质数据。",
-    };
-  }
-
-  const records = await fetchAllJdyQualifications();
-  cachedQualifications = buildQualificationPayload(records, "jiandaoyun");
-  saveQualificationCache(cachedQualifications);
+const refreshQualification = createSingleFlight(() => jdy.run(["qualifications"], async () => {
+  const next = buildQualificationPayload(await fetchAllJdyQualifications(), "jiandaoyun");
+  await jdy.publish({"qualifications":next});
+  cachedQualifications = next;
   void notifyQualificationExpiry(cachedQualifications, "qualification_sync");
-  return cachedQualifications;
-}
+  return next;
+}));
+function refreshQualificationCache() { return refreshQualification.run(); }
 
 async function handleAssetSync(req, res) {
   if (!hasPermission(getAuth(req), "asset_sync")) {
@@ -9287,21 +9245,14 @@ async function handleAssetSync(req, res) {
   sendJson(res, 200, result);
 }
 
-async function refreshAssetCache() {
-  if (!hasJdyCredentials()) {
-    cachedAssets = buildAssetPayload([], "empty");
-    saveAssetCache(cachedAssets);
-    return {
-      ...cachedAssets,
-      warning: "未配置 JIANYUN_API_KEY，暂未同步真实素材数据。",
-    };
-  }
-
-  const records = await fetchAllJdyAssets();
-  cachedAssets = buildAssetPayload(records, "jiandaoyun");
-  saveAssetCache(cachedAssets);
-  return cachedAssets;
-}
+const refreshAsset = createSingleFlight(() => jdy.run(["assets"], async () => {
+  const next = buildAssetPayload(await fetchAllJdyAssets(), "jiandaoyun");
+  await jdy.publish({"assets":next});
+  cachedAssets = next;
+  invalidateDerivedResponses();
+  return next;
+}));
+function refreshAssetCache() { return refreshAsset.run(); }
 
 async function handleWarehouseInfoSync(req, res) {
   if (!hasPermission(getAuth(req), "warehouse_info_sync")) {
@@ -9313,37 +9264,16 @@ async function handleWarehouseInfoSync(req, res) {
   sendJson(res, 200, result);
 }
 
-async function refreshWarehouseInfoCache() {
-  if (!hasJdyCredentials()) {
-    cachedWarehouseInfo = buildWarehouseInfoPayload([], "empty");
-    saveWarehouseInfoCache(cachedWarehouseInfo);
-    return {
-      ...cachedWarehouseInfo,
-      warning: "未配置 JIANYUN_API_KEY，暂未同步真实仓库信息数据。",
-    };
-  }
-
-  const records = await fetchAllJdyWarehouseInfo();
-  cachedWarehouseInfo = buildWarehouseInfoPayload(records, "jiandaoyun");
-  saveWarehouseInfoCache(cachedWarehouseInfo);
-  return cachedWarehouseInfo;
-}
+const refreshWarehouseInfo = createSingleFlight(() => jdy.run(["warehouse-info"], async () => {
+  const next = buildWarehouseInfoPayload(await fetchAllJdyWarehouseInfo(), "jiandaoyun");
+  await jdy.publish({"warehouse-info":next});
+  cachedWarehouseInfo = next;
+  invalidateDerivedResponses();
+  return next;
+}));
+function refreshWarehouseInfoCache() { return refreshWarehouseInfo.run(); }
 
 async function performOutsourcingOrderRefresh() {
-  if (!hasJdyCredentials()) {
-    cachedProductionMaterials = emptyProductionMaterialPayload("empty");
-    cachedOutsourcingOrders = attachProductionMaterialProgress(
-      buildOutsourcingOrderPayload([], "empty"),
-      cachedProductionMaterials,
-    );
-    saveProductionMaterialCache(cachedProductionMaterials);
-    saveOutsourcingOrderCache(cachedOutsourcingOrders);
-    return {
-      ...cachedOutsourcingOrders,
-      warning: "未配置 JIANYUN_API_KEY，暂未同步真实委外加工单数据。",
-    };
-  }
-
   const records = await fetchAllJdyOutsourcingOrders();
   const basePayload = buildOutsourcingOrderPayload(records, "jiandaoyun");
   const activeOrderNos = new Set(
@@ -9382,33 +9312,30 @@ async function performOutsourcingOrderRefresh() {
     ];
   });
   let supplierRedactionEntries = buildSupplierRedactionEntries(supplierRedactionSources, supplierTextSamples);
-  let materialWarning = "";
-  try {
-    const { purchaseRecords, inboundRecords } = await fetchAllJdyProductionMaterials([...activeOrderNos]);
-    const purchaseFields = JIANYUN_FORMS.purchaseOrders.fields;
-    supplierRedactionEntries = buildSupplierRedactionEntries([
-      ...supplierRedactionSources,
-      ...purchaseRecords.map((record) => ({
-        id: record?.[purchaseFields.supplierId]?.value ?? record?.[purchaseFields.supplierId],
-        name: record?.[purchaseFields.supplier]?.value ?? record?.[purchaseFields.supplier],
-      })),
-    ], supplierTextSamples);
-    cachedProductionMaterials = buildProductionMaterialProgress(activeRecords, purchaseRecords, inboundRecords, "jiandaoyun");
-    saveProductionMaterialCache(cachedProductionMaterials);
-  } catch (error) {
-    materialWarning = `物料采购与入库进度同步失败，当前保留上一次结果：${error.message || "未知错误"}`;
-  }
+  const { purchaseRecords, inboundRecords } = await fetchAllJdyProductionMaterials([...activeOrderNos]);
+  const purchaseFields = JIANYUN_FORMS.purchaseOrders.fields;
+  supplierRedactionEntries = buildSupplierRedactionEntries([
+    ...supplierRedactionSources,
+    ...purchaseRecords.map((record) => ({
+      id: record?.[purchaseFields.supplierId]?.value ?? record?.[purchaseFields.supplierId],
+      name: record?.[purchaseFields.supplier]?.value ?? record?.[purchaseFields.supplier],
+    })),
+  ], supplierTextSamples);
+  const materials = buildProductionMaterialProgress(activeRecords, purchaseRecords, inboundRecords, "jiandaoyun");
   const safeBasePayload = redactOutsourcingSupplierMentions(basePayload, supplierRedactionEntries);
-  cachedOutsourcingOrders = attachProductionMaterialProgress(safeBasePayload, cachedProductionMaterials);
-  saveOutsourcingOrderCache(cachedOutsourcingOrders);
-  return materialWarning ? { ...cachedOutsourcingOrders, warning: materialWarning } : cachedOutsourcingOrders;
+  const orders = attachProductionMaterialProgress(safeBasePayload, materials);
+  await jdy.publish({"production-materials":materials, "outsourcing-orders":orders});
+  cachedProductionMaterials = materials;
+  cachedOutsourcingOrders = orders;
+  invalidateDerivedResponses();
+  return orders;
 }
 
 const outsourcingRefresh = createSingleFlight(async () => {
   outsourcingRefreshStartedAt = new Date().toISOString();
   outsourcingRefreshError = "";
   try {
-    return await performOutsourcingOrderRefresh();
+    return await jdy.run(["outsourcing-orders","production-materials"], performOutsourcingOrderRefresh);
   } catch (error) {
     outsourcingRefreshError = error.message || "委外加工单同步失败";
     throw error;
@@ -10726,6 +10653,7 @@ async function handleRequest(req, res) {
       sendJson(res, 200, {
         ok: true,
         scheduler: syncScheduler.status(),
+        jdyStorage: await jdy.status().catch(()=>({enabled:jdy.enabled,unavailable:true})),
         dailyReads: { ...dailyReads, pending: dailyPending.size },
         diskFreeGb,
         cpuSeconds: Math.round((process.cpuUsage().user + process.cpuUsage().system) / 1e6),

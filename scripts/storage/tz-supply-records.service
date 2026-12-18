@@ -1,0 +1,18 @@
+[Unit]
+Description=Tongzhou supply business records
+After=network-online.target docker.service
+StartLimitIntervalSec=0
+[Service]
+WorkingDirectory=/www/wwwroot/gyl.tongzhoukuajing.com
+ExecStart=/usr/bin/env node --max-old-space-size=1024 scripts/storage/records.mjs watch
+Environment=PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+Restart=always
+RestartSec=10
+Nice=10
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+[Install]
+WantedBy=multi-user.target

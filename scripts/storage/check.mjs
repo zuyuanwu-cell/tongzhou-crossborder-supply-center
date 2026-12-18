@@ -19,6 +19,14 @@ for (const [key,path,label] of [["system","/","系统盘"],["backup","/data","�
 }
 try {
   const enabled=JSON.parse(readFileSync("/etc/tz-supply-storage/active.json","utf8"));
+  if (enabled.records) {
+    const status=JSON.parse(cmd("docker",["exec","tongzhou-analytics-analytics-postgres-1","sh","-c",
+      'exec psql -XqAt -U "$POSTGRES_USER" -d tz_records -c "$1"',"--",
+      "SELECT json_build_object('age',extract(epoch from now()-last_ok)::int,'documents',file_count,'errors',failures,'sources',(select count(*) from jdy_versions where current_version),'failedSources',(select count(*) from jdy_failures)) FROM record_checks WHERE name='capture'"]));
+    result.records=status;
+    if(status.age===null||status.age>120||status.errors||!status.documents)alert("业务文件入库异常，请核对上次成功时间");
+    if(status.sources!==7||status.failedSources)alert("简道云数据未完整更新，正在使用上次成功版本");
+  } else if(existsSync(cache+"/.records-active"))alert("业务数据库配置缺失");
   const keys=["hermes","ledger","chain","bridge","performance","daily","audit"].filter(k=>enabled[k]);
   const sql=`SELECT json_build_object('connections',count(*) FILTER(WHERE backend_type='client backend'),
     'capacity',current_setting('max_connections')::int,

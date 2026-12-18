@@ -12,7 +12,7 @@ function extractRecords(payload) {
   if (Array.isArray(payload?.data?.list)) return payload.data.list;
   if (Array.isArray(payload?.data_list)) return payload.data_list;
   if (Array.isArray(payload?.list)) return payload.list;
-  return [];
+  throw new Error("简道云列表响应缺少有效数据");
 }
 
 function getLastDataId(records) {
@@ -66,7 +66,10 @@ export async function fetchJdyDataList(formConfig, options = {}) {
 
   const host = getEnv("JIANYUN_API_HOST", DEFAULT_HOST).replace(/\/$/, "");
   const limit = Math.min(Number(options.limit || 100), 100);
-  const maxPages = Number(options.maxPages || 20);
+  // Historical page budgets are too small for several full forms. Never publish a truncated page set.
+  const maxPages = Math.max(200, Number(options.maxPages || 20));
+  const cursors = new Set();
+  const deadline = Date.now() + 180000;
   const endpoint = `${host}/api/v5/app/entry/data/list`;
   const allRecords = [];
   let dataId = "";
@@ -80,37 +83,34 @@ export async function fetchJdyDataList(formConfig, options = {}) {
       ...(dataId ? { data_id: dataId } : {}),
     };
 
-    const response = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(body),
-    });
-
-    const text = await response.text();
-    let payload;
+    const controller = new AbortController();
+    if (Date.now() >= deadline) throw new Error("简道云读取超时");
+    const timer = setTimeout(() => controller.abort(), Math.min(25000, deadline-Date.now()));
     try {
-      payload = text ? JSON.parse(text) : {};
-    } catch {
-      payload = { raw: text };
-    }
-
-    if (!response.ok) {
-      throw new Error(`同舟供应链数智化系统请求失败 ${response.status}: ${text.slice(0, 240)}`);
-    }
-
-    const records = extractRecords(payload);
-    allRecords.push(...records);
-
-    if (records.length < limit) break;
-    const nextDataId = getLastDataId(records);
-    if (!nextDataId || nextDataId === dataId) break;
-    dataId = nextDataId;
+      const response = await fetch(endpoint, {
+        method:"POST", signal:controller.signal,
+        headers: { Authorization: "Bearer "+apiKey, "Content-Type":"application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!response.ok) throw new Error("简道云读取失败 HTTP "+response.status);
+      const payload = JSON.parse(await response.text());
+      if (payload?.code != null && ![0,200].includes(Number(payload.code))) throw new Error("简道云返回错误状态");
+      const records = extractRecords(payload);
+      if (records.some(row=>!row || typeof row!=="object" || Array.isArray(row))) throw new Error("简道云记录格式异常");
+      allRecords.push(...records);
+      const more = payload.has_more ?? payload.data?.has_more;
+      if (more===false || (records.length<limit && more!==true)) {
+        const total = payload.total ?? payload.data?.total;
+        if (Number(total)>allRecords.length) throw new Error("简道云分页数量不完整");
+        return allRecords;
+      }
+      const nextDataId = getLastDataId(records);
+      if (!nextDataId || cursors.has(nextDataId)) throw new Error("简道云分页游标异常");
+      cursors.add(nextDataId);
+      dataId=nextDataId;
+    } finally { clearTimeout(timer); }
   }
-
-  return allRecords;
+  throw new Error("简道云分页尚未结束");
 }
 
 function uniqueTextValues(values) {
