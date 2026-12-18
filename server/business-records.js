@@ -109,9 +109,19 @@ export async function capture(client,root,key,{verify=false}={}){
     if(prev?.stamp===m.stamp && !verify)continue;
     try{
       const filename=join(root,path);
-      const buf=fs.readFileSync(filename);
-      const st=fs.statSync(filename);
-      if([st.size,st.mtimeMs,st.ino].join(":")!==m.stamp)throw Error("changed");
+      // A scan can take minutes on its first pass. Pin one complete file generation,
+      // even if an atomic publisher replaces its directory entry while we read.
+      const fd=fs.openSync(filename,fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW||0));
+      let buf;
+      try{
+        const st=fs.fstatSync(fd);
+        if(!st.isFile())throw Error("not a regular file");
+        m.stamp=[st.size,st.mtimeMs,st.ino].join(":");
+        m.modified=st.mtime;
+        buf=fs.readFileSync(fd);
+        const end=fs.fstatSync(fd);
+        if(end.size!==buf.length || end.mtimeMs!==st.mtimeMs)throw Error("changed during read");
+      }finally{fs.closeSync(fd);}
       const digest=hash(buf);
       if(prev?.sha256===digest){
         if(prev.stamp!==m.stamp) await client.query("UPDATE business_documents SET stamp=$2,modified_at=$3 WHERE path=$1",[path,m.stamp,m.modified]);

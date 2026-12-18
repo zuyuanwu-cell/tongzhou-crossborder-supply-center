@@ -1,4 +1,5 @@
 import React from "react";
+import { useAccountDraft } from "./account-draft";
 import {
   AlertTriangle,
   BadgeDollarSign,
@@ -117,7 +118,6 @@ const EMPTY_DRAFT: FormDraft = {
   expectedLaunchDate: "",
 };
 
-type StoredCreateDraft = { savedAt: string; draft: FormDraft };
 type RecentDefaults = Pick<FormDraft, "targetCountries" | "platform" | "source" | "currency" | "priority">;
 
 function validPriority(value: unknown): ProductLaunchPriority {
@@ -147,16 +147,6 @@ function normalizeDraft(value: unknown): FormDraft | null {
   };
 }
 
-function readStoredCreateDraft(): StoredCreateDraft | null {
-  try {
-    const parsed = JSON.parse(window.localStorage.getItem(CREATE_DRAFT_STORAGE_KEY) || "null") as { savedAt?: unknown; draft?: unknown } | null;
-    const draft = normalizeDraft(parsed?.draft);
-    return draft ? { savedAt: String(parsed?.savedAt || ""), draft } : null;
-  } catch {
-    return null;
-  }
-}
-
 function readRecentDefaults(): RecentDefaults | null {
   try {
     const parsed = JSON.parse(window.localStorage.getItem(RECENT_DEFAULTS_STORAGE_KEY) || "null") as Partial<Record<keyof RecentDefaults, unknown>> | null;
@@ -174,14 +164,8 @@ function readRecentDefaults(): RecentDefaults | null {
 }
 
 function freshCreateDraft() {
-  const stored = readStoredCreateDraft();
-  if (stored) return stored.draft;
   const recent = readRecentDefaults();
   return recent ? { ...EMPTY_DRAFT, ...recent } : { ...EMPTY_DRAFT };
-}
-
-function clearStoredCreateDraft() {
-  try { window.localStorage.removeItem(CREATE_DRAFT_STORAGE_KEY); } catch { /* storage may be unavailable */ }
 }
 
 function rememberCreateDefaults(draft: FormDraft) {
@@ -1208,10 +1192,10 @@ function ProductLaunchForm({ mode, initial, meta, countries, existing, onOpenExi
   onClose: () => void;
   onSubmit: (draft: FormDraft) => Promise<void>;
 }) {
-  const [draft, setDraft] = React.useState<FormDraft>(initial);
+  const account = useAccountDraft("launch", initial, normalizeDraft, CREATE_DRAFT_STORAGE_KEY, mode === "create");
+  const { value: draft, setValue: setDraft } = account;
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState("");
-  const [draftSavedAt, setDraftSavedAt] = React.useState(() => (mode === "create" ? readStoredCreateDraft()?.savedAt || "" : ""));
   const sources = meta?.sources?.length ? meta.sources : FALLBACK_SOURCES;
   const platforms = meta?.platforms?.length ? meta.platforms : FALLBACK_PLATFORMS;
   const currencies = meta?.currencies?.length ? meta.currencies : FALLBACK_CURRENCIES;
@@ -1235,22 +1219,8 @@ function ProductLaunchForm({ mode, initial, meta, countries, existing, onOpenExi
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose, saving]);
 
-  React.useEffect(() => {
-    if (mode !== "create") return undefined;
-    const timer = window.setTimeout(() => {
-      const savedAt = new Date().toISOString();
-      try {
-        window.localStorage.setItem(CREATE_DRAFT_STORAGE_KEY, JSON.stringify({ savedAt, draft } satisfies StoredCreateDraft));
-        setDraftSavedAt(savedAt);
-      } catch { /* storage may be unavailable */ }
-    }, 350);
-    return () => window.clearTimeout(timer);
-  }, [draft, mode]);
-
   function resetCreateDraft() {
-    clearStoredCreateDraft();
-    setDraft({ ...EMPTY_DRAFT });
-    setDraftSavedAt("");
+    account.clear({ ...EMPTY_DRAFT });
     setError("");
   }
 
@@ -1266,7 +1236,7 @@ function ProductLaunchForm({ mode, initial, meta, countries, existing, onOpenExi
       await onSubmit(draft);
       if (mode === "create") {
         rememberCreateDefaults(draft);
-        clearStoredCreateDraft();
+        account.clear({ ...EMPTY_DRAFT });
       }
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "提交失败");
@@ -1288,7 +1258,9 @@ function ProductLaunchForm({ mode, initial, meta, countries, existing, onOpenExi
         <form className="plc-drawer__body" onSubmit={submit}>
           {mode === "create" ? (
             <div className="plc-draft-notice">
-              <div><CheckCircle2 size={16} /><span>{draftSavedAt ? `已自动保存草稿 · ${dateTime(draftSavedAt)}` : "录入内容会自动保存为本机草稿"}</span></div>
+              <div><CheckCircle2 size={16} /><span>{account.status}</span></div>
+              {account.choice && <><button type="button" onClick={() => account.resolve(true)}>使用账号版本</button><button type="button" onClick={() => account.resolve(false)}>保留本机版本</button></>}
+              {account.hasLegacy && !account.choice && <button type="button" onClick={account.importLegacy} disabled={saving}>导入本机旧草稿</button>}
               <button type="button" onClick={resetCreateDraft} disabled={saving}><RefreshCw size={14} />清空重填</button>
             </div>
           ) : null}

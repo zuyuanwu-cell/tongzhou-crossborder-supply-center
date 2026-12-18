@@ -37,4 +37,11 @@ GRANT SELECT,INSERT,UPDATE,DELETE ON jdy_versions,jdy_failures TO tz_records_run
 GRANT SELECT ON jdy_rows TO tz_records_runtime;
 GRANT SELECT,INSERT,UPDATE ON business_documents,record_checks TO tz_records_writer;
 GRANT SELECT,INSERT,UPDATE,DELETE ON business_records TO tz_records_writer;
+CREATE TABLE IF NOT EXISTS user_drafts (
+  user_id text NOT NULL, kind text NOT NULL CHECK (kind IN ('launch','demand')),
+  version bigint NOT NULL CHECK(version>0), updated_at timestamptz NOT NULL DEFAULT now(),
+  body jsonb, PRIMARY KEY(user_id,kind),
+  CHECK(body IS NULL OR (jsonb_typeof(body)='object' AND octet_length(body::text)<=131072))
+);
+GRANT SELECT,INSERT,UPDATE ON user_drafts TO tz_records_runtime;
 COMMIT;

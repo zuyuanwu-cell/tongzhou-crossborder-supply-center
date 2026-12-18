@@ -11063,6 +11063,31 @@ async function handleRequest(req, res) {
       return;
     }
 
+    const draftMatch = url.pathname.match(/^\/api\/me\/drafts\/(launch|demand)$/);
+    if (draftMatch && ["GET","PUT"].includes(req.method)) {
+      const auth = getAuth(req);
+      const kind = draftMatch[1];
+      const allowed = kind === "launch"
+        ? hasPermission(auth, "product_launch_submit") || hasPermission(auth, "product_launch_manage")
+        : hasPermission(auth, "stockup_workflow_manage");
+      if (auth.role === "guest" || !auth.user?.id || !allowed) {
+        sendJson(res, auth.role === "guest" ? 401 : 403, {ok:false,message:"无操作此草稿的权限。"});
+        return;
+      }
+      res.setHeader("Cache-Control","private, no-store");
+      const input = req.method === "PUT" ? await parseRequestBody(req, 98304) : undefined;
+      if (req.method === "PUT" && input?.userId !== auth.user.id) {
+        sendJson(res,409,{ok:false,message:"登录账号已变化，请重新打开草稿。"});
+        return;
+      }
+      try {
+        sendJson(res,200,{ok:true,...await jdy.draft(auth.user.id,kind,input)});
+      } catch (err) {
+        sendJson(res,err.statusCode || 503,{ok:false,message:err.statusCode ? err.message : "暂时无法同步草稿。"});
+      }
+      return;
+    }
+
     if (url.pathname === "/api/me/preferences" && req.method === "PATCH") {
       const auth = getAuth(req);
       if (auth.role === "guest" || !auth.user?.id) {

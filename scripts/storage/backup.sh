@@ -35,6 +35,11 @@ for db in "${stores[@]}"; do
   docker exec "$pg" sh -c 'exec pg_dump -U "$POSTGRES_USER" -d "$1" --no-acl --no-owner -Fc -Z 3' -- "$db" > "$db.dump"
   docker exec -i "$pg" pg_restore -l < "$db.dump" > "$db.toc"
   grep -q ' TABLE DATA ' "$db.toc"
+  if test "$db" = tz_records;then
+    for table in business_documents business_records jdy_versions user_drafts;do
+      grep -q " TABLE DATA public $table " "$db.toc"
+    done
+  fi
 done
 # Provide one coherent file per SQLite dataset. Copy regular files only. Check all
 # active non-PG SQLite snapshots before publishing and include the collector reports.
@@ -65,7 +70,11 @@ for(const name of ["action-log.json","collector-center.json","collector-incident
   fs.writeFileSync(path.join(directory,name),src,{mode:0o600});
 }
 JS
-tar --exclude='*.tmp' -C "$live/.cache" -czf "$tmp/quality.tar.gz" collector-quality
+# Screenshots are already encrypted and included in the records dump. Preserve
+# the separate legacy archive if the mirror is not enabled or is behind.
+if test "${health:-0}" != 1;then
+  tar --exclude='*.tmp' -C "$live/.cache" -czf "$tmp/quality.tar.gz" collector-quality
+fi
 cd "$tmp"
 tar czf local.tar.gz local
 sha256sum *.dump *.tar.gz > manifest.sha256

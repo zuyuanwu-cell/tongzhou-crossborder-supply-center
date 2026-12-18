@@ -1,4 +1,5 @@
 import { SystemPerformance } from "./SystemPerformance";
+import { useAccountDraft } from "./account-draft";
 import { RuWarehouseMonthly } from "./RuWarehouseMonthly";
 import { DecisionBoard } from "./DecisionBoard";
 import { InventoryReview, ReviewDelta } from "./QualityReview";
@@ -6122,13 +6123,14 @@ function emptyStockupDemandDraft(): StockupDemandDraft {
   return { productSourceType: "已有产品", productRecordId: "", sku: "", productName: "", requestedQty: 0, unit: "件", project: "", platform: "SHOPEE", destinationCountry: "", destinationWarehouseName: "", stockupMethod: "外采成品", priority: "普通", expectedArrivalAt: "", reason: "" };
 }
 
-function readStockupDemandDraft() {
-  try {
-    const stored = JSON.parse(localStorage.getItem(STOCKUP_DEMAND_DRAFT_KEY) || "null");
-    return stored && typeof stored === "object" ? { ...emptyStockupDemandDraft(), ...stored } as StockupDemandDraft : emptyStockupDemandDraft();
-  } catch {
-    return emptyStockupDemandDraft();
+function normalizeDemandDraft(raw: unknown): StockupDemandDraft | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const draft = emptyStockupDemandDraft();
+  for (const [key, value] of Object.entries(raw)) {
+    if (Object.prototype.hasOwnProperty.call(draft, key) && typeof value === typeof draft[key as keyof StockupDemandDraft])
+      Object.assign(draft, { [key]: value });
   }
+  return draft;
 }
 
 function StockupDemandWorkbench({ payload, onRefresh, seed = null, onSeedConsumed }: { payload: StockupWorkflowPayload | null; onRefresh: () => Promise<StockupWorkflowPayload>; seed?: StockupDraftSeed | null; onSeedConsumed?: () => void }) {
@@ -6140,7 +6142,8 @@ function StockupDemandWorkbench({ payload, onRefresh, seed = null, onSeedConsume
   ));
   const productOptions = payload?.productOptions ?? [];
   const warehouseOptions = payload?.warehouseOptions ?? [];
-  const [form, setForm] = React.useState<StockupDemandDraft>(readStockupDemandDraft);
+  const account = useAccountDraft("demand", emptyStockupDemandDraft(), normalizeDemandDraft, STOCKUP_DEMAND_DRAFT_KEY);
+  const { value: form, setValue: setForm } = account;
   const [productQuery, setProductQuery] = React.useState("");
   const [open, setOpen] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
@@ -6158,10 +6161,6 @@ function StockupDemandWorkbench({ payload, onRefresh, seed = null, onSeedConsume
     ...(!form.destinationWarehouseName ? ["选择目的仓"] : []),
     ...(form.expectedArrivalAt && form.expectedArrivalAt < today ? ["期望到仓日期不能早于今天"] : []),
   ];
-
-  React.useEffect(() => {
-    try { localStorage.setItem(STOCKUP_DEMAND_DRAFT_KEY, JSON.stringify(form)); } catch { /* 本机存储不可用时仍允许继续填写 */ }
-  }, [form]);
 
   React.useEffect(() => {
     if (!seed) return;
@@ -6208,9 +6207,8 @@ function StockupDemandWorkbench({ payload, onRefresh, seed = null, onSeedConsume
       await onRefresh();
       setNotice(result.warning || `需求 ${result.demandBatchNo} 已创建${result.temporaryProductNo ? `，临时产品号 ${result.temporaryProductNo}` : ""}。`);
       setOpen(false);
-      setForm(emptyStockupDemandDraft());
+      account.clear(emptyStockupDemandDraft());
       setProductQuery("");
-      try { localStorage.removeItem(STOCKUP_DEMAND_DRAFT_KEY); } catch { /* ignore */ }
     } catch (error) { setNotice(error instanceof Error ? error.message : "需求创建失败"); }
     finally { setBusy(false); }
   }
@@ -6223,7 +6221,10 @@ function StockupDemandWorkbench({ payload, onRefresh, seed = null, onSeedConsume
       {notice ? <div className="notice compact-notice">{notice}</div> : null}
       {open ? <div className="workflow-create-form demand-create-form" aria-label="新建备货需求">
         <div className="demand-draft-banner wide-field">
-          <div><strong>备货需求草稿</strong><span>内容自动保存在本机；提交失败或离开页面后可以继续填写。</span></div>
+          <div><strong>备货需求草稿</strong><span>{account.status}</span>
+            {account.choice && <><button type="button" onClick={() => account.resolve(true)}>使用账号版本</button><button type="button" onClick={() => account.resolve(false)}>保留本机版本</button></>}
+            {account.hasLegacy && !account.choice && <button type="button" onClick={account.importLegacy} disabled={busy}>导入本机旧草稿</button>}
+          </div>
           <span className="status-pill muted">{validationIssues.length ? `${validationIssues.length} 项待完成` : "可以提交"}</span>
         </div>
         <label><span>产品来源</span><select aria-label="产品来源" value={form.productSourceType} onChange={(event) => setForm({ ...form, productSourceType: event.target.value as typeof form.productSourceType, productRecordId: "", sku: "", productName: "" })}><option>已有产品</option><option>外采新品</option></select></label>

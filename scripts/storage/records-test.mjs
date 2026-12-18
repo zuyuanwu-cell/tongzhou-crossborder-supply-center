@@ -19,7 +19,7 @@ try{
   assert.equal((await db.query("SELECT current_database() AS db")).rows[0].db,"records_test");
   await db.query("DO $$ BEGIN IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='tz_records_runtime') THEN CREATE ROLE tz_records_runtime LOGIN;CREATE ROLE tz_records_writer LOGIN;END IF; END $$;");
   await db.query(fs.readFileSync(new URL("records.sql",import.meta.url),"utf8"));
-  await db.query("TRUNCATE jdy_versions,jdy_failures,business_records,business_documents,record_checks");
+  await db.query("TRUNCATE jdy_versions,jdy_failures,business_records,business_documents,record_checks,user_drafts");
   const snapshots=Object.fromEntries(Object.entries(forms).map(([k,cols])=>[k,{
     source:"jiandaoyun",syncedAt:"2026-12-10T06:00:00Z",...Object.fromEntries(cols.map(f=>[f,f==="byOrderNo"?{A:"一"}:[{id:1}]]))
   }]));
@@ -30,6 +30,16 @@ try{
   put("products.json",{source:"sample",productBase:[]});
   source=await startSources(root,config);
   assert.equal(source.get("products").source,"jiandaoyun");
+  const edit={version:"0",body:{title:"同舟"}};
+  assert.equal((await source.draft("a","launch",edit)).version,"1");
+  assert.equal((await source.draft("b","launch")).body,null);
+  assert.equal((await source.draft("a","demand")).body,null);
+  await assert.rejects(source.draft("a","launch",edit),{statusCode:409});
+  await assert.rejects(source.draft("b","launch",{...edit,version:"1"}),{statusCode:409});
+  assert.deepEqual((await source.draft("a","launch")).body,edit.body);
+  assert.equal((await source.draft("a","launch",{version:"1",body:null})).version,"2");
+  await assert.rejects(source.draft("a","launch",{...edit,version:"1"}),{statusCode:409});
+  assert.equal((await source.draft("a","launch")).body,null);
   const products={...snapshots.products,syncedAt:"2026-12-12T06:00:00Z",productBase:[{id:3}]};
   await source.publish({products});
   await assert.rejects(source.publish({products:snapshots.products}));

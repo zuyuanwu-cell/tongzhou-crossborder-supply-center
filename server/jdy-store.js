@@ -106,5 +106,22 @@ export async function startSources(dir, config=process.env.SUPPLY_STORAGE_CONFIG
       FROM jdy_versions v LEFT JOIN jdy_failures f USING (name) WHERE v.current_version ORDER BY v.name`)).rows;
     return {enabled:true,sources:rows};
   }
-  return {get,publish,run,status,enabled:!!pool,close:()=>pool?.end()};
+  async function draft(userId,kind,input){
+    if(!pool)throw Object.assign(Error("当前未启用数据库草稿"),{statusCode:503});
+    if(!userId||!["launch","demand"].includes(kind))throw Object.assign(Error("无权读取草稿"),{statusCode:403});
+    if(input===undefined){
+      const {rows}=await pool.query("SELECT body,version::text,updated_at FROM user_drafts WHERE user_id=$1 AND kind=$2",[userId,kind]);
+      return rows[0]||{body:null,version:"0"};
+    }
+    if(!/^\d{1,16}$/.test(input?.version)||!(input.body===null||(typeof input.body==="object"&&!Array.isArray(input.body))))
+      throw Object.assign(Error("草稿格式无效"),{statusCode:400});
+    const body=input.body===null?null:JSON.stringify(input.body);
+    const args=[userId,kind,body];
+    const {rows}=String(input.version)==="0" ?
+      await pool.query("INSERT INTO user_drafts(user_id,kind,body,version) VALUES($1,$2,$3,1) ON CONFLICT DO NOTHING RETURNING version::text,updated_at",args) :
+      await pool.query("UPDATE user_drafts SET version=version+1,body=$3,updated_at=now() WHERE user_id=$1 AND kind=$2 AND version=$4 RETURNING version::text,updated_at",[...args,input.version]);
+    if(!rows.length)throw Object.assign(Error("其他设备已更新草稿，暂存本机"),{statusCode:409});
+    return rows[0];
+  }
+  return {get,publish,run,status,draft,enabled:!!pool,close:()=>pool?.end()};
 }
