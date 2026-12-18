@@ -12863,7 +12863,7 @@ const server = http.createServer(async (req, res) => {
       if (result.savedId) {
         const event = result.history[0];
         appendActionLog(auth, event.action + "组织节点", "organization", event.current.name, {
-          nodeId: result.savedId, leaderId: event.current.leaderId, previousLeaderId: event.previous?.leaderId,
+          nodeId: result.savedId, changedIds: result.changedIds, subjectId: event.subjectId, leaderId: event.current.leaderId, previousLeaderId: event.previous?.leaderId,
         });
       }
       sendJson(res, 200, result);

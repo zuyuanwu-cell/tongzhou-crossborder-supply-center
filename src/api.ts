@@ -8285,11 +8285,25 @@ export type OrgSnapshot = {
   nodes: OrgNode[];
   people: Array<{id:string;username:string;displayName:string}>;
   sources: Array<{key:string;name:string;type:"shop"|"wecom";enabled?:boolean;shops:number;leaders:string[];members:string[]}>;
-  history: Array<{nodeId:string;action:string;at:string;actor:string;reason:string;previous:OrgNode|null;current:OrgNode}>;
+  history: Array<{nodeId:string;subject?:string;action:string;at:string;actor:string;reason:string;previous:OrgNode|null;current:OrgNode}>;
 };
 export function fetchOrganization(signal?: AbortSignal) {
   return requestJson<OrgSnapshot>("/api/organization",{signal});
 }
 export function saveOrganization(node:OrgNode,version:string,reason:string) {
   return requestJson<OrgSnapshot>("/api/organization",{method:"POST",body:JSON.stringify({...node,version,reason})});
+}
+
+export type AssignmentChange = {
+  version: string;
+  userId: string;
+  operation: "transfer" | "offboard";
+  addIds: string[];
+  removeIds: string[];
+  successors: Record<string, string>;
+  reason: string;
+};
+
+export function changeAssignments(change: AssignmentChange) {
+  return requestJson<OrgSnapshot>("/api/organization", { method: "POST", body: JSON.stringify(change) });
 }

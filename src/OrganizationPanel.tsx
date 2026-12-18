@@ -10,7 +10,15 @@ const toggle = (list: string[], key: string) =>
 const stamp = (s: string) => new Date(s).toLocaleString("zh-CN", { hour12: false });
 type Source = OrgSnapshot["sources"][number];
 
-export function OrganizationPanel() {
+export function OrganizationPanel({
+  revisionKey,
+  onProfile,
+  userIds,
+}: {
+  revisionKey: number;
+  onProfile: (id: string) => void;
+  userIds: string[];
+}) {
   const [data, setData] = useState<OrgSnapshot>();
   const [selected, select] = useState("");
   const [draft, edit] = useState<OrgNode>();
@@ -38,7 +46,7 @@ export function OrganizationPanel() {
         if (!ctrl.signal.aborted) setBusy(false);
       });
     return () => ctrl.abort();
-  }, [revision]);
+  }, [revision, revisionKey]);
   if (!data)
     return (
       <div className="panel org-loading">
@@ -461,9 +469,15 @@ export function OrganizationPanel() {
               </div>
               <h4>成员名单 · {current.memberIds.length} 人</h4>
               <div className="org-tags">
-                {current.memberIds.map((id) => (
-                  <span key={id}>{who(id)}</span>
-                ))}
+                {current.memberIds.map((id) =>
+                  userIds.includes(id) ? (
+                    <button type="button" key={id} onClick={() => onProfile(id)}>
+                      {who(id)} · 档案
+                    </button>
+                  ) : (
+                    <span key={id}>{who(id)}</span>
+                  ),
+                )}
               </div>
               {current.kind === "project" && (
                 <>
@@ -481,7 +495,7 @@ export function OrganizationPanel() {
                 .map((h) => (
                   <div key={h.at} className="org-record">
                     <strong>
-                      {h.action} · {h.actor}
+                      {h.action} {h.subject} · 操作人 {h.actor}
                     </strong>
                     <small>　{stamp(h.at)}</small>
                     <p>

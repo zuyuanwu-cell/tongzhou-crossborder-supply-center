@@ -1,3 +1,4 @@
+import { UserProfile } from "./UserProfile";
 import { OrganizationPanel } from "./OrganizationPanel";
 import { Network } from "lucide-react";
 import { SystemPerformance } from "./SystemPerformance";
@@ -9032,6 +9033,9 @@ function UserManagement({ userPayload, projectTeams, warehousePayload }: { userP
   const permissionCatalog = visiblePayload?.permissionCatalog || [];
   const applications = applicationPayload?.applications || [];
   const pendingApplications = applications.filter((application) => application.status === "pending");
+  const [profileId, openProfile] = React.useState("");
+  const [orgRevision, refreshOrg] = React.useReducer((n: number) => n + 1, 0);
+  const profile = users.find((user) => user.id === profileId);
   const editingUser = users.find((user) => user.id === editingUserId) || null;
   const selectedCreateRole = roles.find((role) => role.id === form.roleId) || null;
   const selectedEditRole = roles.find((role) => role.id === permissionDraft.roleId) || null;
@@ -9441,7 +9445,9 @@ function UserManagement({ userPayload, projectTeams, warehousePayload }: { userP
 
       {workspace !== "org" && message ? <div className={`notice access-global-notice ${/失败|不能|不存在|不能为空|必须/.test(message) ? "warning" : ""}`} role="status">{message}</div> : null}
 
-      {workspace === "org" ? <OrganizationPanel /> : workspace === "roles" ? (
+      {profile && <UserProfile user={profile} catalog={permissionCatalog} warehouses={warehouseOptions}
+        onClose={() => openProfile("")} onSaved={refreshOrg} />}
+      {workspace === "org" ? <OrganizationPanel revisionKey={orgRevision} onProfile={openProfile} userIds={users.map(u => u.id)} /> : workspace === "roles" ? (
         <>
           <section className="panel access-role-panel">
             <div className="panel-heading">
@@ -9516,7 +9522,7 @@ function UserManagement({ userPayload, projectTeams, warehousePayload }: { userP
             <div className="stockup-table">
               <div className="stockup-row stockup-head user-row access-user-row"><span>账号</span><span>姓名</span><span>主角色</span><span>状态</span><span>权限与数据范围</span><span>操作</span></div>
               {users.map((user) => <React.Fragment key={user.id}>
-                <article className={`stockup-row user-row access-user-row ${editingUserId === user.id ? "editing" : ""}`}><strong>{user.username}</strong><span>{user.displayName || "-"}</span><span><span className={`status-pill ${user.role === "admin" ? "good" : user.role === "direct" ? "warning" : user.role === "distributor" ? "danger" : "muted"}`}>{user.roleLabel}</span><small className="access-role-type">{user.roleTypeLabel || user.role}</small></span><span className={`status-pill ${user.status === "disabled" ? "danger" : "good"}`}>{user.statusLabel || (user.status === "disabled" ? "停用" : "启用")}</span><span className="user-permission-summary"><strong>{user.permissions.length} 项有效权限</strong><small>角色 {user.permissionSources?.inherited.length || user.rolePermissions?.length || 0} · 加权 {user.permissionSources?.added.length || 0} · 禁止 {user.permissionSources?.denied.length || 0}</small><small>数据：{scopeSummary(user)}</small></span><span className="user-actions"><button type="button" className="sync-button compact-button" disabled={actionUserId === user.id} onClick={() => openPermissionEditor(user)}><ShieldCheck size={14} />{editingUserId === user.id ? "收起" : "配置"}</button><button type="button" className="ghost-button compact-button" disabled={actionUserId === user.id} onClick={() => void handleStatusChange(user)}>{user.status === "disabled" ? "启用" : "停用"}</button><button type="button" className="ghost-button compact-button danger-button" disabled={actionUserId === user.id} onClick={() => void handleDeleteUser(user)}>删除</button></span></article>
+                <article className={`stockup-row user-row access-user-row ${editingUserId === user.id ? "editing" : ""}`}><span><strong>{user.username}</strong><button className="profile-link" type="button" onClick={() => openProfile(user.id)}><Network size={14} />用户档案</button></span><span>{user.displayName || "-"}</span><span><span className={`status-pill ${user.role === "admin" ? "good" : user.role === "direct" ? "warning" : user.role === "distributor" ? "danger" : "muted"}`}>{user.roleLabel}</span><small className="access-role-type">{user.roleTypeLabel || user.role}</small></span><span className={`status-pill ${user.status === "disabled" ? "danger" : "good"}`}>{user.statusLabel || (user.status === "disabled" ? "停用" : "启用")}</span><span className="user-permission-summary"><strong>{user.permissions.length} 项有效权限</strong><small>角色 {user.permissionSources?.inherited.length || user.rolePermissions?.length || 0} · 加权 {user.permissionSources?.added.length || 0} · 禁止 {user.permissionSources?.denied.length || 0}</small><small>数据：{scopeSummary(user)}</small></span><span className="user-actions"><button type="button" className="sync-button compact-button" disabled={actionUserId === user.id} onClick={() => openPermissionEditor(user)}><ShieldCheck size={14} />{editingUserId === user.id ? "收起" : "配置"}</button><button type="button" className="ghost-button compact-button" disabled={actionUserId === user.id} onClick={() => void handleStatusChange(user)}>{user.status === "disabled" ? "启用" : "停用"}</button><button type="button" className="ghost-button compact-button danger-button" disabled={actionUserId === user.id} onClick={() => void handleDeleteUser(user)}>删除</button></span></article>
                 {editingUserId === user.id ? <section className="permission-editor access-user-editor" aria-label={`配置 ${user.displayName || user.username} 的权限`}>
                   <div className="permission-editor-heading"><div><p className="eyebrow">Effective Access</p><h3>{user.displayName || user.username} · 权限控制台</h3><span>先选择主角色，再配置这个账号独有的例外和数据范围。</span></div><span className="status-pill warning">最终 {userPreviewPermissions.length} 项</span></div>
                   <div className="access-user-role-picker"><label><span>主角色</span><select value={permissionDraft.roleId} onChange={(event) => setPermissionDraft((current) => ({ ...current, roleId: event.target.value }))}>{roles.filter((role) => role.status === "active" || role.id === user.roleId).map((role) => <option value={role.id} key={role.id}>{role.name} · {role.typeLabel}</option>)}</select></label><div><strong>{selectedEditRole?.permissions.length || 0}</strong><span>角色继承</span></div><div><strong>{permissionDraft.allow.filter((permission) => !selectedEditRole?.permissions.includes(permission)).length}</strong><span>额外允许</span></div><div><strong>{permissionDraft.deny.length}</strong><span>单独禁止</span></div></div>

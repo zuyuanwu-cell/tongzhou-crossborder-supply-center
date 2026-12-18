@@ -22,6 +22,7 @@ function startServer() {
       AUTH_SESSION_SECRET: "custom-role-api-session",
       NODE_ENV: "development",
       SKIP_ENV_FILE: "true",
+      JIANYUN_API_KEY: "",
       SYNC_SCHEDULER_ENABLED: "false",
       BACKGROUND_JOBS_ENABLED: "false",
     },
@@ -149,7 +150,7 @@ try {
   const active = await save({ ...draft, status: "active", leaderId: one, deputyIds: [two], reason: "核对完成" });
   assert.deepEqual(active.memberIds.sort(), [one, two].sort());
   await save({ ...group, leaderId: one, name: "重复关联" }, 409);
-  await save({ ...group, leaderId: one, name: "跨组任职", sourceKeys: [] });
+  const other = await save({ ...group, leaderId: one, name: "跨组任职", sourceKeys: [] });
   await save({ ...active, leaderId: two, deputyIds: [] }, 400);
   const next = await save({ ...active, leaderId: two, deputyIds: [], reason: "接任" });
   assert.equal(data.history[0].previous.leaderId, one);
@@ -163,6 +164,37 @@ try {
     });
     assert.equal(denied.response.status, 403);
   }
+  const move = {
+    operation: "transfer",
+    userId: one,
+    reason: "调岗",
+    addIds: [childDept.id],
+    removeIds: [dept.id],
+    successors: {},
+  };
+  await save({ ...move, reason: "" }, 400);
+  await save({ ...move, removeIds: [] }, 409);
+  await save({ ...move, userId: vendor, removeIds: [] }, 400);
+  await save({ ...move, removeIds: [next.id], userId: two, successors: { [next.id]: vendor } }, 400);
+  await save(move);
+  assert.deepEqual(data.nodes.find((n) => n.id === dept.id).memberIds, []);
+  assert.deepEqual(data.nodes.find((n) => n.id === childDept.id).memberIds, [one]);
+  assert.equal(data.nodes.find((n) => n.id === other.id).leaderId, one);
+  const exit = { ...move, operation: "offboard", removeIds: [], addIds: [] };
+  await save(exit, 400);
+  await save({ ...exit, successors: { [other.id]: one } }, 400);
+  assert.equal((await read()).version, data.version);
+  await save({ ...exit, successors: { [other.id]: two } });
+  assert.equal(
+    data.nodes.some((n) => n.memberIds.includes(one)),
+    false,
+  );
+  assert.equal(data.nodes.find((n) => n.id === other.id).leaderId, two);
+  assert.equal(data.history[0].subjectId, one);
+  assert.equal(
+    data.people.some((p) => p.id === one),
+    true,
+  );
   assert.deepEqual(
     legacyFiles.map((file) => readFileSync(file, "utf8")),
     before,
@@ -171,8 +203,17 @@ try {
   startServer();
   await waitForServer();
   assert.equal((await read()).nodes.find((n) => n.id === next.id).leaderId, two);
+  const login = () => jsonRequest("/api/login", {
+    method: "POST",
+    body: { username: "owner02", password: "seat12345" },
+  });
+  const session = (await login()).payload.token;
+  assert.ok(session);
+  assert.equal((await jsonRequest(endpoint, { token: session })).response.status, 403);
   const disabled = await request("/api/users/" + two + "/status", { status: "disabled" }, "PATCH");
   assert.ok([200, 202].includes(disabled.response.status), disabled.payload.message);
+  assert.equal((await login()).response.status, 401);
+  assert.equal((await jsonRequest(endpoint, { token: session })).response.status, 401);
   await save({ ...next, reason: "过期" }, 409);
   data = await read();
   assert.equal(data.nodes.find((n) => n.id === next.id).status, "vacant");
@@ -180,6 +221,9 @@ try {
   const takeover = await save({ ...next, leaderId: one, memberIds: [one], reason: "接管" });
   assert.equal(takeover.status, "active");
   assert.equal((await save({ ...takeover, status: "archived", reason: "结项" })).status, "archived");
+  await save({ ...exit, userId: two, successors: { [other.id]: one } });
+  assert.equal(data.nodes.find((n) => n.id === other.id).leaderId, one);
+  assert.equal(data.nodes.find((n) => n.id === next.id).status, "archived");
   console.log("organization API tests passed");
 } finally {
   await stopServer();

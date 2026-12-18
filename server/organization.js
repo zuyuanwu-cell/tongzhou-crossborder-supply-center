@@ -81,6 +81,30 @@ export function organization({ cacheDir, users, settings, teams, actor, command 
   });
   if (command === undefined) return snapshot();
   if (command?.version !== version()) reject("组织、账号或来源已变化，请取消编辑并刷新后重新核对。", 409);
+  const label = (person) => [person?.displayName, person?.username].filter(Boolean).join(" · ");
+  const events = ["transfer", "offboard"].includes(command.operation)
+    ? changeAssignments(nodes, users, active, command, actor, label)
+    : [editNode(nodes, active, directory, command, actor, label)];
+  state.history.unshift(...events);
+  // One synchronous read/check/rename per command in the single API process.
+  // Persist the appointment and the history as a unit, never update users or teams.
+  mkdirSync(cacheDir, { recursive: true });
+  const temp = path + "." + randomUUID() + ".tmp";
+  try {
+    writeFileSync(temp, JSON.stringify(state), { flag: "wx", mode: 0o600 });
+    renameSync(temp, path);
+  } catch {
+    try {
+      unlinkSync(temp);
+    } catch {
+      /* no temporary file */
+    }
+    reject("组织档案保存失败，请检查磁盘及目录权限。", 500);
+  }
+  return { ...snapshot(), savedId: events[0].nodeId, changedIds: events.map((e) => e.nodeId) };
+}
+
+function editNode(nodes, active, directory, command, actor, label) {
   const { id, name, kind, parentId, leaderId, memberIds, deputyIds, sourceKeys } = command;
   const previous = nodes.find((node) => node.id === id);
   if (id !== "" && !previous) reject("组织节点不存在。", 404);
@@ -135,7 +159,6 @@ export function organization({ cacheDir, users, settings, teams, actor, command 
     if (nodes.some((n) => n.id !== id && n.sourceKeys.includes(key))) reject("该来源已关联其他项目组。", 409);
   }
   const now = new Date().toISOString();
-  const label = (person) => [person?.displayName, person?.username].filter(Boolean).join(" · ");
   const node = {
     id: previous?.id || randomUUID(),
     kind,
@@ -173,21 +196,88 @@ export function organization({ cacheDir, users, settings, teams, actor, command 
     previous: previous || null,
     current: node,
   };
-  state.history.unshift(event);
-  // One synchronous read/check/rename per command in the single API process.
-  // Persist the appointment and the history as a unit, never update users or teams.
-  mkdirSync(cacheDir, { recursive: true });
-  const temp = path + "." + randomUUID() + ".tmp";
-  try {
-    writeFileSync(temp, JSON.stringify(state), { flag: "wx", mode: 0o600 });
-    renameSync(temp, path);
-  } catch {
-    try {
-      unlinkSync(temp);
-    } catch {
-      /* no temporary file */
-    }
-    reject("组织档案保存失败，请检查磁盘及目录权限。", 500);
+  return event;
+}
+
+// Change only the subject's memberships and explicitly named successors.
+// Build the whole batch before the single atomic write, including its audit trail.
+function changeAssignments(nodes, users, active, command, actor, label) {
+  const { userId, operation, addIds, removeIds, successors } = command;
+  const leaving = operation === "offboard";
+  const user = users.find((u) => u.id === userId);
+  const reason = typeof command.reason === "string" ? command.reason.trim() : "";
+  if (!user || (!leaving && !active.has(userId))) reject("仅启用中的内部账号可调岗。");
+  if (!reason || reason.length > 300) reject("请填写 1 到 300 字的变更原因。");
+  if (
+    ![addIds, removeIds].every((a) => Array.isArray(a) && a.every((id) => typeof id === "string")) ||
+    !successors ||
+    typeof successors !== "object" ||
+    Array.isArray(successors)
+  )
+    reject("请核对任职变更。");
+  const add = new Set(addIds),
+    remove = new Set(removeIds);
+  const index = new Map(nodes.map((n) => [n.id, n]));
+  if (leaving && (add.size || remove.size)) reject("离职交接由系统核对全部任职。");
+  if (leaving) {
+    for (const n of nodes) if (n.status !== "archived" && n.memberIds.includes(userId)) remove.add(n.id);
   }
-  return { ...snapshot(), savedId: node.id };
+  for (const id of add) {
+    const n = index.get(id);
+    if (
+      !n ||
+      n.status !== "active" ||
+      n.memberIds.includes(userId) ||
+      (n.kind === "project" && !active.has(n.leaderId))
+    )
+      reject("只能加入启用中的部门或项目组。");
+  }
+  for (const id of remove) {
+    const n = index.get(id);
+    if (!n || n.status === "archived" || !n.memberIds.includes(userId)) reject("原任职已变化，请重新核对。");
+  }
+  if (Object.keys(successors).some((id) => !remove.has(id) || index.get(id).leaderId !== userId))
+    reject("仅可交接本人退出的负责岗位。");
+  const events = [];
+  const now = new Date().toISOString();
+  for (const id of [...remove, ...add]) {
+    const previous = index.get(id);
+    const current = { ...previous, updatedAt: now };
+    if (remove.has(id)) {
+      current.memberIds = previous.memberIds.filter((x) => x !== userId);
+      current.deputyIds = previous.deputyIds.filter((x) => x !== userId);
+      if (previous.leaderId === userId) {
+        const successor = successors[id];
+        if (!active.has(successor) || successor === userId)
+          reject("请为「" + previous.name + "」指定有效接任人。");
+        current.leaderId = successor;
+        current.leaderName = label(active.get(successor));
+        current.deputyIds = current.deputyIds.filter((x) => x !== successor);
+        if (!current.memberIds.includes(successor)) current.memberIds.push(successor);
+      }
+    } else current.memberIds = [...previous.memberIds, userId];
+    events.push({
+      nodeId: id,
+      action: leaving ? "离职交接" : add.has(id) ? "调岗加入" : "调岗退出",
+      subjectId: userId,
+      subject: label(user),
+      reason,
+      at: now,
+      actorId: actor.id,
+      actor: label(actor),
+      previous,
+      current,
+    });
+  }
+  if (!events.length) reject("没有需要变更的任职。");
+  for (const event of events) nodes[nodes.indexOf(event.previous)] = event.current;
+  const assigned = new Set();
+  for (const n of nodes) {
+    if (n.kind !== "department" || n.status !== "active") continue;
+    for (const id of n.memberIds) {
+      if (assigned.has(id)) reject("人员或接任人已有其他主部门，请核对。", 409);
+      assigned.add(id);
+    }
+  }
+  return events;
 }
