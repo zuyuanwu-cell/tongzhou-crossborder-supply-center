@@ -8369,3 +8369,15 @@ export function projectSnapshot(command?:Record<string,unknown>){
 export function previewPlan(draft:ProjectDraft,revision:string){
   return requestJson<PlanPreview>("/api/project-permissions",{method:"POST",body:JSON.stringify({...draft,revision,action:"preview"})});
 }
+
+export type RiskItem = {
+  kind: string; title: string; detail: string; project?: string; member?: string;
+  planId?: string; userId?: string; expiresAt?: string; keys: string[];
+};
+export type RiskReport = { items: RiskItem[]; reminders: number; at: string; shops: number };
+export function permissionRisks(signal: AbortSignal) {
+  return requestJson<RiskReport>("/api/permission-risks", { signal });
+}
+export function permissionInbox(signal: AbortSignal) {
+  return requestJson<{reminders:number}>("/api/permission-risks?brief=1", { signal });
+}

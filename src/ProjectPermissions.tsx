@@ -83,7 +83,13 @@ export function LeaderRequests() {
 }
 
 type Decision = "approve" | "reject" | "revoke";
-export function ProjectPermissions() {
+export function ProjectPermissions({
+  focusPlan,
+  onChange,
+}: { focusPlan?: string; onChange?: () => void } = {}) {
+  const focused = React.useRef<HTMLDetailsElement>(null);
+  const [onlyFocused, limit] = useState(!!focusPlan);
+  useEffect(() => limit(!!focusPlan), [focusPlan]);
   const [data, set] = useState<ProjectSnapshot>();
   const [draft, edit] = useState(empty);
   const [proposal, preview] = useState<PlanPreview>();
@@ -96,6 +102,12 @@ export function ProjectPermissions() {
   const [reason, setReason] = useState("");
   const [query, search] = useState("");
   const [now, tick] = useState(Date.now);
+  useEffect(() => {
+    if (onlyFocused && data && focused.current) {
+      focused.current.open = true;
+      focused.current.scrollIntoView({ block: "center" });
+    }
+  }, [onlyFocused, data]);
   const project = data?.projects.find((p) => p.id === draft.projectId);
   const shops = project?.shops.filter((key) => key.toLowerCase().includes(query.trim().toLowerCase())) || [];
   async function run(action: "refresh" | "preview" | "save" | Decision) {
@@ -125,6 +137,7 @@ export function ProjectPermissions() {
               };
       const value = await projectSnapshot(command);
       set(value);
+      if (action !== "refresh") onChange?.();
       preview(undefined);
       setTarget("");
       setReason("");
@@ -374,6 +387,7 @@ export function ProjectPermissions() {
             <button
               aria-pressed={pendingOnly}
               onClick={() => {
+                limit(false);
                 filterPending(!pendingOnly);
                 setTarget("");
               }}
@@ -381,12 +395,18 @@ export function ProjectPermissions() {
               {pendingOnly ? "显示全部" : "只看待审批"}
             </button>
           </div>
+          {onlyFocused && (
+            <p>
+              {data.plans.some((p) => p.id === focusPlan) ? "已定位风险中心记录。" : "当前记录已不可用。"}
+              <button onClick={() => limit(false)}>查看全部记录</button>
+            </p>
+          )}
           {pendingOnly && !data.plans.some((p) => active(p) === "待审批") && <p>暂无待审批申请。</p>}
           {!data.plans.length && <p>还没有保存的方案。</p>}
           {data.plans
-            .filter((p) => !pendingOnly || active(p) === "待审批")
+            .filter((p) => (onlyFocused ? p.id === focusPlan : !pendingOnly || active(p) === "待审批"))
             .map((p) => (
-              <details key={p.id}>
+              <details key={p.id} ref={p.id === focusPlan ? focused : undefined}>
                 <summary>
                   {p.projectName}　{p.member}　{p.roleName} · V{p.number}　{active(p)}
                 </summary>

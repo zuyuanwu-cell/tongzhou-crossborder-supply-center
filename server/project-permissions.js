@@ -23,6 +23,7 @@ export function projectPermissions({
   actor,
   actorId,
   manager = false,
+  inboxOnly = false,
   now = Date.now(),
 }) {
   const path = join(cacheDir, "project-permission-plans.json");
@@ -157,6 +158,8 @@ export function projectPermissions({
       };
     }),
   });
+  if (manager && inboxOnly && !command)
+    return {plans:plans.map(p=>({...p,status:state(p),canReview:canReview(p)}))};
   if (!command) return snapshot();
   if (command.revision !== revision()) fail("项目、人员或授权配置已变化，请刷新核对。", 409);
   const reason = typeof command.reason === "string" ? command.reason.trim() : "";

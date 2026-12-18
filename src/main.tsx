@@ -1,3 +1,4 @@
+import { RiskTab, RiskCenter } from "./RiskCenter";
 import { RoleVersions } from "./RoleVersions";
 import { ProjectPermissions, LeaderRequests } from "./ProjectPermissions";
 import { AccessInspector, RoleImpact } from "./AccessReview";
@@ -8991,7 +8992,9 @@ type RoleDraft = {
 
 function UserManagement({ userPayload, projectTeams, warehousePayload }: { userPayload: UserManagementPayload | null; projectTeams: WecomProjectTeam[]; warehousePayload: WarehousePayload | null }) {
   const confirm = useConfirm();
-  const [workspace, setWorkspace] = React.useState<"users" | "roles" | "org" | "directory" | "inspect" | "projects">("users");
+  const [workspace, setWorkspace] = React.useState<"users" | "roles" | "org" | "directory" | "inspect" | "projects" | "risks">("users");
+  const [focusPlan, focus] = React.useState("");
+  const [riskRevision, refreshRisks] = React.useReducer((n:number)=>n+1,0);
   const [versionId, viewVersions] = React.useState("");
   const [localPayload, setLocalPayload] = React.useState<UserManagementPayload | null>(null);
   const [message, setMessage] = React.useState("");
@@ -9473,7 +9476,8 @@ function UserManagement({ userPayload, projectTeams, warehousePayload }: { userP
         <button type="button" className={workspace === "users" ? "active" : ""} onClick={() => setWorkspace("users")}><Lock size={16} />用户账号<span>{users.length}</span></button>
         <button type="button" className={workspace === "roles" ? "active" : ""} onClick={() => setWorkspace("roles")}><ShieldCheck size={16} />角色模板<span>{roles.length}</span></button>
         <button type="button" className={workspace === "inspect" ? "active" : ""} onClick={() => setWorkspace("inspect")}><ShieldCheck size={16} />权限查询</button>
-        <button type="button" className={workspace === "projects" ? "active" : ""} onClick={() => setWorkspace("projects")}>项目权限</button>
+        <button type="button" className={workspace === "projects" ? "active" : ""} onClick={() => {focus("");setWorkspace("projects")}}>项目权限</button>
+        <RiskTab active={workspace==="risks"} revision={riskRevision} open={()=>setWorkspace("risks")} />
         <button type="button" className={workspace === "org" ? "active" : ""} onClick={() => setWorkspace("org")}><Network size={16} />组织架构</button>
         <button type="button" className={workspace === "directory" ? "active" : ""} onClick={() => setWorkspace("directory")}>简道云成员</button>
       </nav>
@@ -9488,7 +9492,8 @@ function UserManagement({ userPayload, projectTeams, warehousePayload }: { userP
         if (editingRoleId === versionId) setEditingRoleId("");
         setMessage("角色已按历史模板保存为新版本，当前成员和个人例外保持不变。");
       }} />}
-      {workspace === "projects" ? <ProjectPermissions /> : workspace === "inspect" ? (visiblePayload ? <AccessInspector payload={visiblePayload} openProfile={openProfile} /> : <p>正在读取账号…</p>) :
+      {workspace === "risks" ? <RiskCenter revision={riskRevision} refresh={refreshRisks} plan={id=>{focus(id);setWorkspace("projects")}} profile={openProfile} org={()=>setWorkspace("org")} /> :
+       workspace === "projects" ? <ProjectPermissions focusPlan={focusPlan} onChange={refreshRisks} /> : workspace === "inspect" ? (visiblePayload ? <AccessInspector payload={visiblePayload} openProfile={openProfile} /> : <p>正在读取账号…</p>) :
        workspace === "directory" ? <DirectoryPanel users={users} onProfile={openProfile} onSync={async () => setLocalPayload(await fetchUsers())} /> :
        workspace === "org" ? <OrganizationPanel revisionKey={orgRevision} onProfile={openProfile} userIds={users.map(u => u.id)} /> : workspace === "roles" ? (
         <>

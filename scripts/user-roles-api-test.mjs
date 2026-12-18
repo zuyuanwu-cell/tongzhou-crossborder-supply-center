@@ -178,7 +178,7 @@ try {
 
   const url = "/api/role-versions?id=" + roleId;
   const projects = "/api/project-permissions";
-  for (const path of [url, projects]) {
+  for (const path of [url, projects, "/api/permission-risks", "/api/permission-risks?brief=1"]) {
     assert.equal((await jsonRequest(path)).response.status, 401);
     assert.equal((await jsonRequest(path, { token: memberToken })).response.status, 403);
   }
@@ -254,7 +254,7 @@ try {
     limited.projects.map((p) => p.id),
     ["mine"],
   );
-  for (const path of [url, "/api/users", "/api/organization"]) {
+  for (const path of [url, "/api/users", "/api/organization", "/api/permission-risks"]) {
     assert.equal(
       (await jsonRequest(path, { token: memberToken })).response.status,
       path === "/api/users" ? 401 : 403,
@@ -264,6 +264,12 @@ try {
   assert.equal((await jsonRequest(projects, { token: memberToken })).response.status, 403);
   assert.equal(readFileSync(join(cacheDir, "users.json"), "utf8"), beforeRead);
 
+  const report = await jsonRequest("/api/permission-risks", { token });
+  assert.equal(report.response.status, 200);
+  assert.ok(report.payload.items.some((i) => i.title.includes("空缺")));
+  assert.equal(JSON.stringify(report.payload).includes("passwordHash"), false);
+  assert.deepEqual((await jsonRequest("/api/permission-risks?brief=1", { token })).payload, { reminders: 0 });
+  assert.equal(readFileSync(join(cacheDir, "users.json"), "utf8"), beforeRead);
   const assignedDelete = await jsonRequest(`/api/roles/${encodeURIComponent(roleId)}`, {
     token,
     method: "DELETE",

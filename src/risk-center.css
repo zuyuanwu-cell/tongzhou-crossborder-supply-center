@@ -1,0 +1,61 @@
+.risk-panel .risk-inbox,
+.risk-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 16px 0;
+}
+.risk-panel .risk-inbox {
+  background: #edf5fe;
+  color: #145497;
+  padding: 14px;
+  border-radius: 10px;
+}
+.risk-inbox small {
+  margin-left: auto;
+}
+.risk-panel input[type="search"] {
+  width: 100%;
+  box-sizing: border-box;
+}
+.risk-filters button[aria-pressed="true"] {
+  background: #145497;
+  color: white;
+}
+.risk-line {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 14px;
+  border-top: 1px solid #e0e8ef;
+  padding: 16px 0;
+}
+.risk-line > span {
+  padding: 4px 8px;
+  background: #edf5fe;
+  border-radius: 7px;
+  font-size: 12px;
+  color: #145497;
+}
+.risk-line > span:is([data-kind="冲突"], [data-kind="任职"]) {
+  background: #fff0e9;
+  color: #9e3d11;
+}
+.risk-line > span:is([data-kind="审批"], [data-kind="到期"]) {
+  background: #e0f4ef;
+  color: #12624e;
+}
+@media (max-width: 660px) {
+  .risk-line {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 9px;
+  }
+  .risk-line button {
+    grid-column: 2;
+    justify-self: start;
+  }
+  .risk-inbox small {
+    margin-left: 0;
+  }
+}

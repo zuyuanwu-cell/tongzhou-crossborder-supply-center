@@ -1,3 +1,4 @@
+import { permissionRisks } from "./permission-risks.js";
 import { projectPermissions } from "./project-permissions.js";
 import { roleVersions, versionInput, saveVersion } from "./role-versions.js";
 import {previewRole, checkReviewedRole, inspectAccess} from "./access-review.js";
@@ -12904,6 +12905,24 @@ const server = http.createServer(async (req, res) => {
         });
       }
       sendJson(res, 200, result);
+      return;
+    }
+
+    if (url.pathname === "/api/permission-risks" && req.method === "GET") {
+      const auth = getAuth(req);
+      res.setHeader("Cache-Control", "no-store");
+      if (!hasPermission(auth, "users")) {
+        sendJson(res, auth.role === "guest" ? 401 : 403, { ok: false, message: "风险中心需要用户管理权限。" });
+        return;
+      }
+      const settings = cachedOrderAnalysisSettings;
+      const org = organization({ cacheDir, users: cachedUsers.users, settings, teams: [] });
+      const brief = url.searchParams.get("brief") === "1";
+      const context = { cache: cachedUsers, org, settings, daily: shopDailyPermissions, now: Date.now() };
+      const { plans } = projectPermissions({
+        ...context, cacheDir, manager: true, actorId: auth.user.id, inboxOnly: brief,
+      });
+      sendJson(res, 200, permissionRisks({ ...context, plans, brief }));
       return;
     }
 
