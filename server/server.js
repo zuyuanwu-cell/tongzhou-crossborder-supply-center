@@ -1,3 +1,4 @@
+import { organization } from "./organization.js";
 import http from "node:http";
 import { Worker } from "node:worker_threads";
 import { statfs } from "node:fs/promises";
@@ -12844,6 +12845,28 @@ const server = http.createServer(async (req, res) => {
       } catch (error) {
         sendJson(res, canvasAiErrorStatus(error), canvasAiErrorPayload(error, "查询同舟AI 视频任务失败。"));
       }
+      return;
+    }
+
+    if (url.pathname === "/api/organization" && ["GET", "POST"].includes(req.method)) {
+      const auth = getAuth(req);
+      if (!hasPermission(auth, "users")) {
+        sendJson(res, auth.role === "guest" ? 401 : 403, { ok: false, message: "组织管理需要用户管理权限。" });
+        return;
+      }
+      const command = req.method === "POST" ? await parseRequestBody(req, 256 * 1024) : undefined;
+      const result = organization({
+        cacheDir, users: cachedUsers.users || [], settings: cachedOrderAnalysisSettings,
+        teams: normalizeWecomProjectTeams(cachedWecomNotifications.projectTeams),
+        actor: auth.user, command,
+      });
+      if (result.savedId) {
+        const event = result.history[0];
+        appendActionLog(auth, event.action + "组织节点", "organization", event.current.name, {
+          nodeId: result.savedId, leaderId: event.current.leaderId, previousLeaderId: event.previous?.leaderId,
+        });
+      }
+      sendJson(res, 200, result);
       return;
     }
 

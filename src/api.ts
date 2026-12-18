@@ -8265,3 +8265,31 @@ export type SystemPerformanceSnapshot = {
 export function fetchSystemPerformance(signal: AbortSignal) {
   return requestJson<SystemPerformanceSnapshot>("/api/system/performance?limit=8", { signal });
 }
+
+export type OrgNode = {
+  id: string;
+  kind: "department" | "project";
+  name: string;
+  parentId: string;
+  status: "active" | "draft" | "archived" | "vacant";
+  leaderId: string;
+  leaderName?: string;
+  deputyIds: string[];
+  memberIds: string[];
+  sourceKeys: string[];
+  updatedAt?: string;
+};
+export type OrgSnapshot = {
+  version: string;
+  savedId?: string;
+  nodes: OrgNode[];
+  people: Array<{id:string;username:string;displayName:string}>;
+  sources: Array<{key:string;name:string;type:"shop"|"wecom";enabled?:boolean;shops:number;leaders:string[];members:string[]}>;
+  history: Array<{nodeId:string;action:string;at:string;actor:string;reason:string;previous:OrgNode|null;current:OrgNode}>;
+};
+export function fetchOrganization(signal?: AbortSignal) {
+  return requestJson<OrgSnapshot>("/api/organization",{signal});
+}
+export function saveOrganization(node:OrgNode,version:string,reason:string) {
+  return requestJson<OrgSnapshot>("/api/organization",{method:"POST",body:JSON.stringify({...node,version,reason})});
+}

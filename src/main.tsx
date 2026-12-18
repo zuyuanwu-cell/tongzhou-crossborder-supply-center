@@ -1,3 +1,5 @@
+import { OrganizationPanel } from "./OrganizationPanel";
+import { Network } from "lucide-react";
 import { SystemPerformance } from "./SystemPerformance";
 import { DecisionBoard } from "./DecisionBoard";
 import { InventoryReview, ReviewDelta } from "./QualityReview";
@@ -8981,7 +8983,7 @@ type RoleDraft = {
 
 function UserManagement({ userPayload, projectTeams, warehousePayload }: { userPayload: UserManagementPayload | null; projectTeams: WecomProjectTeam[]; warehousePayload: WarehousePayload | null }) {
   const confirm = useConfirm();
-  const [workspace, setWorkspace] = React.useState<"users" | "roles">("users");
+  const [workspace, setWorkspace] = React.useState<"users" | "roles" | "org">("users");
   const [localPayload, setLocalPayload] = React.useState<UserManagementPayload | null>(null);
   const [message, setMessage] = React.useState("");
   const [saving, setSaving] = React.useState(false);
@@ -9434,11 +9436,12 @@ function UserManagement({ userPayload, projectTeams, warehousePayload }: { userP
       <nav className="access-workspace-tabs" aria-label="用户权限管理工作区">
         <button type="button" className={workspace === "users" ? "active" : ""} onClick={() => setWorkspace("users")}><Lock size={16} />用户账号<span>{users.length}</span></button>
         <button type="button" className={workspace === "roles" ? "active" : ""} onClick={() => setWorkspace("roles")}><ShieldCheck size={16} />角色模板<span>{roles.length}</span></button>
+        <button type="button" className={workspace === "org" ? "active" : ""} onClick={() => setWorkspace("org")}><Network size={16} />组织架构</button>
       </nav>
 
-      {message ? <div className={`notice access-global-notice ${/失败|不能|不存在|不能为空|必须/.test(message) ? "warning" : ""}`} role="status">{message}</div> : null}
+      {workspace !== "org" && message ? <div className={`notice access-global-notice ${/失败|不能|不存在|不能为空|必须/.test(message) ? "warning" : ""}`} role="status">{message}</div> : null}
 
-      {workspace === "roles" ? (
+      {workspace === "org" ? <OrganizationPanel /> : workspace === "roles" ? (
         <>
           <section className="panel access-role-panel">
             <div className="panel-heading">
