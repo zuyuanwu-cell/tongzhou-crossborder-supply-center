@@ -2,7 +2,7 @@
 import { readFileSync, existsSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import init from "sql.js";
-import { storeSchemas } from "../server/storage-schemas.js";
+import { storeSchemas, prepareChain } from "../server/storage-schemas.js";
 import { connect, digest, tables, history, scan, hydrate, insert } from "../server/storage-postgres.js";
 
 const [, , mode, key, file, config] = process.argv;
@@ -14,6 +14,7 @@ const blank = new SQL.Database();
 blank.run(schema.sql);
 const defs = tables(blank,key);
 const source = mode === "restore" ? null : readFileSync(file);
+const sourceHash = source && digest(source);
 const db = source ? new SQL.Database(source) : blank;
 const url = JSON.parse(readFileSync(config, "utf8"))[key];
 if (!url) throw Error("Missing explicit database URL");
@@ -62,6 +63,11 @@ try {
     if (existsSync(file)) throw Error("Refusing to overwrite a file");
     await hydrate(db,client,defs,true);
   }
+  if (mode !== "refresh" && source && key==="chain") {
+    const quarantine = schema.sql.match(/CREATE TABLE IF NOT EXISTS bc_unlinked_document_lines [^;]+;/)[0];
+    db.run(quarantine);
+    prepareChain(db,Number(process.env.TZ_EXPECT_UNLINKED || 0));
+  }
   if (mode !== "refresh") validate();
   const signature = digest(schema.sql.replace(/\r/g,""));
   let state;
@@ -69,20 +75,20 @@ try {
     if ((await client.query("SELECT 1 FROM pg_tables WHERE schemaname='public'")).rowCount) throw Error("Target is not empty");
     await client.query(schema.sql.replace(/PRAGMA[^;]*;/g,"").replace(/\bREAL\b/g,"DOUBLE PRECISION"));
     await client.query("CREATE TABLE tz_storage (name text PRIMARY KEY, generation text NOT NULL, signature text NOT NULL, source text NOT NULL, seq bigint NOT NULL, manifest jsonb NOT NULL, activated boolean NOT NULL DEFAULT false)");
-    await client.query("INSERT INTO tz_storage VALUES ($1,$2,$3,$4,0,'{}',false)",[key,randomUUID(),signature,digest(source)]);
+    await client.query("INSERT INTO tz_storage VALUES ($1,$2,$3,$4,0,'{}',false)",[key,randomUUID(),signature,sourceHash]);
   } else {
     state=(await client.query("SELECT * FROM tz_storage WHERE name=$1 AND signature=$2",[key,signature])).rows[0];
     if (!state) throw Error("Not initialized or schema changed");
   }
   if (mode === "refresh") {
     if (state.activated || Number(state.seq)) throw Error("Cannot refresh an activated store");
-    if (state.source === digest(source)) { console.log("Source unchanged",key); }
+    if (state.source === sourceHash) { console.log("Source unchanged",key); }
     else {
       if (key !== "hermes") throw Error("Changed input requires staging a fresh database");
       // Only case events are append-only. Cold rows were checked on staging and are rechecked by verify.
       const old = state.manifest[history];
       if (!old || old.count !== Number(single(`SELECT count(*) FROM ${history} WHERE rowid<=${Number(old.last)}`))
-          || old.boundary !== single(`SELECT id FROM ${history} WHERE rowid=${Number(old.last)}`))
+          || (old.boundary ?? null) !== (single(`SELECT id FROM ${history} WHERE rowid=${Number(old.last)}`) ?? null))
         throw Error("Event stream was rewritten");
       const hot = defs.filter(t=>t.name!==history);
       for (const t of hot) {
@@ -117,7 +123,7 @@ try {
       summary[history].last = single("SELECT coalesce(max(rowid),0) FROM agent_case_events");
       summary[history].boundary = single("SELECT id FROM agent_case_events ORDER BY rowid DESC LIMIT 1") ?? null;
     }
-    await client.query("UPDATE tz_storage SET source=$1, manifest=$2 WHERE name=$3",[digest(source),summary,key]);
+    await client.query("UPDATE tz_storage SET source=$1, manifest=$2 WHERE name=$3",[sourceHash,summary,key]);
   }
   await client.query("COMMIT");
   if (mode==="restore") writeFileSync(file,db.export(),{flag:"wx",mode:0o600});

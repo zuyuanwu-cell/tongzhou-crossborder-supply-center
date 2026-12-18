@@ -2,7 +2,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, unlink
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { connect, digest, tables, history, hydrate, insert } from "./storage-postgres.js";
-import { storeSchemas } from "./storage-schemas.js";
+import { storeSchemas, prepareChain } from "./storage-schemas.js";
 
 function syncDirectory(dir) {
   if (process.platform === "win32") return;
@@ -89,7 +89,7 @@ export function storageUrl(key, dbPath) {
 // A local fsynced outbox keeps the synchronous store contract. A single ordered consumer
 // commits row changes and the cursor in the same PostgreSQL transaction. Startup always
 // replays the log before reading PostgreSQL. No background job exports the entire database.
-export async function openProjection(db, dbPath, key, url) {
+export async function openProjection(db, dbPath, key, url, bootstrapHash=null) {
   const dir = dbPath+".pg-log";
   const defs = tables(db,key);
   let client = await connect(url,key,true);
@@ -157,7 +157,12 @@ export async function openProjection(db, dbPath, key, url) {
     if (!state) throw Error("Missing or incompatible PG baseline: "+key);
     generation=state.generation;
     seq=applied=Number(state.seq);
-    if (!state.activated && digest(readFileSync(dbPath))!==state.source) throw Error("Source changed since staging: "+key);
+    if (bootstrapHash && (state.activated || seq!==0 || bootstrapHash!==state.source)) throw Error("Invalid bootstrap image: "+key);
+    if (!state.activated && !bootstrapHash && digest(readFileSync(dbPath))!==state.source) throw Error("Source changed since staging: "+key);
+    if (bootstrapHash && key==="chain") {
+      prepareChain(db,Number(state.manifest.bc_unlinked_document_lines.count));
+      if (db.exec("PRAGMA foreign_key_check").length) throw Error("Invalid bootstrap relations");
+    }
     const marker=join(dir,"generation");
     if (!existsSync(marker)) {
       if (state.activated) throw Error("Missing projection log: "+key);
@@ -175,7 +180,7 @@ export async function openProjection(db, dbPath, key, url) {
     }
     await replay();
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
-    await hydrate(db,client,defs);
+    if (!bootstrapHash) await hydrate(db,client,defs);
     await client.query("UPDATE tz_storage SET activated=true WHERE NOT activated");
     await client.query("COMMIT");
     capture(db,defs);

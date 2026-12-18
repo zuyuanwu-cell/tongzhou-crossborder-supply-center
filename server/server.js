@@ -47,7 +47,7 @@ import { corsHeaders, encodeJsonResponseAsync } from "./http-response.js";
 import { createMovementRiskCache } from "./movement-risk-cache.js";
 import { createRequestTiming } from "./request-timing.js";
 import { initLoginAuditStore } from "./login-audit-db.js";
-import { storageStatus } from "./storage-projection.js";
+import { drainStores, storageStatus } from "./storage-projection.js";
 import { flushAllPersistSchedulers, persistSchedulerStatus, setPersistBlockReporter } from "./sqljs-persist-scheduler.js";
 import { buildStockupPayload } from "./stockup-center.js";
 import { buildStockupWarningLinkMarkdown, buildWecomImageBody, summarizeStockupWarningDeliveries } from "./stockup-warning-report.js";
@@ -4385,6 +4385,7 @@ async function waitForSystemBackupApplicationIdle() {
   }
   // 合并写盘的库：备份前把内存里未写的改动写完，备份文件才是最新的。
   flushAllPersistSchedulers();
+  await drainStores();
 }
 
 function getAgentAuth(req) {

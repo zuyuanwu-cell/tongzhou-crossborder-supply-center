@@ -14,6 +14,11 @@ const before=inventorySnapshot("2026-12-17",0), later=inventorySnapshot("2026-12
 assert.notEqual(before.evidence[0].updatedAt,later.evidence[0].updatedAt);
 assert.equal(before.evidenceHash,later.evidenceHash);
 assert.notEqual(before.evidenceHash,inventorySnapshot("2026-12-18",1).evidenceHash);
+const issue=(evaluatedAt,message)=>buildExceptionObservations({
+  shopDataQuality:{evaluatedAt,manual:[{code:"shopee_login",storeKey:"s",dates:["2026-12-15"],message}]}
+}).observations[0].evidenceHash;
+assert.equal(issue("2026-12-15","invalid"),issue("2026-12-16","invalid"));
+assert.notEqual(issue("2026-12-15","invalid"),issue("2026-12-16","expired"));
 const root=process.argv[2];
 const path=k=>join(root,k+".sqlite");
 const cfg=process.env.SUPPLY_STORAGE_CONFIG=join(root,"local.json");

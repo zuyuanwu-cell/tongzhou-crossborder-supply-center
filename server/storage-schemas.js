@@ -254,6 +254,20 @@ export const storeSchemas = {
     CREATE INDEX IF NOT EXISTS idx_bc_documents_no ON bc_documents(document_no);
     CREATE INDEX IF NOT EXISTS idx_bc_documents_contract ON bc_documents(contract_no);
     CREATE INDEX IF NOT EXISTS idx_bc_documents_supplier ON bc_documents(supplier_id, supplier_name);
+    CREATE TABLE IF NOT EXISTS bc_unlinked_document_lines (
+      id TEXT PRIMARY KEY,
+      document_id TEXT NOT NULL,
+      line_uuid TEXT,
+      sku TEXT,
+      name TEXT,
+      unit TEXT,
+      quantity REAL NOT NULL DEFAULT 0,
+      amount REAL NOT NULL DEFAULT 0,
+      reference_no TEXT,
+      contract_no TEXT,
+      contract_line_no TEXT,
+      linked_record_ids_json TEXT NOT NULL DEFAULT '[]'
+    );
     CREATE TABLE IF NOT EXISTS bc_document_lines (
       id TEXT PRIMARY KEY,
       document_id TEXT NOT NULL,
@@ -267,6 +281,7 @@ export const storeSchemas = {
       contract_no TEXT,
       contract_line_no TEXT,
       linked_record_ids_json TEXT NOT NULL DEFAULT '[]',
+      line_position INTEGER NOT NULL DEFAULT 0,
       FOREIGN KEY(document_id) REFERENCES bc_documents(id) ON DELETE CASCADE
     );
     CREATE INDEX IF NOT EXISTS idx_bc_lines_document ON bc_document_lines(document_id);
@@ -298,3 +313,29 @@ export const storeSchemas = {
     );
   ` },
 };
+
+// Old sql.js snapshots could contain lines whose parent had already been removed.
+// Never modify the source file. Preserve the complete original rows in a separate table.
+export function prepareChain(db, expectedUnlinked) {
+  const before=db.exec("SELECT count(*) FROM bc_document_lines")[0].values[0][0];
+  const cols=db.exec("PRAGMA table_info(bc_document_lines)")[0].values.map(c=>c[1]);
+  if (!cols.includes("line_position")) {
+    db.run("ALTER TABLE bc_document_lines ADD COLUMN line_position INTEGER NOT NULL DEFAULT 0");
+    db.run("UPDATE bc_document_lines SET line_position=rowid");
+  }
+  if (expectedUnlinked==null) return;
+  const orphan="NOT EXISTS (SELECT 1 FROM bc_documents d WHERE d.id=bc_document_lines.document_id)";
+  const count=db.exec("SELECT count(*) FROM bc_document_lines WHERE "+orphan)[0].values[0][0];
+  if (count!==expectedUnlinked) throw Error("Unexpected unlinked line count: "+count);
+  if (!count) return;
+  const fields=db.exec("PRAGMA table_info(bc_unlinked_document_lines)")[0].values.map(r=>r[1]).join(",");
+  db.run("BEGIN");
+  try {
+    db.run("INSERT INTO bc_unlinked_document_lines SELECT "+fields+" FROM bc_document_lines WHERE "+orphan);
+    if (db.getRowsModified()!==count) throw Error("Unlinked line copy mismatch");
+    db.run("DELETE FROM bc_document_lines WHERE "+orphan);
+    if (db.getRowsModified()!==count || db.exec("SELECT count(*) FROM bc_document_lines")[0].values[0][0]+count!==before)
+      throw Error("Line count mismatch");
+    db.run("COMMIT");
+  } catch (error) { db.run("ROLLBACK"); throw error; }
+}

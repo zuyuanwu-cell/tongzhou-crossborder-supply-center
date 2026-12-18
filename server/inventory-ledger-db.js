@@ -1,3 +1,4 @@
+import { digest } from "./storage-postgres.js";
 import { openProjection, storageUrl } from "./storage-projection.js";
 import { storeSchemas } from "./storage-schemas.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -83,7 +84,12 @@ export async function initInventoryLedgerStore(dbPath, legacyOrderPayload = {}) 
   const url = storageUrl("ledger", dbPath);
   const SQL = await initSqlJs();
   mkdirSync(dirname(dbPath), { recursive: true });
-  const db = !url && existsSync(dbPath) ? new SQL.Database(readFileSync(dbPath)) : new SQL.Database();
+  // The first cutover can reuse the exact, migration-verified SQLite image.
+  // Subsequent starts always hydrate from PostgreSQL after outbox replay.
+  const bootstrap = url && !existsSync(dbPath + ".pg-log") ? readFileSync(dbPath) : null;
+  const fingerprint = bootstrap && digest(bootstrap);
+  const db = bootstrap ? new SQL.Database(bootstrap) :
+    !url && existsSync(dbPath) ? new SQL.Database(readFileSync(dbPath)) : new SQL.Database();
   const orderQueryCache = new Map();
   const orderQueryCacheLimit = 2;
 
@@ -100,7 +106,7 @@ export async function initInventoryLedgerStore(dbPath, legacyOrderPayload = {}) 
 
   db.run(storeSchemas.ledger.sql);
 
-  const projection = url ? await openProjection(db, dbPath, "ledger", url) : null;
+  const projection = url ? await openProjection(db, dbPath, "ledger", url, fingerprint) : null;
 
   function persistNow() {
     if (projection) throw Error("PostgreSQL projection cannot be exported directly");

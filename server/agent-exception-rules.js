@@ -47,12 +47,12 @@ function observation(input) {
     sourceUpdatedAt: iso(input.sourceUpdatedAt),
   };
   item.fingerprint = exceptionFingerprint(item);
-  // A new inventory snapshot timestamp alone is not a new stock movement.
+  // A fresh inventory snapshot or quality check alone is not a new incident.
   // Retain the original timestamp in evidence and in sourceUpdatedAt for freshness checks.
   item.evidenceHash = exceptionEvidenceHash(item.evidence.map(entry => {
-    if (entry?.type !== "inventory_risk") return entry;
+    if (!["inventory_risk", "shop_data_quality"].includes(entry?.type)) return entry;
     const { updatedAt, ...details } = entry;
-    return details;
+    return entry.type === "shop_data_quality" ? { ...details, summary: item.summary } : details;
   }));
   return item;
 }

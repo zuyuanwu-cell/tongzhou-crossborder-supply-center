@@ -1,5 +1,6 @@
+import { digest } from "./storage-postgres.js";
 import { openProjection, storageUrl } from "./storage-projection.js";
-import { storeSchemas } from "./storage-schemas.js";
+import { storeSchemas, prepareChain } from "./storage-schemas.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import initSqlJs from "sql.js";
@@ -69,10 +70,16 @@ export async function initBusinessChainStore(dbPath) {
   const url = storageUrl("chain", dbPath);
   const SQL = await initSqlJs();
   mkdirSync(dirname(dbPath), { recursive: true });
-  const db = !url && existsSync(dbPath) ? new SQL.Database(readFileSync(dbPath)) : new SQL.Database();
+  // The first cutover can reuse the exact, migration-verified SQLite image.
+  // Subsequent starts always hydrate from PostgreSQL after outbox replay.
+  const bootstrap = url && !existsSync(dbPath + ".pg-log") ? readFileSync(dbPath) : null;
+  const fingerprint = bootstrap && digest(bootstrap);
+  const db = bootstrap ? new SQL.Database(bootstrap) :
+    !url && existsSync(dbPath) ? new SQL.Database(readFileSync(dbPath)) : new SQL.Database();
   db.run(storeSchemas.chain.sql);
+  if (!url) prepareChain(db);
 
-  const projection = url ? await openProjection(db, dbPath, "chain", url) : null;
+  const projection = url ? await openProjection(db, dbPath, "chain", url, fingerprint) : null;
 
   function persistNow() {
     if (projection) throw Error("PostgreSQL projection cannot be exported directly");
@@ -154,14 +161,14 @@ export async function initBusinessChainStore(dbPath) {
           JSON.stringify(document.raw || {}), now,
         ]);
         run("DELETE FROM bc_document_lines WHERE document_id = ?", [document.id]);
-        for (const line of document.lines || []) {
+        for (const [position,line] of (document.lines || []).entries()) {
           run(`INSERT INTO bc_document_lines (
             id, document_id, line_uuid, sku, name, unit, quantity, amount, reference_no,
-            contract_no, contract_line_no, linked_record_ids_json
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+            contract_no, contract_line_no, linked_record_ids_json, line_position
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
             line.id, document.id, line.lineUuid || "", line.sku || "", line.name || "", line.unit || "",
             Number(line.quantity || 0), Number(line.amount || 0), line.referenceNo || "", line.contractNo || "",
-            line.contractLineNo || "", JSON.stringify(line.linkedRecordIds || []),
+            line.contractLineNo || "", JSON.stringify(line.linkedRecordIds || []), position+1,
           ]);
         }
       }

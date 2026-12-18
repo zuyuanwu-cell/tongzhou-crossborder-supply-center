@@ -172,7 +172,7 @@ export function createBusinessChainService(store, syncService) {
     const aggregate = aggregateChain(contract.chainId);
     const documents = aggregate.documents.map((document) => ({
       ...document,
-      lines: store.all("SELECT * FROM bc_document_lines WHERE document_id=? ORDER BY rowid", [document.id]).map(lineFromRow),
+      lines: store.all("SELECT * FROM bc_document_lines WHERE document_id=? ORDER BY line_position, rowid", [document.id]).map(lineFromRow),
       ...(!finance ? { amount: 0, payableAmount: 0, paidAmount: 0, supplierName: "" } : {}),
     }));
     return { ok: true, contract: { ...contract, customerName: customerDisplayName(contract), tongzhouSkus: aggregate.tongzhouSkus, ...(!finance ? { amount: 0 } : {}) }, stages: aggregate.stages, documents, metrics: finance ? { inboundQty: aggregate.inboundQty, shippedQty: aggregate.shippedQty, accruedPayable: aggregate.accruedPayable, paidAmount: aggregate.paidAmount, unpaidAmount: aggregate.unpaidAmount } : { inboundQty: aggregate.inboundQty, shippedQty: aggregate.shippedQty } };
