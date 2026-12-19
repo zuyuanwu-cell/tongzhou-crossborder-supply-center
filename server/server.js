@@ -416,7 +416,6 @@ cachedStockupSync = withoutWarehouseRows(cachedStockupSync, excludedWarehouses, 
 cachedOrderSyncJobs = businessJobs(cachedOrderSyncJobs, excludedWarehouses);
 scopeEvidence(warehouseEvidenceStore, excludedWarehouses);
 scopeEvidence(annualWarehouseReview, excludedWarehouses);
-const ruMonthly = createRuMonthly(storageUrl("ledger", inventoryLedgerDbPath));
 const skuCodingRegistry = createSkuCodingRegistry({ filePath: skuCodingRegistryPath });
 const skuCodingService = createSkuCodingService({
   registry: skuCodingRegistry,
@@ -657,6 +656,10 @@ const canvasCredentialSecret = configuredAiCredentialSecret
 const integrationCredentialSecret = String(process.env.INTEGRATION_CREDENTIAL_ENCRYPTION_KEY || "").trim()
   || (isProductionRuntime ? "" : createHash("sha256").update(`tongzhou-integration-local:${sessionSecret}`).digest("hex"));
 assertSecureRuntimeConfig();
+const ruMonthly = createRuMonthly(storageUrl("ledger", inventoryLedgerDbPath), {
+  secret: integrationCredentialSecret,
+  getSelf: () => warehouseConnections,
+});
 const loginAudit = await initLoginAuditStore(resolve(cacheDir, "login-audit.sqlite"), {
   legacyEntries: cachedActionLog.entries,
   retentionQuarters: Number(process.env.LOGIN_AUDIT_RETENTION_QUARTERS || 1),
@@ -8761,6 +8764,10 @@ async function handleWarehouseTest(req, res) {
   }
   const payload = await parseRequestBody(req);
   const existingIndex = payload.id ? warehouseConnections.findIndex((connection) => connection.id === payload.id) : -1;
+  if (scopedRussianWarehouses) {
+    const current = warehouseConnections[existingIndex];
+    validateBusinessBinding(buildWarehouseConnection(payload,current),current);
+  }
   const wasDisabled = existingIndex >= 0 && normalizeWarehouseConnectionStatus(
     warehouseConnections[existingIndex].status,
     hasWarehouseCredentials(warehouseConnections[existingIndex]),
@@ -9672,6 +9679,10 @@ function registerBackgroundSyncTasks() {
     initialDelayMs: 20_000,
     jitterMs: 0,
     run: runScheduledMonthlyValuation,
+  });
+  syncScheduler.register({
+    id: "ru-customer-monthly", label: "客户仓月结队列", lane: "ruMonthly", priority: 70,
+    intervalMs: minute, initialDelayMs: 30_000, jitterMs: 0, run: () => ruMonthly.sync(),
   });
   external("openingSnapshot", {
     id: "opening-inventory-snapshot",
@@ -16819,8 +16830,11 @@ async function handleRequest(req, res) {
         if (req.method==="GET") sendJson(res,200,await ruMonthly.read(auth,url.searchParams.get("month")));
         else if (req.method==="POST") {
           const event = await ruMonthly.change(auth,await parseRequestBody(req,4096));
-          appendActionLog(auth,event.action,"ru_warehouse_monthly",event.name,event.details);
-          sendJson(res,200,{ok:true});
+          if (event.action) appendActionLog(auth,event.action,"ru_warehouse_monthly","俄罗斯仓月结",{kind:event.details.kind,month:event.details.month});
+          sendJson(res,200,{ok:true,info:event.info});
+          if (["bind","recount"].includes(event.details?.kind)) {
+            void ruMonthly.sync().catch(()=>console.warn("[ru-monthly] queue temporarily unavailable"));
+          }
         } else sendJson(res,405,{ok:false,message:"请求方法不支持。"});
       } catch(error) {
         const status = error.statusCode || (error instanceof SyntaxError?400:503);

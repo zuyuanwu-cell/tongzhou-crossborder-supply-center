@@ -1,0 +1,104 @@
+import assert from "node:assert/strict";
+import pg from "pg";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createRuMonthly } from "../server/ru-warehouse-monthly.js";
+import { selfIds } from "../server/ru-warehouse-scope.js";
+import { yunOrigin } from "../server/ru-customer-yun.js";
+
+const port=Number(process.argv[2]);
+assert.ok(port>10000 && port<65536);
+const url="postgres://postgres@127.0.0.1:"+port+"/ru_monthly_test";
+const db=new pg.Client({connectionString:url});
+await db.connect();
+const now=new Date(Date.now()+28800000);
+const last=now.toISOString().slice(0,7);
+const month=new Date(Date.parse(last+"-01")-86400000).toISOString().slice(0,7);
+const admin={role:"admin",user:{id:"test",role:"admin"}};
+const manager={role:"direct",user:{id:"m",role:"direct",rolePermissions:["ru_monthly","ru_monthly_manage"]}};
+const viewer={role:"direct",user:{id:"v",role:"direct",rolePermissions:["ru_monthly"]}};
+const baseUrl="https://fsdd.yunwms.com";
+const self={id:selfIds[1],baseUrl,warehouseCode:"DD001",credentials:{appKey:"own",token:"self-token"}};
+const auth={kind:"bind",month,company:"CLIENT",name:"客户"+randomUUID().slice(0,10),warehouseCode:"DD001",baseUrl,appKey:"unique-fake-key",appToken:"private-fake-token"};
+let mode="valid",calls=0,hold,started;
+Object.assign(auth,{confirmedOrigin:baseUrl,confirmedWarehouse:auth.warehouseCode});
+const transport=async(c,service,p)=>{
+  const company=c.appKey==="own" || c.appKey==="own-alias"?"OUR":"CLIENT";
+  if(service==="getAccount")return {ask:"Success",data:{company_code:company,company_name:"示例",account_balance:9999}};
+  const page=(data,more=false,count=data.length)=>({ask:"Success",data,count,nextPage:String(more),pagination:{page:p.page}});
+  if(service==="getWarehouse")return page([{warehouse_code:"DD001",warehouse_status:"1"}]);
+  assert.equal(service,"getOrderList");
+  assert.equal(p.order_status,"D");
+  assert.equal(p.warehouse_code,"DD001");
+  const row={order_code:"only-in-memory",order_status:"D",warehouse_code:"DD001",company_code:company,date_shipping:p.ship_date_from,items:[{sku:"private-sku"}]};
+  if(p.pageSize===1)return page([row]);
+  calls++;
+  if(mode==="hold"){started();await new Promise(resolve=>{hold=resolve});return page([]);}
+  if(mode==="zero")return page([]);
+  if(mode==="drift")return page([{...row,company_code:"OUR"}]);
+  if(mode==="broken")return page([row],false,9);
+  if(mode==="duplicate")return page([row],true,2);
+  if(mode==="malformed")return page([{...row,date_shipping:"0000-00-00"}]);
+  if(mode==="next")return page([{...row,order_code:"next"}]);
+  if(p.page===1)return page([row,{...row,order_status:"X",order_code:"cancelled"}],true,5);
+  return page([row,{...row,warehouse_code:"OTHER",order_code:"elsewhere"},{...row,order_code:"two",date_shipping:p.ship_date_to}],false,5);
+};
+const app=createRuMonthly(url.replace("postgres@","tz_ledger_runtime@"),{secret:"test-only-key-long-enough",transport,getSelf:()=>[self]});
+try {
+  assert.equal((await db.query("SELECT current_database()")).rows[0].current_database,"ru_monthly_test");
+  await db.query(readFileSync(new URL("./storage/ru-monthly.sql",import.meta.url),"utf8"));
+  const before=async()=>JSON.stringify((await db.query("SELECT * FROM warehouse_orders ORDER BY order_key")).rows);
+  const original=await before();
+  for(const url of ["http://localhost","https://yunwms.com.attacker.test","https://bad@fsdd.yunwms.com","https://fsdd.yunwms.com:8000"])assert.throws(()=>yunOrigin(url));
+  for(const kind of ["test","bind","unbind"])await assert.rejects(app.change(manager,{...auth,kind}),{statusCode:403});
+  for (const appKey of ["own","own-alias"])await assert.rejects(app.change(admin,{...auth,appKey}),{statusCode:422});
+  await assert.rejects(app.change(admin,{...auth,warehouseCode:"missing"}),{statusCode:422});
+  const tested=await app.change(admin,{...auth,kind:"test"});
+  assert.equal(tested.info.company,"CLIENT");assert(!JSON.stringify(tested).includes("9999"));
+  const {details:{customerId:id}}=await app.change(admin,auth);
+  const read=async(user=admin,m=month)=>(await app.read(user,m)).customers.find(w=>w.id===id);
+  const action=async(kind,extra={},by=admin)=>app.change(by,{kind,month,id,revision:(await read()).revision,...extra});
+  await assert.rejects(app.change(admin,{...auth,name:"重复"}),{statusCode:409});
+  assert.equal((await db.query("SELECT * FROM ru_ops.customers WHERE name='重复'")).rowCount,0);
+  assert.equal((await read()).state,"pending");
+  await app.sync();
+  assert.equal((await read()).autoOrders,2);assert.equal((await read(admin,last)).orders,2);
+  assert.equal(calls,4);
+  assert.equal((await read(viewer)).company,undefined);
+  assert.equal((await read(viewer)).bound,true);
+  await assert.rejects(action("orders",{orders:7},manager),{statusCode:400});
+  await action("orders",{orders:7,evidence:"客户对账确认"},manager);
+  mode="next";await action("recount",{},manager);await app.sync();
+  assert.equal((await read()).orders,7);assert.equal((await read()).autoOrders,1);
+  assert.equal((await read(viewer)).reason,undefined);
+  await action("automatic",{},manager);assert.equal((await read()).orders,1);
+  for (mode of ["broken","drift","malformed","duplicate"]){
+    await action("recount");await app.sync();
+    assert.equal((await read()).state,"error");assert.equal((await read()).orders,1);
+    assert((await app.read(admin,month)).missing>0);
+  }
+  mode="zero";await action("recount");await app.sync();
+  assert.equal((await read()).orders,0);
+  const date=new Date(last+"-02T00:00:00+08:00");
+  await db.query("UPDATE ru_ops.monthly_sync SET queued_at=$1 WHERE customer=$2",[new Date(+date-86400000),id]);
+  const old=calls;
+  await app.sync(new Date(+date+4*3600000));assert.equal(calls,old);
+  await app.sync(new Date(+date+5*3600000));assert.equal(calls,old+2);
+  await app.sync(new Date(+date+6*3600000));assert.equal(calls,old+2);
+  await assert.rejects(action("stop",{month:last},manager),{statusCode:403});
+  await action("bind",{...auth,appKey:"new-key"});
+  mode="valid";await app.sync();
+  assert.equal((await read()).orders,2);
+  await assert.rejects(action("stop",{month:last}),{statusCode:409});
+  const pending=new Promise(resolve=>{started=resolve});
+  mode="hold";await action("recount");const draining=app.sync();await pending;
+  await action("unbind");hold();await draining;
+  assert.equal((await read()).orders,2);assert.equal((await read()).bound,false);
+  assert.equal((await db.query("SELECT sealed FROM ru_ops.bindings WHERE customer=$1",[id])).rows[0].sealed,null);
+  assert.equal(await before(),original);
+  for(const table of ["bindings","monthly_sync","customers","changes"]){
+    const stored=JSON.stringify((await db.query("SELECT * FROM ru_ops."+table)).rows);
+    assert(!/private-fake-token|unique-fake-key|only-in-memory|private-sku/.test(stored));
+  }
+  console.log("PASS: independent accounts, encrypted binding, backfill, paging, daily scheduling, overrides, revoke race, unchanged self orders");
+} finally { await app.close();await db.end(); }

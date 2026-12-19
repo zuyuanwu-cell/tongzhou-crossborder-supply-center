@@ -21,7 +21,16 @@
 .ru-month .ru-empty strong{color:#274868;font-size:15px}
 .ru-month .ru-empty svg{margin-bottom:6px;color:#487ab8}
 .ru-month .ru-scroll{overflow:auto}
-.ru-month table{width:100%;min-width:720px;border-collapse:collapse;font-size:13px}
+.ru-month table{width:100%;min-width:1010px;border-collapse:collapse;font-size:13px}
+.ru-month th{white-space:nowrap}
+.ru-month td:nth-child(-n+4){font-variant-numeric:tabular-nums}
+.ru-month td:first-child{min-width:115px}
+.ru-month td:nth-child(5){width:17%}
+.ru-month td:last-child{width:25%}
+.ru-month .ru-failed{color:#ad3e19}
+.ru-month .ru-tested{padding:12px;background:#e7f7ef;color:#106543;font-size:13px;line-height:1.7;border-radius:8px;overflow-wrap:anywhere}
+.ru-month fieldset{display:grid;gap:12px;border:0;min-width:0;padding:0;margin:0}
+.ru-month input[readonly]{background:#f3f6fa;color:#536783}
 .ru-month th,.ru-month td{padding:14px 18px;text-align:left;border-bottom:1px solid #e5ebf4;white-space:normal;overflow-wrap:anywhere}
 .ru-month th{color:#57708c;background:#f6f9fd}
 .ru-month td small{display:block;max-width:260px}
@@ -31,7 +40,7 @@
 .ru-month .ru-state.paid{background:#ddf5eb;color:#09654e}
 .ru-month .ru-state.unpaid,.ru-month .ru-warning{background:#fff2de;color:#92490c}
 .ru-month .ru-warning{padding:10px 15px;border-radius:7px}
-.ru-month dialog{margin:auto;border:none;border-radius:14px;max-width:min(420px,94vw);padding:26px;color:#162f51;box-shadow:0 12px 80px #12264044}
+.ru-month dialog{margin:auto;border:none;border-radius:14px;width:min(440px,94vw);max-height:90dvh;box-sizing:border-box;overflow:auto;padding:24px;color:#162f51;box-shadow:0 12px 80px #12264044}
 .ru-month dialog::backdrop{background:#122e5159}
 .ru-month form,.ru-month label{display:grid;gap:12px}
 .ru-month label{gap:7px;font-size:14px;min-width:0}

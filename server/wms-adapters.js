@@ -278,7 +278,7 @@ function hasSeaCredentials(credentials) {
   return Boolean(credentials.baseUrl && credentials.appKey && credentials.appSecret);
 }
 
-function yunCredentials(connection) {
+export function yunCredentials(connection) {
   const prefix = `WMS_${connection.id.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`;
   return {
     baseUrl: normalizeYunEndpoint(getEnv(`${prefix}_BASE_URL`) || connection.baseUrl),
@@ -562,7 +562,7 @@ export async function createWarehouseProduct(connection, input) {
   throw new Error(capability.message);
 }
 
-function yunEnvelope(credentials, service, params = {}) {
+export function yunEnvelope(credentials, service, params = {}) {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <SOAP-ENV:Envelope xmlns:SOAP-ENV="http://schemas.xmlsoap.org/soap/envelope/" xmlns:ns1="http://www.example.org/Ec/">
   <SOAP-ENV:Body>
@@ -582,6 +582,10 @@ async function postYun(credentials, service, params = {}) {
     "Content-Type": "text/xml; charset=utf-8",
     SOAPAction: "callService",
   });
+  return parseYunResponse(xml, service);
+}
+
+export function parseYunResponse(xml, service) {
   const match = xml.match(/<response[^>]*>([\s\S]*?)<\/response>/i);
   if (!match) throw new Error(`YunWMS ${service} 响应缺少 response 节点`);
   const responseText = xmlUnescape(match[1]).trim();

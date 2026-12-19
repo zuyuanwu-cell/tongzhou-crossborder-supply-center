@@ -10246,6 +10246,7 @@ function WarehouseBoard({
 
       {!canConfigure && !canSync ? <div className="notice">当前账号为只读访问；仓库授权和同步操作需要额外的管理操作权限。</div> : null}
 
+      {authorizationMode && canConfigure && <div className="notice">俄罗斯客户仓请前往 <a href="#ru-warehouse-monthly">俄罗斯仓月结</a> 单独授权，仅统计实发单量，不同步到自营库存。</div>}
       {authorizationMode && formOpen && canConfigure ? (
         <WarehouseAuthForm
           key={editingWarehouse?.id || "new-warehouse"}

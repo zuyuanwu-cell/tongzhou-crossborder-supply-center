@@ -1,5 +1,6 @@
--- Apply as ledger owner. Customer warehouse aggregates have no WMS credentials or SKU fields.
+-- Apply as ledger owner. Only encrypted credentials and monthly counts enter ru_ops.
 BEGIN;
+SET LOCAL lock_timeout='4s';
 CREATE SCHEMA IF NOT EXISTS ru_ops;
 REVOKE ALL ON SCHEMA ru_ops FROM PUBLIC;
 CREATE TABLE IF NOT EXISTS ru_ops.customers (
@@ -24,4 +25,26 @@ CREATE UNIQUE INDEX IF NOT EXISTS ru_customer_stop ON ru_ops.changes(customer) W
 GRANT USAGE ON SCHEMA ru_ops TO tz_ledger_runtime;
 GRANT SELECT,INSERT ON ru_ops.customers,ru_ops.changes TO tz_ledger_runtime;
 GRANT USAGE ON SEQUENCE ru_ops.changes_version_seq TO tz_ledger_runtime;
+ALTER TABLE ru_ops.changes DROP CONSTRAINT IF EXISTS changes_kind_check;
+ALTER TABLE ru_ops.changes ADD CONSTRAINT changes_kind_check
+  CHECK(kind IN ('orders','paid','unpaid','stop','bind','unbind','recount','automatic'));
+CREATE TABLE IF NOT EXISTS ru_ops.bindings (
+  customer uuid PRIMARY KEY REFERENCES ru_ops.customers,
+  origin text NOT NULL, company text NOT NULL, warehouse text NOT NULL,
+  starts text NOT NULL CHECK(starts ~ '^20[0-9]{2}-(0[1-9]|1[012])$'),
+  sealed bytea, changed_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE(origin,company,warehouse)
+);
+CREATE TABLE IF NOT EXISTS ru_ops.monthly_sync (
+  customer uuid NOT NULL REFERENCES ru_ops.bindings,
+  month text NOT NULL CHECK(month ~ '^20[0-9]{2}-(0[1-9]|1[012])$'),
+  orders integer CHECK(orders BETWEEN 0 AND 99999999),
+  state text NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','running','ok','error','cancelled')),
+  message text NOT NULL DEFAULT '', synced_at timestamptz,
+  queued_at timestamptz NOT NULL DEFAULT now(), run_id uuid, started_at timestamptz,
+  PRIMARY KEY(customer,month)
+);
+GRANT SELECT,INSERT ON ru_ops.bindings,ru_ops.monthly_sync TO tz_ledger_runtime;
+GRANT UPDATE(sealed,changed_at) ON ru_ops.bindings TO tz_ledger_runtime;
+GRANT UPDATE(state,message,orders,synced_at,queued_at,run_id,started_at) ON ru_ops.monthly_sync TO tz_ledger_runtime;
 COMMIT;
