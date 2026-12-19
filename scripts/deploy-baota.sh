@@ -32,7 +32,7 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
   exit 22
 fi
 
-UNTRACKED_RELEASE_FILES="$(git ls-files --others --exclude-standard -- \
+UNTRACKED_RELEASE_FILES="$(git -c core.quotePath=false ls-files --others --exclude-standard -- \
   'src/**' 'server/**' 'scripts/**' 'collaboration/**' 'config/**' 'public/**' \
   '*.ts' '*.tsx' '*.js' '*.mjs' '*.cjs' 'package.json' 'package-lock.json' \
   | grep -Ev '^(\.codex-builds/|\.codex-rollbacks/|\.release-[^/]+/|dist([.-][^/]+)?/)' || true)"
@@ -43,6 +43,8 @@ if [[ -n "$UNTRACKED_RELEASE_FILES" ]]; then
 fi
 
 BEFORE_COMMIT="$(git rev-parse HEAD)"
+# The original dist and a verified candidate must reside on the same filesystem.
+VERIFIED_STAGE="${DEPLOY_VERIFIED_STAGE:-}"
 if [[ -z "${DEPLOY_TARGET_COMMIT:-}" ]]; then
   git fetch origin main
   DEPLOY_TARGET_COMMIT="$(git rev-parse FETCH_HEAD)"
@@ -51,6 +53,16 @@ fi
 if ! git cat-file -e "${DEPLOY_TARGET_COMMIT}^{commit}" 2>/dev/null; then
   echo "[deploy] target commit is unavailable: $DEPLOY_TARGET_COMMIT" >&2
   exit 21
+fi
+
+git merge-base --is-ancestor "$BEFORE_COMMIT" "$DEPLOY_TARGET_COMMIT"
+if [[ -n "$VERIFIED_STAGE" ]]; then
+  [[ "$DEPLOY_COMPONENT" == full && -d "$VERIFIED_STAGE/tree/.git" ]]
+  [[ "$(cd "$VERIFIED_STAGE/tree" && git rev-parse HEAD)" == "$DEPLOY_TARGET_COMMIT" ]]
+  [[ -z "$(cd "$VERIFIED_STAGE/tree" && git status --porcelain)" ]]
+  git diff --exit-code "$BEFORE_COMMIT" "$DEPLOY_TARGET_COMMIT" -- package.json package-lock.json
+  test -s "$VERIFIED_STAGE/preview-manifest.json"
+  grep -Fxq "$DEPLOY_TARGET_COMMIT" "$VERIFIED_STAGE/dom-verified"
 fi
 
 FRONTEND_PATHS=(
@@ -98,14 +110,26 @@ ROLLBACK_DIST="$PROJECT_DIR/.dist-rollback-$STAMP"
 PINNED_GUARD_DIR="$BACKUP_DIR/release-guard"
 FRONTEND_SWITCHED=0
 mkdir -p "$BACKUP_DIR"
+chmod 700 "$BACKUP_DIR"
+
+# renameat2(RENAME_EXCHANGE) leaves the original tree intact at the staging path.
+exchange_dist() {
+  python3 - "$1" "$2" <<'PY'
+import ctypes, os, platform, sys
+libc=ctypes.CDLL(None,use_errno=True)
+args=(ctypes.c_int(-100),ctypes.c_char_p(os.fsencode(sys.argv[1])),ctypes.c_int(-100),ctypes.c_char_p(os.fsencode(sys.argv[2])),ctypes.c_uint(2))
+if hasattr(libc,"renameat2"): rc=libc.renameat2(*args)
+elif platform.machine()=="x86_64": rc=libc.syscall(ctypes.c_long(316),*args)
+else: raise RuntimeError("No atomic directory exchange available")
+if rc: raise OSError(ctypes.get_errno(),os.strerror(ctypes.get_errno()))
+PY
+}
 
 rollback_frontend() {
   if (( FRONTEND_SWITCHED )) && [[ -d "$ROLLBACK_DIST" ]]; then
     echo "[deploy] restoring previous frontend after failed release" >&2
-    if [[ -d "$PROJECT_DIR/dist" ]]; then
-      mv -- "$PROJECT_DIR/dist" "$BACKUP_DIR/dist-failed"
-    fi
-    mv -- "$ROLLBACK_DIST" "$PROJECT_DIR/dist"
+    exchange_dist "$ROLLBACK_DIST" "$PROJECT_DIR/dist" || { echo "UI_ROLLBACK_FAILED" >&2; exit 77; }
+    diff -qr "$BACKUP_DIR/dist-before" "$PROJECT_DIR/dist"
     FRONTEND_SWITCHED=0
   fi
 }
@@ -119,6 +143,8 @@ cleanup_staging() {
 
 on_error() {
   local exit_code=$?
+  trap - ERR INT TERM
+  if (( exit_code == 0 )); then exit_code=1; fi
   rollback_frontend
   cleanup_staging
   exit "$exit_code"
@@ -136,38 +162,25 @@ printf '%s\n' "$DEPLOY_TARGET_COMMIT" > "$BACKUP_DIR/target-commit.txt"
 mkdir -p "$PINNED_GUARD_DIR"
 install -m 0644 "$PROJECT_DIR/scripts/verify-frontend-release.mjs" "$PINNED_GUARD_DIR/verify-frontend-release.mjs"
 install -m 0644 "$PROJECT_DIR/$FRONTEND_CONTRACT" "$PINNED_GUARD_DIR/production-ui-contract.json"
-tar \
-  --exclude='./node_modules' \
-  --exclude='./dist' \
-  --exclude='./dist-*' \
-  --exclude='./dist.*' \
-  --exclude='./.git' \
-  --exclude='./.cache' \
-  --exclude='./.codex-builds' \
-  --exclude='./.codex-rollbacks' \
-  --exclude='./*.bundle' \
-  --exclude='./.release-staging-*' \
-  --exclude='./.dist-rollback-*' \
-  --exclude='./.release-*' \
-  -czf "$BACKUP_DIR/project-before.tgz" .
+git archive --format=tar.gz "$BEFORE_COMMIT" > "$BACKUP_DIR/project-before.tgz"
 test -s "$BACKUP_DIR/project-before.tgz"
 
-echo "__UPDATE__"
-git merge --ff-only "$DEPLOY_TARGET_COMMIT"
-ACTUAL_COMMIT="$(git rev-parse HEAD)"
-if [[ "$ACTUAL_COMMIT" != "$DEPLOY_TARGET_COMMIT" ]]; then
-  echo "[deploy] expected $DEPLOY_TARGET_COMMIT, got $ACTUAL_COMMIT" >&2
-  exit 31
-fi
-
-echo "__INSTALL__"
-npm ci
-
+ACTUAL_COMMIT="$DEPLOY_TARGET_COMMIT"
 if (( BUILD_FRONTEND )); then
   echo "__FRONTEND_STAGE__"
-  mkdir -p "$STAGING_DIR"
-  ./node_modules/.bin/tsc -b
-  ./node_modules/.bin/vite build --outDir "$STAGING_DIR/dist" --emptyOutDir
+  mkdir "$STAGING_DIR"
+  if [[ -n "$VERIFIED_STAGE" ]]; then
+    cp -a "$VERIFIED_STAGE/dist" "$STAGING_DIR/dist"
+  else
+    git clone -q --no-checkout --shared "$PROJECT_DIR" "$STAGING_DIR/tree"
+    (cd "$STAGING_DIR/tree"
+      git checkout -q --detach "$ACTUAL_COMMIT"
+      npm ci
+      test -z "$(git status --porcelain)"
+      ./node_modules/.bin/tsc --noEmit
+      ./node_modules/.bin/vite build --outDir "$STAGING_DIR/dist" --emptyOutDir
+      test -z "$(git status --porcelain)")
+  fi
   test -s "$STAGING_DIR/dist/index.html"
 
   echo "__FRONTEND_CONTRACT__"
@@ -183,11 +196,26 @@ if (( BUILD_FRONTEND )); then
     exit 32
   fi
 
-  echo "__FRONTEND_CUTOVER__"
-  mv -- "$PROJECT_DIR/dist" "$ROLLBACK_DIST"
-  mv -- "$STAGING_DIR/dist" "$PROJECT_DIR/dist"
-  FRONTEND_SWITCHED=1
+  if [[ -n "$VERIFIED_STAGE" ]]; then
+    node - "$VERIFIED_STAGE/preview-manifest.json" "$BACKUP_DIR/frontend-release-manifest.json" <<'NODE'
+const [a,b]=process.argv.slice(2).map(p=>require(p));
+require("node:assert/strict").deepEqual([a.sourceCommit,a.assets],[b.sourceCommit,b.assets]);
+NODE
+    diff -qr "$VERIFIED_STAGE/dist" "$STAGING_DIR/dist"
+  fi
+  cp -a "$PROJECT_DIR/dist" "$BACKUP_DIR/dist-before"
+  diff -qr "$PROJECT_DIR/dist" "$BACKUP_DIR/dist-before"
+  mkdir "$STAGING_DIR/probe-a" "$STAGING_DIR/probe-b"
+  exchange_dist "$STAGING_DIR/probe-a" "$STAGING_DIR/probe-b"
+  rmdir "$STAGING_DIR/probe-a" "$STAGING_DIR/probe-b"
 fi
+
+echo "__UPDATE__"
+test "$(git rev-parse HEAD)" = "$BEFORE_COMMIT"
+git diff --quiet && git diff --cached --quiet || exit 22
+git merge --ff-only "$DEPLOY_TARGET_COMMIT"
+test "$(git rev-parse HEAD)" = "$ACTUAL_COMMIT"
+if [[ -z "$VERIFIED_STAGE" ]]; then npm ci; fi
 
 echo "__RESTART__"
 if pm2 describe "$PM2_RESTORE_APP" >/dev/null 2>&1; then
@@ -204,7 +232,7 @@ until curl -fsS "$HEALTH_URL"; do
   attempt=$((attempt + 1))
   if (( attempt >= HEALTH_ATTEMPTS )); then
     echo "[deploy] API health check failed after $attempt attempts" >&2
-    pm2 logs "$PM2_APP" --lines 80 --nostream || true
+    echo "Check protected PM2 logs on the host." >&2
     rollback_frontend
     cleanup_staging
     exit 41
@@ -214,6 +242,10 @@ done
 echo
 
 if (( BUILD_FRONTEND )); then
+  echo "__FRONTEND_CUTOVER__"
+  ROLLBACK_DIST="$STAGING_DIR/dist"
+  exchange_dist "$PROJECT_DIR/dist" "$ROLLBACK_DIST"
+  FRONTEND_SWITCHED=1
   echo "__EXTERNAL_FRONTEND_HEALTH__"
   curl -fsS --max-time 20 "$EXTERNAL_URL/" >/dev/null
   curl -fsS --max-time 20 "$EXTERNAL_URL/__edge/health" >/dev/null
@@ -229,12 +261,8 @@ if (( BUILD_FRONTEND )); then
     --commit "$ACTUAL_COMMIT" \
     --write-manifest "$BACKUP_DIR/live-frontend-release-manifest.json"
 
-  mv -- "$ROLLBACK_DIST" "$BACKUP_DIR/dist-before"
-  FRONTEND_SWITCHED=0
+  diff -qr "$ROLLBACK_DIST" "$BACKUP_DIR/dist-before"
 fi
-
-cleanup_staging
-trap - ERR INT TERM
 
 pm2 pid "$PM2_APP"
 printf 'commit=%s\nbackup=%s\ncomponent=%s\nfrontend_build=%s\ncompleted_at=%s\n' \
@@ -243,4 +271,7 @@ printf 'commit=%s\nbackup=%s\ncomponent=%s\nfrontend_build=%s\ncompleted_at=%s\n
   "$DEPLOY_COMPONENT" \
   "$BUILD_FRONTEND" \
   "$(date -Iseconds)" | tee "$BACKUP_BASE/latest-success.txt"
+FRONTEND_SWITCHED=0
+trap - ERR INT TERM
+cleanup_staging
 echo "__DEPLOY_SUCCESS__"
