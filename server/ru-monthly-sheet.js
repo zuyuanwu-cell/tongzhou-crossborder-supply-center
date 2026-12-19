@@ -105,7 +105,7 @@ export async function loadDetails(db,report,id,params) {
   const page=Math.min(Math.max(1,Math.ceil(matches.length/30)),Math.max(1,Math.floor(+params.get("page")||1)));
   return {ok:true,month,id,name:row.name,summary,ranking,orders:matches.slice((page-1)*30,page*30),
     page,total:matches.length,available:Boolean(sheet||own?.source==="ledger"),settled:row.orders,
-    rent:sheet?.summary.rent,rentError:sheet?.summary.rentError,asOf:row.asOf||sheet?.updated_at};
+    rent:sheet?.summary.rent??own?.interimRent,rentError:sheet?.summary.rentError,asOf:row.asOf||sheet?.updated_at};
 }
 
 export function nextMonth(month){

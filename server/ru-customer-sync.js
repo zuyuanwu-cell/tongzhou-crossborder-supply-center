@@ -40,8 +40,16 @@ export async function queueSelf(db,ids,months,day=null){
       (s.queued_at AT TIME ZONE 'Asia/Shanghai')::date < $3::date)`,[ids,months,day]);
 }
 
+// Opening a month must never restart an existing job or overwrite a previous result.
+export async function queueMissingSelf(db,ids,month){
+  return db.query(`INSERT INTO ru_ops.self_sync(warehouse,month)
+    SELECT w,$2 FROM unnest($1::text[]) w
+    WHERE NOT EXISTS (SELECT FROM ru_ops.sheets d WHERE d.warehouse=w AND d.month=$2)
+    ON CONFLICT(warehouse,month) DO NOTHING`,[ids,month]);
+}
+
 export function createCustomerSync(pool,yun,vault,syncSelf=false) {
-  let running;
+  const workers=new Map();
   async function daily(now) {
     const local=new Date(+now+8*3600000);
     if(local.getUTCHours()<5)return;
@@ -56,25 +64,34 @@ export function createCustomerSync(pool,yun,vault,syncSelf=false) {
       ON CONFLICT(customer,month) DO UPDATE SET state='pending',message='',queued_at=now(),run_id=NULL
         WHERE s.state NOT IN ('pending','running') AND (s.queued_at AT TIME ZONE 'Asia/Shanghai')::date < $2::date`,[months,day]);
   }
-  async function drain(self) {
+  async function drain(warehouseId) {
+    const self=Boolean(warehouseId);
     for(;;){
       const run=randomUUID();
       const {rows:[row]}=await pool.query(self?`WITH next AS (
         SELECT warehouse,month FROM ru_ops.self_sync
-        WHERE state='pending' OR (state='running' AND started_at<now()-interval '30 minutes')
+        WHERE warehouse=$2 AND (state='pending' OR
+          (state='running' AND coalesce(heartbeat_at,started_at)<now()-interval '30 minutes'))
         ORDER BY queued_at,month DESC LIMIT 1 FOR UPDATE SKIP LOCKED
-      ) UPDATE ru_ops.self_sync s SET state='running',started_at=now(),run_id=$1 FROM next n
+      ) UPDATE ru_ops.self_sync s SET state='running',started_at=now(),heartbeat_at=now(),message='',run_id=$1 FROM next n
         WHERE s.warehouse=n.warehouse AND s.month=n.month RETURNING s.warehouse AS "warehouseId",s.month`:`WITH next AS (
         SELECT s.customer,s.month FROM ru_ops.monthly_sync s JOIN ru_ops.bindings b USING(customer)
         WHERE b.sealed IS NOT NULL AND (s.state='pending' OR (s.state='running' AND s.started_at<now()-interval '30 minutes'))
         ORDER BY s.month DESC,s.queued_at LIMIT 1 FOR UPDATE OF s SKIP LOCKED
       ) UPDATE ru_ops.monthly_sync s SET state='running',started_at=now(),run_id=$1
         FROM next n,ru_ops.bindings b WHERE s.customer=n.customer AND s.month=n.month AND b.customer=s.customer
-        RETURNING s.customer,s.month,b.origin,b.company,b.warehouse,b.sealed`,[run]);
+        RETURNING s.customer,s.month,b.origin,b.company,b.warehouse,b.sealed`,self?[run,warehouseId]:[run]);
       if(!row)return;
       let sheet=null,message="";
       try {
-        sheet=await yun.sheet(row,self?null:vault.open(row));
+        const progress=async(text,rent)=>{
+          const result=await pool.query(`UPDATE ru_ops.self_sync SET message=$4,heartbeat_at=now(),
+            interim_rent=coalesce($5::jsonb,interim_rent)
+            WHERE warehouse=$1 AND month=$2 AND run_id=$3 AND state='running'`,
+            [warehouseId,row.month,run,text,rent??null]);
+          if(!result.rowCount)throw new CustomerWmsError("取数任务已变更。");
+        };
+        sheet=await yun.sheet(row,self?null:vault.open(row),self?progress:undefined);
       } catch(error) {
         message=error instanceof CustomerWmsError?error.message:"仓库统计失败，请检查授权后重新统计。";
       }
@@ -84,10 +101,12 @@ export function createCustomerSync(pool,yun,vault,syncSelf=false) {
       try{
         await db.query("BEGIN");
         const updated=await db.query(self?`UPDATE ru_ops.self_sync SET state=CASE WHEN $2::integer IS NULL THEN 'error' ELSE 'ok' END,
-          message=$3,run_id=NULL WHERE warehouse=$4 AND month=$5 AND run_id=$1`:
+          message=$3,run_id=NULL,interim_rent=CASE WHEN $2 IS NULL OR $6 THEN interim_rent ELSE NULL END
+          WHERE warehouse=$4 AND month=$5 AND run_id=$1`:
           `UPDATE ru_ops.monthly_sync SET state=CASE WHEN $2::integer IS NULL THEN 'error' ELSE 'ok' END,
             orders=coalesce($2,orders),synced_at=CASE WHEN $2 IS NULL THEN synced_at ELSE now() END,message=$3,run_id=NULL
-            WHERE customer=$4 AND month=$5 AND run_id=$1`,[run,sheet?.summary.count??null,message,id,row.month]);
+            WHERE customer=$4 AND month=$5 AND run_id=$1`,[run,sheet?.summary.count??null,message,id,row.month,
+              ...(self?[Boolean(sheet?.summary.rentError)]:[])]);
         if(sheet && updated.rowCount){
           await db.query(`INSERT INTO ru_ops.sheets AS d(warehouse,month,summary,shipments) VALUES($1,$2,$3,$4)
             ON CONFLICT(warehouse,month) DO UPDATE SET shipments=EXCLUDED.shipments,updated_at=now(),
@@ -100,12 +119,14 @@ export function createCustomerSync(pool,yun,vault,syncSelf=false) {
       finally{db.release();}
     }
   }
-  return (now=new Date())=>{
-    running ||= (async()=>{
-      if(!pool)return;
-      await daily(now);
-      await Promise.all([drain(false),syncSelf?drain(true):null]);
-    })().finally(()=>{running=null;});
-    return running;
+  // Separate accounts can progress independently. Serialize months within each account.
+  return async (now=new Date())=>{
+    if(!pool)return;
+    await daily(now);
+    const keys=[null,...(syncSelf?new Set(yun.selfIds()):[])];
+    await Promise.all(keys.map(key=>{
+      if(!workers.has(key))workers.set(key,drain(key).finally(()=>workers.delete(key)));
+      return workers.get(key);
+    }));
   };
 }

@@ -48,6 +48,17 @@ export function RuWarehouseMonthly() {
   },[month,reload]);
   React.useEffect(()=>{if(form) dialog.current?.showModal();},[form]);
   React.useEffect(()=>{
+    if(form || pending || report?.month!==month || !report.permissions.manage || !report.own.some(w=>w.needsSync))return;
+    // Let the month picker settle. The server also deduplicates requests from other tabs.
+    const controller=new AbortController();
+    const timer=setTimeout(()=>{
+      requestJson(path,{method:"POST",body:JSON.stringify({kind:"ensureSelf",month}),signal:controller.signal})
+        .then(()=>{if(!controller.signal.aborted)setReload(x=>x+1);})
+        .catch(e=>{if(!controller.signal.aborted)setMessage(e.message);});
+    },500);
+    return ()=>{clearTimeout(timer);controller.abort();};
+  },[month,report,pending,form]);
+  React.useEffect(()=>{
     if(form || pending || !report || ![...report.own,...report.customers].some(w=>w.state==="pending" || w.state==="running"))return;
     const timer=setTimeout(()=>setReload(x=>x+1),5000);
     return ()=>clearTimeout(timer);

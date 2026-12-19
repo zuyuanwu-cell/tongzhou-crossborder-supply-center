@@ -16833,7 +16833,7 @@ async function handleRequest(req, res) {
           const event = await ruMonthly.change(auth,await parseRequestBody(req,4096));
           if (event.action) appendActionLog(auth,event.action,"ru_warehouse_monthly","俄罗斯仓月结",{kind:event.details.kind,month:event.details.month});
           sendJson(res,200,{ok:true,info:event.info});
-          if (["bind","recount","self"].includes(event.details?.kind)) {
+          if (["bind","recount","self","ensureSelf"].includes(event.details?.kind)) {
             void ruMonthly.sync().catch(()=>console.warn("[ru-monthly] queue temporarily unavailable"));
           }
         } else sendJson(res,405,{ok:false,message:"请求方法不支持。"});

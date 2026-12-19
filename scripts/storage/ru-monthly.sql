@@ -59,7 +59,11 @@ CREATE TABLE IF NOT EXISTS ru_ops.self_sync (
   message text NOT NULL DEFAULT '', queued_at timestamptz NOT NULL DEFAULT now(),
   run_id uuid, started_at timestamptz, PRIMARY KEY(warehouse,month)
 );
+-- A validated rent bill can be shown before the final page of outbound orders arrives.
+ALTER TABLE ru_ops.self_sync ADD COLUMN IF NOT EXISTS interim_rent jsonb;
+ALTER TABLE ru_ops.self_sync ADD COLUMN IF NOT EXISTS heartbeat_at timestamptz;
 GRANT SELECT,INSERT ON ru_ops.sheets,ru_ops.self_sync TO tz_ledger_runtime;
+GRANT UPDATE(interim_rent,heartbeat_at) ON ru_ops.self_sync TO tz_ledger_runtime;
 GRANT UPDATE(summary,shipments,updated_at) ON ru_ops.sheets TO tz_ledger_runtime;
 GRANT UPDATE(state,message,queued_at,run_id,started_at) ON ru_ops.self_sync TO tz_ledger_runtime;
 -- Existing successful counts stay visible while the first detailed snapshots are built.

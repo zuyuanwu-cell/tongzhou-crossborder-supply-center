@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { selfIds } from "./ru-warehouse-scope.js";
 import { hasPermission, normalizeDataScopes } from "./access-control.js";
 import { createCustomerYun, customerVault } from "./ru-customer-yun.js";
-import { bindCustomer, unbindCustomer, recountCustomer, createCustomerSync, queueSelf } from "./ru-customer-sync.js";
+import { bindCustomer, unbindCustomer, recountCustomer, createCustomerSync, queueSelf, queueMissingSelf } from "./ru-customer-sync.js";
 import { loadDetails, nextMonth } from "./ru-monthly-sheet.js";
 
 function requireValue(condition, message, statusCode = 400) {
@@ -11,7 +11,7 @@ function requireValue(condition, message, statusCode = 400) {
 }
 const today = () => new Date(Date.now() + 8 * 3600000).toISOString().slice(0,10);
 const validMonth = value => typeof value === "string" && /^20\d\d-(0[1-9]|1[012])$/.test(value) && value <= today().slice(0,7);
-const actions = { rename:"修改客户仓名称",self:"重新核对自营仓",add:"登记俄罗斯客户仓", orders:"登记客户仓出库单量", paid:"确认仓储费收款", unpaid:"登记仓储费未结", stop:"停用客户仓",
+const actions = { ensureSelf:"补取自营仓月结费用",rename:"修改客户仓名称",self:"重新核对自营仓",add:"登记俄罗斯客户仓", orders:"登记客户仓出库单量", paid:"确认仓储费收款", unpaid:"登记仓储费未结", stop:"停用客户仓",
   test:"测试客户仓连接",bind:"授权俄罗斯客户仓",unbind:"解除客户仓授权",recount:"重新统计客户仓",automatic:"恢复自动单量" };
 const permission = auth => {
   const scopes = normalizeDataScopes(auth?.user?.dataScopes);
@@ -56,7 +56,7 @@ export function createRuMonthly(url,options={}) {
       await db.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
       const {rows} = await db.query(currentRows,[month]);
       const sheets=new Map((await db.query(`SELECT warehouse,summary,updated_at FROM ru_ops.sheets WHERE month=$1`,[month])).rows.map(r=>[r.warehouse,r]));
-      const jobs=(await db.query("SELECT warehouse,state,message FROM ru_ops.self_sync WHERE month=$1",[month])).rows;
+      const jobs=(await db.query("SELECT warehouse,state,message,interim_rent FROM ru_ops.self_sync WHERE month=$1",[month])).rows;
       const customers = rows.filter(r=>!r.stops || month<r.stops).map(r=>({
         ...r, revision:r.revision || "0", payment:r.payment || "unknown",
         summary:sheets.get(r.id)?.summary,
@@ -73,6 +73,7 @@ export function createRuMonthly(url,options={}) {
         [month+"-01",new Date(Date.parse(month+"-01")+32*86400000).toISOString().slice(0,7)+"-01",selfIds]);
       const state = (await db.query("SELECT value FROM inventory_ledger_meta WHERE key='orderSyncMetadata'")).rows[0];
       const meta = JSON.parse(state?.value || "{}");
+      const enabled=options.syncSelf && permissions.manage ? yun.selfIds() : [];
       const own = selfIds.map((id,i)=>{
         const row = totals.rows.find(r=>r.warehouse_id===id);
         const result = (meta.results||[]).find(r=>r.warehouseId===id);
@@ -94,6 +95,8 @@ export function createRuMonthly(url,options={}) {
         return {id,name:"俄罗斯"+(i+1)+"仓",orders:count,complete:useSheet||ledgerOk,
           source:useSheet?"sheet":"ledger",asOf:useSheet?sheet.updated_at:stamp,
           stale:(!fresh&&!useSheet)||job?.state==="error",state:job?.state,message:job?.message,
+          needsSync:!sheet && !job && enabled.includes(id),
+          interimRent:!sheet?.summary.rent ? job?.interim_rent : undefined,
           summary:sheet?.summary,detailAt:sheet?.updated_at,changed:!!sheet && !useSheet && sheet.summary.count!==count};
       });
       if(params?.has("warehouse")){
@@ -120,11 +123,14 @@ export function createRuMonthly(url,options={}) {
       ["paid","unpaid"].includes(kind)?perms.finance:perms.manage;
     requireValue(authorized,"没有执行此操作的权限。",403);
     requireValue(pool,"俄罗斯仓月结数据库未启用。",503);
-    if(kind==="self"){
+    if(kind==="self" || kind==="ensureSelf"){
       const ids=yun.selfIds().filter(id=>!input.id || id===input.id);
       requireValue(options.syncSelf && ids.length,"没有可用的俄罗斯自营仓。");
-      await queueSelf(pool,ids,[month]);
-      return {action:actions.self,details:{kind,month}};
+      if(kind==="ensureSelf"){
+        const result=await queueMissingSelf(pool,ids,month);
+        if(!result.rowCount)return {};
+      }else await queueSelf(pool,ids,[month]);
+      return {action:actions[kind],details:{kind,month}};
     }
     const verified=["test","bind"].includes(kind)?await yun.inspect(input):null;
     if(kind==="test")return {info:verified.info};

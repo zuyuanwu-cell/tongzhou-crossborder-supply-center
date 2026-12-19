@@ -151,7 +151,7 @@ export function createCustomerYun({getSelf=()=>[],transport=request}={}) {
     }
     return {credentials,info:{origin,warehouse,...identity,warehouseName:clean(match.warehouse_desc||match.warehouse_name).slice(0,100)}};
   }
-  async function sheet(row,credentials) {
+  async function sheet(row,credentials,progress) {
     const self=selfIds.includes(row.warehouseId);
     if(self){
       const w=getSelf().find(x=>x.id===row.warehouseId);
@@ -169,6 +169,15 @@ export function createCustomerYun({getSelf=()=>[],transport=request}={}) {
     const call=api(credentials,self);
     const numbers=new Map();
     const warehouse=await verifyWarehouse(call,row.warehouse);
+    const bill={};
+    async function fetchRent(){
+      try{bill.rent=await readRent(call,Number(warehouse.warehouse_id),row.month,row.company);}
+      catch{bill.rentError="仓租账单未能完整核实，请重新统计。";}
+    }
+    if(self){
+      await fetchRent();
+      await progress?.(bill.rentError?"仓租暂未核实，正在取订单":"正在取订单",bill.rent);
+    }
     const params=orderParams(row.month,row.warehouse);
     for await(const rows of pages(call,"getOrderList",params,false,self?500:200)){
       for(const order of rows){
@@ -183,12 +192,12 @@ export function createCustomerYun({getSelf=()=>[],transport=request}={}) {
         const item=shipment(order);
         if(!numbers.has(item.no))numbers.set(item.no,item);
       }
+      if(self)await progress?.("已核对 "+numbers.size.toLocaleString("zh-CN")+" 单");
     }
     const shipments=[...numbers.values()];
     const {summary}=summarize(shipments);
-    try{summary.rent=await readRent(call,Number(warehouse.warehouse_id),row.month,row.company);}
-    catch{summary.rentError="仓租账单未能完整核实，请重新统计。";}
-    return {shipments,summary};
+    if(!self)await fetchRent();
+    return {shipments,summary:{...summary,...bill}};
   }
   return {inspect,sheet,selfIds:()=>getSelf().filter(w=>selfIds.includes(w.id)&&w.status!=="已停用").map(w=>w.id)};
 }

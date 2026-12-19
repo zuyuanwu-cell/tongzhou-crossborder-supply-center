@@ -8,6 +8,7 @@ type Rent={days:number;through:string;pending:number;amounts:CurrencyTotals};
 export type MonthWarehouse={
   id:string;name:string;orders:number|null;autoOrders?:number|null;
   summary?:Summary & {rent?:Rent;rentError?:string};state?:string;message?:string;
+  needsSync?:boolean;interimRent?:Rent;
   stale?:boolean;complete?:boolean;changed?:boolean;detailAt?:string;asOf?:string;syncedAt?:string;
 };
 type Detail={
@@ -28,6 +29,7 @@ function sum(rows:(CurrencyTotals|undefined)[]){
 export function WarehouseBreakdown({own,customers,month,manage,onSync}:{own:MonthWarehouse[];customers:MonthWarehouse[];month:string;manage:boolean;onSync:()=>void}){
   const [show,setShow]=React.useState<{id:string;rank:boolean}|null>(null);
   const rows=[...own,...customers];
+  const selected=rows.find(w=>w.id===show?.id);
   const working=own.some(w=>w.state==="pending"||w.state==="running");
   const partial=rows.some(w=>!w.summary||w.summary.unknown||w.changed||w.summary.unpriced||w.summary.rentError||!w.summary.rent?.days||w.state==="error");
   return <section className="ru-sheet ru-breakdown">
@@ -39,27 +41,30 @@ export function WarehouseBreakdown({own,customers,month,manage,onSync}:{own:Mont
         const s=w.summary,internal=i<own.length;
         const count=internal?w.orders:w.autoOrders;
         const busy=w.state==="pending"||w.state==="running";
+        const rent=s?.rent??w.interimRent;
+        const status=w.state==="pending"?"排队中":w.state==="running"?"核对中":w.needsSync?"准备取数":"";
         return <tr key={w.id}>
           <td><button className="ru-link" onClick={()=>setShow({id:w.id,rank:false})}>{w.name}<ArrowUpRight size={14}/></button><small>{internal?"自营仓":"客户仓"}</small></td>
           <td><button className="ru-link" onClick={()=>setShow({id:w.id,rank:false})}>{fmt(count)}</button>
             {w.complete===false && <small>覆盖不足</small>}{!internal && w.orders!==w.autoOrders && <small>月结 {fmt(w.orders)}</small>}</td>
           <td><button className="ru-link" onClick={()=>setShow({id:w.id,rank:true})}>{w.changed?"查看排行":fmt(s?.skuCount)}</button></td>
           <td>{fmt(w.changed?null:s?.pieces)}{!!s?.unknown && <small>部分 SKU 缺失</small>}</td>
-          <td>{money(s?.rent?.amounts)}<small className={s?.rentError?"ru-failed":""}>{s?.rentError?(s.rent?"上次账单 · 更新失败":"账单更新失败"):s?.rent?.through?"截至 "+s.rent.through.slice(5)+" · "+s.rent.days+" 天":s?.rent?"暂无账单":""}</small></td>
-          <td>{money(s?.operation)}{!!s?.unpriced && <small>{s.unpriced} 单费用待核</small>}{w.changed && <small>截至 {time(w.detailAt)}</small>}</td>
-          <td>{busy?"统计中":time(w.asOf||w.syncedAt)||"待同步"}<small className={w.stale||w.state==="error"?"ru-failed":""}>
-            {w.message|| (w.stale?"上次成功数据":w.changed?"单量已更新，请复核费用":!s && internal?"请重新核对自营仓":"")}</small></td>
+          <td>{!rent && status?status:money(rent?.amounts)}<small className={s?.rentError?"ru-failed":""}>{s?.rentError?(rent?"上次账单 · 更新失败":"账单更新失败"):rent?.through?"截至 "+rent.through.slice(5)+" · "+rent.days+" 天":rent?"暂无账单":""}</small></td>
+          <td>{!s && status?status:money(s?.operation)}{!!s?.unpriced && <small>{s.unpriced} 单费用待核</small>}{(w.changed || (busy && s && internal)) && <small>截至 {time(w.detailAt)}</small>}</td>
+          <td>{status||time(w.asOf||w.syncedAt)||"待同步"}<small className={(!busy&&w.stale)||w.state==="error"?"ru-failed":""}>
+            {w.message|| (status?"":w.stale?"上次成功数据":w.changed?"单量已更新，请复核费用":!s && internal?(manage?"请重新核对自营仓":"待管理人员核对"):"")}</small></td>
         </tr>
       })}</tbody>
       <tfoot><tr><th>已取数合计</th><td>{fmt(rows.reduce((t,w,i)=>t+((i<own.length?w.orders:w.autoOrders)??0),0))}</td><td>按仓统计</td>
         <td>{fmt(rows.filter(w=>!w.changed&&w.summary).reduce((t,w)=>t+(w.summary?.pieces||0),0))}</td>
-        <td>{sum(rows.map(w=>w.summary?.rent?.amounts))}</td><td>{sum(rows.map(w=>w.summary?.operation))}</td><td>{partial?"部分数据待核":"已核对"}</td></tr></tfoot>
+        <td>{sum(rows.map(w=>(w.summary?.rent??w.interimRent)?.amounts))}</td><td>{sum(rows.map(w=>w.summary?.operation))}</td><td>{partial?"部分数据待核":"已核对"}</td></tr></tfoot>
     </table></div>
-    {show && <Details month={month} id={show.id} rank={show.rank} close={()=>setShow(null)}/>}
+    {show && <Details month={month} id={show.id} rank={show.rank} close={()=>setShow(null)}
+      version={[selected?.state,selected?.detailAt,selected?.syncedAt,selected?.interimRent?.through].join("/")}/>}
   </section>;
 }
 
-function Details({id,month,rank,close}:{id:string;month:string;rank:boolean;close:()=>void}){
+function Details({id,month,rank,close,version}:{id:string;month:string;rank:boolean;close:()=>void;version:string}){
   const dialog=React.useRef<HTMLDialogElement>(null);
   const [tab,setTab]=React.useState(rank?"rank":"orders");
   const [filters,setFilters]=React.useState({q:"",sku:"",page:1});
@@ -78,7 +83,7 @@ function Details({id,month,rank,close}:{id:string;month:string;rank:boolean;clos
       .catch(e=>{if(!controller.signal.aborted)setMessage(e.message);})
       .finally(()=>{if(!controller.signal.aborted)setPending(false);});
     return ()=>controller.abort();
-  },[id,month,filters]);
+  },[id,month,filters,version]);
   function selectSku(sku:string){setInput("");setFilters({sku,q:"",page:1});setTab("orders");}
   const s=data?.summary;
   return <dialog className="ru-detail" ref={dialog} aria-label="仓库出库明细" onCancel={close}>
@@ -111,6 +116,6 @@ function Details({id,month,rank,close}:{id:string;month:string;rank:boolean;clos
         <div className="ru-pager">共 {fmt(data.total)} 单 · 第 {data.page} / {Math.max(1,Math.ceil(data.total/30))} 页
           <button disabled={data.page<=1} onClick={()=>setFilters({...filters,page:data.page-1})}>上一页</button>
           <button disabled={data.page*30>=data.total} onClick={()=>setFilters({...filters,page:data.page+1})}>下一页</button></div></>}
-    </>:<p>当前只有月结单量，没有可用的出库明细。已授权仓可重新统计。</p>)}
+    </>:<p>{data.rent && <>仓储费 {money(data.rent.amounts)}。 </>}暂时没有出库明细，核对完成后会自动显示。</p>)}
   </dialog>;
 }
