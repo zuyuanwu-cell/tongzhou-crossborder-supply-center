@@ -385,10 +385,14 @@ export function createAnalyticsSummaryStore({ databaseUrl = "", partitionDir = "
   }
 
   async function query({ groupBy = "total", filters = {}, scopes = {}, limit = 500 } = {}) {
+    // An explicitly empty shop set has no access. Apply before grouping on both backends.
+    const allowedShops = scopes.shopScopeApplied === true
+      ? new Set(Array.isArray(scopes.shopKeys) ? scopes.shopKeys.filter(Boolean) : []) : null;
     const group = SUMMARY_GROUPS[groupBy] || SUMMARY_GROUPS.total;
     // 有品牌筛选或 SKU 数据范围时，只能用 SKU 级汇总（订单数为 SKU 维度去重，跨 SKU 求和会偏大）。
     const table = group.table === "sku" || filters.brand || (Array.isArray(scopes.skus) && scopes.skus.length) ? "sku" : "shop";
-    const fields = group.fields;
+    // SKU summaries store identifiers, not display names.
+    const fields = table === "sku" ? group.fields.filter(field => !["shopName", "warehouseName"].includes(field)) : group.fields;
     const safeLimit = Math.max(1, Math.min(5000, Number(limit) || 500));
     if (usePostgres && !state.lastError) {
       try {
@@ -405,6 +409,7 @@ export function createAnalyticsSummaryStore({ databaseUrl = "", partitionDir = "
         if (filters.country) add("country_key = ?", normalizedCountryKey(filters.country));
         if (filters.warehouseId) add("warehouse_id = ?", filters.warehouseId);
         if (filters.platform) add("platform = ?", filters.platform);
+        if (allowedShops) add("shop_key = ANY(?::text[])", [...allowedShops]);
         if (filters.shopKey) add("shop_key = ?", filters.shopKey);
         if (filters.projectGroup) add("project_group = ?", filters.projectGroup);
         if (filters.revenueSource) add("revenue_source = ?", filters.revenueSource);
@@ -433,7 +438,7 @@ export function createAnalyticsSummaryStore({ databaseUrl = "", partitionDir = "
       }
     }
     const source = [...memory.values()].flatMap((summary) => (table === "sku" ? summary.skuDay : summary.shopDay));
-    const filtered = source.filter((row) => matchesFilters(row, filters, scopes));
+    const filtered = source.filter((row) => (!allowedShops || allowedShops.has(row.shopKey)) && matchesFilters(row, filters, scopes));
     let rows = aggregateInMemory(filtered, fields);
     if (fields.includes("date")) rows.sort((left, right) => text(left.date).localeCompare(text(right.date)));
     else if (fields.length) rows.sort((left, right) => number(right.salesCny) - number(left.salesCny));

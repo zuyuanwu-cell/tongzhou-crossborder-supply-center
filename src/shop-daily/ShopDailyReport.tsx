@@ -535,6 +535,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
   const [orderLoading, setOrderLoading] = React.useState(false);
   const [orderError, setOrderError] = React.useState("");
   const [orderExporting, setOrderExporting] = React.useState(false);
+  const orderExportRef = React.useRef<AbortController | null>(null);
   const orderRequestRef = React.useRef<AbortController | null>(null);
 
   React.useEffect(() => {
@@ -560,6 +561,9 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
   const load = React.useCallback(async () => {
     requestRef.current?.abort();
     exportRef.current?.abort();
+    orderExportRef.current?.abort();
+    setOrderTarget(null);
+    setOrderPayload(null);
     setExpandedShop("");
     setDetail(null);
     setLoadedKey("");
@@ -725,9 +729,9 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
     setExporting(true);
     let allRows: ShopDailyRow[];
     try {
-      const result = inlineRows ? payload : await fetchShopDailyReport(reportFilters, controller.signal);
+      const result = await fetchShopDailyReport(reportFilters, controller.signal);
       if (controller.signal.aborted) return;
-      if (result.reportVersion !== payload.reportVersion) {
+      if (!result.reportVersion || result.reportVersion !== payload.reportVersion) {
         setError("日报已更新，请刷新后重新导出。");
         return;
       }
@@ -761,6 +765,8 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
     setOrderError("");
   }
 
+  React.useEffect(() => () => orderExportRef.current?.abort(), [orderSearch, orderTarget]);
+
   function closeOrderDrilldown() {
     orderRequestRef.current?.abort();
     setOrderTarget(null);
@@ -770,7 +776,9 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
   }
 
   async function exportOrderDetails() {
-    if (!orderTarget || orderExporting) return;
+    if (!orderTarget || orderExporting || !ready) return;
+    const controller = new AbortController();
+    orderExportRef.current = controller;
     setOrderExporting(true);
     setOrderError("");
     try {
@@ -786,7 +794,12 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
           search: orderSearch,
           page,
           pageSize: 200,
-        });
+        }, controller.signal);
+        if (controller.signal.aborted) return;
+        if (!result.scopeVersion || result.scopeVersion !== payload.scopeVersion) {
+          setOrderError("数据或权限已变更，请刷新日报后重新导出。");
+          return;
+        }
         allOrders.push(...result.orders);
         pageCount = result.pageCount;
         page += 1;
@@ -809,7 +822,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
       ]);
       downloadCsv(`店铺订单-${orderTarget.shopName}-${orderTarget.dateFrom}-${orderTarget.dateTo}.csv`, header, lines);
     } catch (requestError) {
-      setOrderError(requestError instanceof Error ? requestError.message : "订单导出失败");
+      if (!controller.signal.aborted) setOrderError(requestError instanceof Error ? requestError.message : "订单导出失败");
     } finally {
       setOrderExporting(false);
     }

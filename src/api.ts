@@ -7722,6 +7722,7 @@ export type ShopReviewOrder = {
 export type ShopDailyShopOption = { value: string; label: string; country: string; platform: string; projectGroup: string; standalone?: boolean };
 
 export type ShopDailyReportPayload = {
+  scopeVersion: string;
   reportVersion?: string;
   ok: boolean;
   generatedAt: string;
@@ -7817,6 +7818,7 @@ export type ShopDailyOrder = {
 };
 
 export type ShopDailyOrderDrilldownPayload = {
+  scopeVersion: string;
   ok: boolean;
   generatedAt: string;
   dataVersion: string;

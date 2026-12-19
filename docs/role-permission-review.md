@@ -106,3 +106,7 @@ flowchart LR
 GET /api/permission-risks 可使用 view=audit 或 view=assessment。POST /api/permission-governance 重新计算风险并校验记录标识、上次版本、角色和意见。账号配置、关联店铺或风险内容变化可能产生新记录。服务端从登录会话获取处理人，不采信客户端操作者。仅治理写入使用缓存目录 permission-governance.json，单 API 进程下临时文件原子替换，首次保存时创建。上线前应将该文件纳入备份范围。
 
 scripts/permission-governance-test.mjs 和 scripts/user-roles-api-test.mjs 覆盖访问限制、交接清单、回避、过期和重复提交、只读评估、治理历史和损坏文件保护。原有账号编辑流程先验证仓库范围，再修改个人例外，避免失败时保留未保存的内存变更。
+
+## 第六阶段增量 · 启用前验证
+
+[经营分析、店铺日报与导出隔离验证报告](./daily-isolation-verification.md) 记录测试矩阵、实际可见变化和未覆盖边界。新回归入口为 scripts/daily-isolation-test.mjs，可附加 --csv 在临时构建目录验证真实下载。业务授权仍采用现有模型，项目试算不进入鉴权。
