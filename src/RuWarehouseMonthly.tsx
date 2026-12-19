@@ -89,6 +89,10 @@ export function RuWarehouseMonthly() {
     finally { busy.current=false; setWriting(false); }
   }
   const data=report?.month===month?report:null;
+  const syncing=(w:MonthWarehouse)=>w.state==="pending" || w.state==="running" || (w.needsSync && !message);
+  const updating=data?.own.filter(syncing)??[];
+  const uncovered=data?.own.filter(w=>!w.complete && !syncing(w))??[];
+  const previous=data?.own.filter(w=>w.stale && w.complete && !syncing(w))??[];
   const selected=form?.customer;
   const linked=Boolean(selected?.syncStarts && selected.syncStarts<=month);
   const title=form?.kind==="orders" && linked?"核定实发单量":form?.kind==="bind" && selected?.bound?"更换授权密钥":form?titles[form.kind]:"";
@@ -110,8 +114,9 @@ export function RuWarehouseMonthly() {
         <article><span>客户仓储费已收款</span><strong>{data.customers.length?data.paid+" / "+data.customers.length:"—"}</strong>
           <small>{data.customers.length?"按财务确认记录统计":"本月无客户仓需要确认"}</small></article>
       </div>
-      {data.own.some(w=>!w.complete) && <p className="ru-warning">{data.own.filter(w=>!w.complete).map(w=>w.name).join("、")} 尚未覆盖整段出库日期。可通过「重新核对自营仓」按月补取订单和费用。</p>}
-      {data.own.some(w=>w.stale && w.complete) && <p className="ru-warning">{data.own.filter(w=>w.stale && w.complete).map(w=>w.name+"（"+(w.asOf?localTime(w.asOf):"时间待核")+"）").join("、")} 本次同步异常，已沿用上次成功数据。</p>}
+      {updating.length>0 && <p role="status" className="ru-progress">{updating.map(w=>w.name).join("、")} 正在核对费用。仓储费按账单显示，订单操作费在该仓全部订单核对完后自动更新。无需重复提交。</p>}
+      {uncovered.length>0 && <p className="ru-warning">{uncovered.map(w=>w.name).join("、")} 尚未覆盖整段出库日期。{data.permissions.manage?(updating.length?"请等当前任务结束后重新核对。":"可通过「重新核对自营仓」按月补取订单和费用。"):"请联系月结管理人员补取订单和费用。"}</p>}
+      {previous.length>0 && <p className="ru-warning">{previous.map(w=>w.name+"（"+(w.asOf?localTime(w.asOf):"时间待核")+"）").join("、")} 本次同步异常，已沿用上次成功数据。</p>}
       <WarehouseBreakdown key={month} own={data.own} customers={data.customers} month={month} manage={data.permissions.manage} onSync={()=>open("self")}/>
       <section className="ru-sheet">
         <header><div><h3>客户仓单量与收款</h3><p>每天 05:00 更新实发单量，月初前三天复核上月。客户仓数据仅用于月结。</p></div>

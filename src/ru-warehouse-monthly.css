@@ -39,6 +39,7 @@
 .ru-month .ru-state.paid{background:#ddf5eb;color:#09654e}
 .ru-month .ru-state.unpaid,.ru-month .ru-warning{background:#fff2de;color:#92490c}
 .ru-month .ru-warning{padding:10px 15px;border-radius:7px}
+.ru-month .ru-progress{margin:0;padding:10px 15px;border-radius:7px;background:#eaf3ff;color:#184f96;line-height:1.6}
 .ru-month dialog{margin:auto;border:none;border-radius:14px;width:min(440px,94vw);max-height:90dvh;box-sizing:border-box;overflow:auto;padding:24px;color:#162f51;box-shadow:0 12px 80px #12264044}
 .ru-month dialog::backdrop{background:#122e5159}
 .ru-month form,.ru-month label{display:grid;gap:12px}
