@@ -1,3 +1,4 @@
+import { configuredCorsOrigin } from "./http-response.js";
 import { hasPermission, normalizeDataScopes } from "./access-control.js";
 import { productLaunchMeta } from "./product-launch.js";
 
@@ -63,7 +64,7 @@ function presentMeta(meta, workflowV2) {
 function sendJson(res, status, payload) {
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
-    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Origin": configuredCorsOrigin(),
     "Access-Control-Allow-Methods": "GET,POST,PATCH,OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type,Authorization",
     "Cache-Control": "no-store",

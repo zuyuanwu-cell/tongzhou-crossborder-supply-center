@@ -1,86 +1,18 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
-import { fetch } from "undici";
-import { randomUUID } from "node:crypto";
 import { shopDirectoryKey } from "../server/shop-directory.js";
 import { createAnalyticsSummaryStore } from "../server/analytics-summary-store.js";
 
-const cacheDir = mkdtempSync(join(tmpdir(), "tongzhou-isolation-"));
-const port = 19787 + Math.floor(Math.random() * 1000);
-const baseUrl = `http://127.0.0.1:${port}`;
-const accessCode = randomUUID();
-let child = null;
-
-function startServer() {
-  child = spawn(process.execPath, ["server/server.js"], {
-    cwd: process.cwd(),
-    env: {
-      PATH: process.env.PATH,
-      AUTO_SYNC_INTERVAL_MS: "0",
-      PERFORMANCE_FX_AUTO_SYNC: "false",
-      API_PORT: String(port),
-      CACHE_DIR: cacheDir,
-      INTERNAL_ACCESS_CODE: accessCode,
-      AUTH_SESSION_SECRET: randomUUID(),
-      NODE_ENV: "development",
-      SKIP_ENV_FILE: "true",
-      JIANYUN_API_KEY: "",
-      SYNC_SCHEDULER_ENABLED: "false",
-      BACKGROUND_JOBS_ENABLED: "false",
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-}
-
-async function waitForServer() {
-  const startedAt = Date.now();
-  while (Date.now() - startedAt < 20_000) {
-    if (child?.exitCode !== null) throw new Error("Role API test server exited before becoming ready.");
-    try {
-      const response = await fetch(`${baseUrl}/api/health`);
-      if (response.ok) return;
-    } catch {
-      // Server is still starting.
-    }
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  throw new Error("Role API test server did not become ready in time.");
-}
-
-async function stopServer() {
-  if (!child || child.exitCode !== null) return;
-  child.kill();
-  await new Promise((resolve) => {
-    const timeout = setTimeout(resolve, 3000);
-    child.once("exit", () => {
-      clearTimeout(timeout);
-      resolve();
-    });
-  });
-}
-
-async function jsonRequest(path, { token = "", method = "GET", body } = {}) {
-  const response = await fetch(`${baseUrl}${path}`, {
-    method,
-    headers: {
-      ...(body ? { "Content-Type": "application/json" } : {}),
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-  });
-  const payload = await response.json();
-  return { response, payload };
-}
+import { isolatedPermissionServer } from "./isolated-permission-server.mjs";
+const { admin, cacheDir, password, baseUrl, startServer, waitForServer, stopServer, account, call } =
+  isolatedPermissionServer();
 
 const date = "2026-08-28",
   range = "?dateFrom=" + date + "&dateTo=" + date;
 const root = "/api/shop-daily-report";
 const daily = root + range;
-const admin = accessCode;
-const password = randomUUID();
 const base = ["performance_analysis", "performance_revenue"];
 const orders = ["North", "South"].map((shopName, i) => ({
   providerId: "sea_wms",
@@ -116,32 +48,6 @@ orders.push(
     shippedAt: mixedDate + " 10:00:00",
   })),
 );
-async function call(token, path, method = "GET", body, status = 200) {
-  const { response, payload } = await jsonRequest(path, { token, method, body });
-  assert.ok(
-    (path === "/api/users" && status === 201 && response.status === 202) || response.status === status,
-    response.status + " " + method + " " + path + " " + (payload.message || ""),
-  );
-  return payload;
-}
-async function account(username, permissions, dataScopes = {}) {
-  const { role } = await call(
-    admin,
-    "/api/roles",
-    "POST",
-    { name: "测试" + username, type: "direct", permissions },
-    201,
-  );
-  const credentials = { username, password };
-  const { user } = await call(
-    admin,
-    "/api/users",
-    "POST",
-    { ...credentials, displayName: username, role: "direct", roleId: role.id, dataScopes },
-    201,
-  );
-  return { id: user.id, token: (await call("", "/api/login", "POST", credentials)).token };
-}
 try {
   writeFileSync(
     join(cacheDir, "orders-sync.json"),

@@ -1,3 +1,4 @@
+import { configuredCorsOrigin } from "./http-response.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 
 const ENDPOINT = "/api/integrations/jiandaoyun/domestic-inventory/inbound";
@@ -46,7 +47,7 @@ function sendJson(res, status, payload) {
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
-    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Origin": configuredCorsOrigin(),
     "Access-Control-Allow-Methods": "POST,OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type,Authorization",
   });

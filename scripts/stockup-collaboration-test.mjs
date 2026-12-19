@@ -1,3 +1,4 @@
+import { createStockupCollaborationApi } from "../server/stockup-collaboration-api.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -58,6 +59,22 @@ try {
 
   const taskResult = service.createTask({ requestId: created.requestId, lineId: accepted.lines[0].id, plannedQty: 60, supplierName: "测试供应商" }, context);
   assert.equal(taskResult.task.plannedQty, 60);
+  async function taskSupplier(rolePermissions, deny = []) {
+    const user = { role: "direct", rolePermissions, permissionOverrides: { deny } };
+    const handler = createStockupCollaborationApi({ service, getAuth: () => ({ role: user.role, user }) });
+    let payload;
+    await handler({ method: "GET" }, {
+      writeHead(status) { assert.equal(status, 200); },
+      end(body) { payload = JSON.parse(body); },
+    }, new URL("http://localhost/api/stockup/collaboration/tasks"));
+    return payload.tasks.find((task) => task.id === taskResult.task.id).supplierName;
+  }
+  for (const action of ["stockup_execution_update", "stockup_execution_manage"]) {
+    assert.equal(await taskSupplier([action]), "测试供应商");
+    assert.equal(await taskSupplier([action], ["stockup_supplier_view"]), "供应方（已脱敏）");
+  }
+  assert.equal(await taskSupplier(["stockup_request_view_all"]), "供应方（已脱敏）");
+  assert.equal(await taskSupplier(["stockup_request_view_all", "stockup_supplier_view"]), "测试供应商");
   const updatedTask = service.updateTask(taskResult.task.id, { version: taskResult.task.version, orderedQty: 60, completedQty: 40, status: "in_progress" }, context).task;
   assert.equal(updatedTask.completedQty, 40);
   assert.equal(service.getRequest(created.requestId, context).status, "in_progress");

@@ -41,7 +41,7 @@ import { initInventoryLedgerStore } from "./inventory-ledger-db.js";
 import { buildInventoryDailyLedger, inventoryMovementsFromDailyLedger } from "./inventory-daily-ledger.js";
 import { buildMovementComparison, resolveMovementComparisonRanges } from "./movement-comparison.js";
 import { addBusinessDays, dateKeyInTimezone as formatDateKeyInTimezone } from "./date-time.js";
-import { corsHeaders, encodeJsonResponseAsync } from "./http-response.js";
+import { configuredCorsOrigin, corsHeaders, encodeJsonResponseAsync } from "./http-response.js";
 import { createRequestTiming } from "./request-timing.js";
 import { flushAllPersistSchedulers, persistSchedulerStatus, setPersistBlockReporter } from "./sqljs-persist-scheduler.js";
 import { buildStockupPayload } from "./stockup-center.js";
@@ -335,7 +335,7 @@ const orderSyncTimeoutMs = Number(process.env.ORDER_SYNC_TIMEOUT_MS || 45 * 1000
 const orderSyncChunkDays = Math.max(1, Math.min(30, Number(process.env.ORDER_SYNC_CHUNK_DAYS || 7)));
 const inventorySnapshotTimezone = process.env.INVENTORY_SNAPSHOT_TIMEZONE || "Asia/Shanghai";
 const movementHistoryTimezone = process.env.MOVEMENT_HISTORY_TIMEZONE || inventorySnapshotTimezone;
-const corsAllowedOrigin = String(process.env.CORS_ALLOWED_ORIGIN || "https://gyl.tongzhoukuajing.com").trim();
+const corsAllowedOrigin = configuredCorsOrigin();
 let cachedProducts = loadProductCache() || buildProductPayload(sampleProductBaseRecords, sampleCatalogRecords, "sample");
 let cachedWarehouseSync = loadJsonCache(warehouseCachePath) || { syncedAt: "", products: [], inventory: [], results: [] };
 let cachedInventorySnapshots = loadJsonCache(inventorySnapshotCachePath) || { updatedAt: "", lastSnapshotAt: "", snapshots: [] };
@@ -3220,7 +3220,8 @@ function sanitizeWarehouse(connection) {
       connection.credentials?.clientSecret ||
       connection.credentials?.token,
   );
-  const { credentials, ...safeConnection } = connection;
+  // Omit credential fields even if an imported connection stored them at the top level.
+  const { credentials, apiKey, apiSecret, appKey, appSecret, clientId, clientSecret, token, accessToken, refreshToken, password, ...safeConnection } = connection;
   return {
     ...safeConnection,
     status: normalizeWarehouseConnectionStatus(safeConnection.status, hasCredentials),
@@ -13924,7 +13925,8 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (url.pathname === "/api/warehouses/export" && req.method === "GET") {
-      if (!canManageModule(getAuth(req), "warehouses")) {
+      const auth = getAuth(req);
+      if (!canManageModule(auth, "warehouses")) {
         sendJson(res, 401, { ok: false, message: "导出仓库配置需要内部登录。" });
         return;
       }
@@ -13934,7 +13936,7 @@ const server = http.createServer(async (req, res) => {
         version: 2,
         exportedAt: new Date().toISOString(),
         credentialsIncluded: false,
-        warehouses: warehouseConnections.map(warehouseExportMetadata),
+        warehouses: scopeMovementSources({ connections: warehouseConnections }, auth.user).connections.map(warehouseExportMetadata),
       });
       return;
     }
@@ -15141,7 +15143,7 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, {
         "Content-Type": "text/csv; charset=utf-8",
         "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(`shop-directory-${new Date().toISOString().slice(0, 10)}.csv`)}`,
-        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Origin": corsAllowedOrigin,
       });
       res.end(csv);
       return;

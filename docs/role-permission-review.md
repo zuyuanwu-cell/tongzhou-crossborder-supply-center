@@ -110,3 +110,7 @@ scripts/permission-governance-test.mjs 和 scripts/user-roles-api-test.mjs 覆�
 ## 第六阶段增量 · 启用前验证
 
 [经营分析、店铺日报与导出隔离验证报告](./daily-isolation-verification.md) 记录测试矩阵、实际可见变化和未覆盖边界。新回归入口为 scripts/daily-isolation-test.mjs，可附加 --csv 在临时构建目录验证真实下载。业务授权仍采用现有模型，项目试算不进入鉴权。
+
+## 第七阶段增量 · 业务权限一致性
+
+[七个重点模块验证报告](./business-permission-verification.md) 记录仓库配置范围、供应商实名、跨域来源调整和待验收项。运行 scripts/business-permissions-test.mjs 可复测多账号接口和导出，附加 --ui 可检查构建后的菜单。保留现有授权数据，项目试算仍未启用。
