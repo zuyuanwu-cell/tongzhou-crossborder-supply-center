@@ -8398,6 +8398,7 @@ export function handleRisk(item:RiskItem,status:string,note:string,checked:strin
 
 export type PartnerDraft = {
  name:string; kind:string; role:"warehouse"|"distributor"; owner:string; leader:string; contact:string; note:string;
+ projectGroups:string[]; shopKeys:string[];
  start:string; end:string; members:string[]; warehouseIds:string[]; countries:string[]; skus:string[]; denied:string[];
 };
 export type Partner = Omit<PartnerDraft,"countries"|"warehouseIds"|"skus"> & {
@@ -8406,6 +8407,8 @@ export type Partner = Omit<PartnerDraft,"countries"|"warehouseIds"|"skus"> & {
 };
 export type Partners = {
  admin:boolean; actor:string; today:string; revision:number;orgs:Partner[];
+ projectGroups:string[];
+ shops:{key:string;displayName:string;country:string;platform:string;projectGroup:string}[];
  warehouses:{id:string;name:string}[];
  people:{id:string;label:string;username:string;role:string;disabled:boolean;blocked:boolean;orgId:string;lastLogin?:string}[];
  events:{orgId:string;by:string;at:string;action:string;reason:string;member:string;before:Partner|null;after:Partner}[];

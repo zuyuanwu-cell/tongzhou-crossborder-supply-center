@@ -71,6 +71,8 @@ export function externalOrganizations(cacheDir, now = Date.now) {
       )
         throw Error();
       for (const key of ["warehouseIds", "countries", "skus"]) list(org.scopes[key]);
+      list(org.shopKeys ?? []);
+      list(org.projectGroups ?? []);
       date(org.start);
       date(org.end);
       for (const id of org.members) {
@@ -101,10 +103,16 @@ export function externalOrganizations(cacheDir, now = Date.now) {
         allow: (overrides.allow || []).filter((k) => !org.denied.includes(k)),
         deny: [...new Set([...(overrides.deny || []), ...org.denied])],
       },
-      externalOrg: { name: org.name, leader: org.leader === user.id, end: org.end },
+      externalOrg: {
+        name: org.name,
+        leader: org.leader === user.id,
+        end: org.end,
+        shopKeys: org.shopKeys || [],
+        projectGroups: org.projectGroups || [],
+      },
     };
   }
-  function run(auth, users, warehouses, command) {
+  function run(auth, users, warehouses, command, directory = {}) {
     if (!data) fail("外部组织配置异常，请管理员核对备份。", 503);
     const actor = auth?.user?.id === "legacy-internal" ? "system" : auth?.user?.id;
     const admin = auth?.role === "admin" && hasPermission(auth, "users");
@@ -163,6 +171,16 @@ export function externalOrganizations(cacheDir, now = Date.now) {
           warehouseIds: list(d.warehouseIds),
         });
         if (scopes.warehouseIds.some((k) => !warehouses.some((w) => w.id === k))) fail("请选择有效仓库。");
+        const shopKeys = list(d.shopKeys === undefined ? org.shopKeys || [] : d.shopKeys);
+        const projectGroups = list(d.projectGroups === undefined ? org.projectGroups || [] : d.projectGroups);
+        const shops = new Map((directory.shops || []).map((shop) => [shop.key, shop]));
+        for (const key of shopKeys) {
+          const shop = shops.get(key);
+          if (!shop || (projectGroups.length && !projectGroups.includes(shop.projectGroup)))
+            fail("店铺已失效或不属于所选项目组，请核对授权范围。");
+        }
+        if (projectGroups.some((group) => !directory.projectGroups?.includes(group)))
+          fail("项目组已失效，请核对授权范围。");
         const denied = list(d.denied);
         if (denied.some((k) => !PERMISSION_KEYS.includes(k))) fail("权限项无效。");
         const name = field(d.name);
@@ -181,6 +199,8 @@ export function externalOrganizations(cacheDir, now = Date.now) {
           owner,
           members,
           denied,
+          shopKeys,
+          projectGroups,
           scopes,
         });
         if (members.some((m) => !intersect(accounts.get(m), org)))
@@ -265,6 +285,16 @@ export function externalOrganizations(cacheDir, now = Date.now) {
       orgs,
       people,
       events: admin ? data.events.slice(0, 100) : [],
+      projectGroups: admin ? directory.projectGroups || [] : [],
+      shops: admin
+        ? (directory.shops || []).map(({ key, displayName, country, platform, projectGroup }) => ({
+            key,
+            displayName,
+            country,
+            platform,
+            projectGroup,
+          }))
+        : [],
       warehouses: admin ? warehouses.map(({ id, name }) => ({ id, name })) : [],
     };
   }

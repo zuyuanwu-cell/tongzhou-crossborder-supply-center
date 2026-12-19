@@ -111,7 +111,7 @@ import { createMiaoshouRuleSchedule } from "./miaoshou-rule-schedule.js";
 import { createCollectorReleases } from "./collector-releases.js";
 import { createAnalyticsSummaryStore, SUMMARY_GROUPS } from "./analytics-summary-store.js";
 import { createExchangeRateSyncService } from "./exchange-rate-sync.js";
-import { applyShopDirectoryProfile, buildShopDirectory, normalizeShopDirectorySettings, normalizeShopUrl, resolveShopScope } from "./shop-directory.js";
+import { applyShopDirectoryProfile, buildShopDirectory, normalizeShopDirectorySettings, normalizeShopUrl, resolveShopScope, hasPartnerShopLimit, shopDirectoryKey } from "./shop-directory.js";
 import { containsQuestionMarkEncodingDamage, decodeShopDirectoryCsv, parseShopDirectoryCsv } from "./shop-directory-file.js";
 import { buildDashboardMarketSnapshot, buildWarehouseDataState, summarizeDataHealth, createDashboardRollup, compactDashboard } from "./dashboard-summary.js";
 import { replaceWarehouseOrderRows, selectWarehouseOrderSnapshot } from "./order-cache-policy.js";
@@ -875,6 +875,8 @@ function derivedResponseKey(kind, auth = directAuth) {
   return JSON.stringify({
     kind,
     revision: derivedDataRevision,
+    partnerShops: hasPartnerShopLimit(user)
+      ? [user.id, user.externalOrg.shopKeys, user.externalOrg.projectGroups, cachedOrderAnalysisSettings.updatedAt] : undefined,
     businessDay: kind === "dashboard" ? dateKeyInTimezone(new Date(), inventorySnapshotTimezone) : kind.startsWith("movement") ? dateKeyInTimezone(new Date(), movementHistoryTimezone) : undefined,
     role: accessUser.role || auth.role || "anonymous",
     permissions: [...(accessUser.permissions || [])].sort(),
@@ -5471,6 +5473,12 @@ function filterProductPayload(payload, auth) {
     orders: { orders: [], results: [] },
     connections: warehouseConnections,
   }, user);
+  if (user.externalOrg && dataScopes.warehouseIds.length) {
+    scopedSources.products.catalog = scopedSources.products.catalog.map(product => ({
+      ...product, stockQty: 0, lockedQty: 0, inTransitQty: 0, warehouseTotalQty: 0,
+      warehouseBreakdown: [], warehouseSyncedAt: "",
+    }));
+  }
   const mergedPayload = mergeWarehouseDataIntoProducts(scopedSources.products, scopedSources.warehouse);
   const partnerCatalogOnly = auth.role === "guest" || auth.role === "distributor";
   const catalog = (mergedPayload.catalog || [])
@@ -5604,6 +5612,25 @@ function productResponsePayload(payload, auth, mode = "list") {
 const movementInstance = randomBytes(16).toString("hex");
 const movementReads = new Map();
 let movementQueue = Promise.resolve();
+// Reuse the directory while the inputs are unchanged, never cache per-user decisions here.
+const partnerDirectoryCache = new WeakMap();
+function partnerDirectory() {
+  const orders = cachedOrdersSync.orders || [];
+  const cached = partnerDirectoryCache.get(orders);
+  if (cached?.settings === cachedOrderAnalysisSettings) return cached.directory;
+  const directory = shopDirectoryForOrders(orders);
+  partnerDirectoryCache.set(orders, { settings: cachedOrderAnalysisSettings, directory });
+  return directory;
+}
+
+function partnerOrders(user) {
+  if (!hasPartnerShopLimit(user)) return cachedOrdersSync;
+  const orders = cachedOrdersSync.orders || [];
+  const directory = partnerDirectory();
+  const { visibleShopKeys } = resolveShopScope({ user, directory });
+  return { ...cachedOrdersSync, orders: orders.filter(order => visibleShopKeys.has(shopDirectoryKey(order))), results: [] };
+}
+
 function readMovement(auth) {
   const key = derivedResponseKey("movement", auth);
   const cached = cachedDerivedResponse(key);
@@ -5625,7 +5652,7 @@ function movementResponsePayload(auth = directAuth, options = {}) {
   const filteredSources = excludeMovementWarehouses({
     products: cachedProducts,
     warehouse: cachedWarehouseSync,
-    orders: cachedOrdersSync,
+    orders: partnerOrders(user),
     connections: warehouseConnections,
   }, applyStockupExclusions ? stockupExcludedWarehouseIds() : []);
   // Filter warehouse rows before summing them into the catalog. A warehouse-scoped
@@ -5753,7 +5780,7 @@ function finishMovementResponse({ scoped, user, applyStockupExclusions, cacheKey
 
 function dashboardSources(auth) {
   return scopeMovementSources({
-    products: cachedProducts, warehouse: cachedWarehouseSync, orders: cachedOrdersSync, connections: warehouseConnections,
+    products: cachedProducts, warehouse: cachedWarehouseSync, orders: partnerOrders(auth.user), connections: warehouseConnections,
   }, auth.user || directAuth.user);
 }
 
@@ -5969,10 +5996,18 @@ function rejectShopTransfers(res, directory, scope, changes) {
   const managed = new Set(scope.leaderGroups);
   const current = new Map(directory.shops.map((shop) => [shop.key, shop.projectGroup]));
   const denied = changes.filter(({ key, projectGroup }) =>
-    !managed.has(current.get(key)) || (projectGroup !== undefined && !managed.has(projectGroup)));
+    (scope.visibleShopKeys && !scope.visibleShopKeys.has(key)) || !managed.has(current.get(key)) || (projectGroup !== undefined && !managed.has(projectGroup)));
   if (!denied.length) return false;
   sendJson(res, 403, { ok: false, message: `有 ${denied.length} 个店铺的原项目组或目标项目组不在您的管理范围内，未写入任何数据。` });
   return true;
+}
+
+// Directory statistics span all SKUs and warehouses, including rows outside a partner's contract.
+function projectPartnerShop(shop, user) {
+  if (!user?.externalOrg) return shop;
+  const { key, rawName, displayName, alias, platform, country, projectGroup } = shop;
+  return { key, rawName, displayName, alias, platform, country, projectGroup,
+    warehouseIds: [], ownerId: "", ownerName: "", viewerIds: [], viewerNames: [] };
 }
 
 function publicShopDirectory(directory, auth = directAuth) {
@@ -5984,11 +6019,11 @@ function publicShopDirectory(directory, auth = directAuth) {
     : (directory.shops || []).filter((shop) => shopScope.visibleShopKeys.has(shop.key));
   const visibleGroups = new Set(visibleShops.map((shop) => shop.projectGroup).filter(Boolean));
   return {
-    shops: visibleShops,
+    shops: visibleShops.map(shop => projectPartnerShop(shop, user)),
     projectGroups: canManageAll
       ? directory.projectGroups || []
       : (directory.projectGroups || []).filter((group) => visibleGroups.has(group)),
-    projectGroupTeams: (directory.projectGroupTeams || []).filter((team) => canManageAll || visibleGroups.has(team.name)).map((team) => ({
+    projectGroupTeams: user.externalOrg ? [] : (directory.projectGroupTeams || []).filter((team) => canManageAll || visibleGroups.has(team.name)).map((team) => ({
       name: team.name,
       leaderIds: team.leaderIds || [],
       memberIds: team.memberIds || [],
@@ -5996,7 +6031,7 @@ function publicShopDirectory(directory, auth = directAuth) {
       updatedAt: team.updatedAt || "",
       updatedBy: team.updatedBy || "",
     })),
-    miaoshouShopCount: directory.miaoshouShopCount || 0,
+    miaoshouShopCount: user.externalOrg ? 0 : directory.miaoshouShopCount || 0,
     matchedShopCount: visibleShops.filter((shop) => shop.miaoshouMatched).length,
     unmatchedShopCount: visibleShops.filter((shop) => !shop.miaoshouMatched).length,
     ownerCount: new Set(visibleShops.map((shop) => shop.ownerId).filter(Boolean)).size,
@@ -7534,6 +7569,7 @@ async function buildOrderAnalysisResponse(params = {}, auth = directAuth) {
     onlyRussia,
     scope,
     role: accessUser.role || auth.role || "anonymous",
+    actor: user.id,
     permissions: [...(accessUser.permissions || [])].sort(),
     scopes: scopesWithShops,
   });
@@ -7577,7 +7613,7 @@ async function buildOrderAnalysisResponse(params = {}, auth = directAuth) {
     ...(queryResult.payload?.options?.projectGroups || []).map((option) => option.value),
   ]));
   const seaThreeWarehouseIds = scope === "shenniu" ? selectSeaThreeWarehouseIds(warehouseConnections) : new Set();
-  const relevantConnections = warehouseConnections.filter((connection) => {
+  const relevantConnections = scopeMovementSources({connections: warehouseConnections}, user).connections.filter((connection) => {
     if (scope === "russia") return connection.providerId === "yunwms_ru";
     if (scope === "shenniu") return seaThreeWarehouseIds.has(connection.id);
     return true;
@@ -13057,7 +13093,9 @@ const server = http.createServer(async (req, res) => {
       const command = req.method === "POST" ? await parseRequestBody(req, 128 * 1024) : undefined;
       const auth = getAuth(req);
       res.setHeader("Cache-Control", "no-store");
-      const result = partners.run(auth, cachedUsers.users, warehouseConnections, command);
+      const directory = auth.role === "admin" && hasPermission(auth, "users")
+        ? partnerDirectory() : {};
+      const result = partners.run(auth, cachedUsers.users, warehouseConnections, command, directory);
       if (result.admin) {
         const logins = new Map();
         for (const entry of cachedActionLog.entries || []) {
@@ -13960,6 +13998,13 @@ const server = http.createServer(async (req, res) => {
     "Access-Control-Allow-Origin": corsAllowedOrigin,
       });
       res.end(csv);
+      return;
+    }
+
+    // Historical aggregates have no shop key. Never return a whole-warehouse total for a scoped partner.
+    if ((url.pathname === "/api/movement-history" || url.pathname.startsWith("/api/movement-history/"))
+        && hasPartnerShopLimit(getAuth(req).user)) {
+      sendJson(res, 403, { ok: false, message: "历史动销未按店铺拆分，当前合作范围无法查看或导出。" });
       return;
     }
 
@@ -15135,7 +15180,10 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const body = await parseRequestBody(req);
-      if (settingsAtStart !== cachedOrderAnalysisSettings || (canManageAll && !hasPermission(getAuth(req), "performance_manage")) || !getAuth(req).user) {
+      const freshAuth = getAuth(req);
+      if (settingsAtStart !== cachedOrderAnalysisSettings || !freshAuth.user ||
+          (canManageAll && !hasPermission(freshAuth, "performance_manage")) ||
+          JSON.stringify(auth.user?.externalOrg) !== JSON.stringify(freshAuth.user.externalOrg)) {
         sendJson(res, 409, { ok: false, message: "店铺归属或登录状态已变化，请刷新后重试。" });
         return;
       }
@@ -15299,7 +15347,7 @@ const server = http.createServer(async (req, res) => {
         ? directory.shops
         : directory.shops.filter((shop) => shopScope.visibleShopKeys.has(shop.key));
       const headers = ["店铺ID", "店铺 / WMS 原名", "平台", "国家", "负责人ID", "负责人姓名", "可查看用户ID", "可查看用户姓名", "主项目组", "店铺链接", "妙手店铺ID", "妙手别名", "订单行数", "最近订单"];
-      const rows = visibleShops.map((shop) => [
+      const rows = visibleShops.map(shop => projectPartnerShop(shop, auth.user)).map((shop) => [
         shop.key,
         shop.rawName,
         shop.platform || "",
@@ -15312,7 +15360,7 @@ const server = http.createServer(async (req, res) => {
         shop.shopUrl || "",
         shop.miaoshouShopId || "",
         shop.miaoshouAlias || "",
-        shop.orderLines || 0,
+        auth.user?.externalOrg ? "" : shop.orderLines || 0,
         shop.latestOrderAt || "",
       ]);
       const csv = `\uFEFF${[headers, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n")}`;
@@ -15370,7 +15418,10 @@ const server = http.createServer(async (req, res) => {
         });
         return;
       }
-      if (settingsAtStart !== cachedOrderAnalysisSettings || (canManageAll && !hasPermission(getAuth(req), "performance_manage")) || !getAuth(req).user) {
+      const freshAuth = getAuth(req);
+      if (settingsAtStart !== cachedOrderAnalysisSettings || !freshAuth.user ||
+          (canManageAll && !hasPermission(freshAuth, "performance_manage")) ||
+          JSON.stringify(auth.user?.externalOrg) !== JSON.stringify(freshAuth.user.externalOrg)) {
         sendJson(res, 409, { ok: false, message: "店铺归属或登录状态已变化，请刷新后重试。" });
         return;
       }

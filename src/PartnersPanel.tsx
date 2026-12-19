@@ -69,6 +69,7 @@ export function PartnersPanel({
 }) {
   const [data, set] = useState<Partners>();
   const [id, pick] = useState("");
+  const [shopSearch, searchShops] = useState("");
   const [draft, edit] = useState<PartnerDraft>();
   const [query, search] = useState("");
   const [accountQuery, filter] = useState("");
@@ -139,11 +140,12 @@ export function PartnersPanel({
   function begin(o?: Partner) {
     close();
     pick(o?.id || "");
+    searchShops("");
     country(o?.scopes.countries.join("，") || "");
     sku(o?.scopes.skus.join("，") || "");
     edit(
       o
-        ? { ...o, ...o.scopes }
+        ? { ...o, ...o.scopes, shopKeys: o.shopKeys || [], projectGroups: o.projectGroups || [] }
         : {
             name: "",
             kind: "仓储服务商",
@@ -159,6 +161,8 @@ export function PartnersPanel({
             countries: [],
             skus: [],
             warehouseIds: [],
+            projectGroups: [],
+            shopKeys: [],
           },
     );
   }
@@ -174,6 +178,16 @@ export function PartnersPanel({
         )}
       </section>
     );
+  const shopNames = new Map(
+    data.shops.map((s) => [
+      s.key,
+      [s.displayName, s.country, s.platform, s.projectGroup].filter(Boolean).join(" · "),
+    ]),
+  );
+  const eligible = data.shops.filter(
+    (s) => !draft?.projectGroups.length || draft.projectGroups.includes(s.projectGroup),
+  );
+  const visibleKeys = new Set(eligible.map((s) => s.key));
   const unbound = data.people.filter((p) => !p.orgId && ["warehouse", "distributor"].includes(p.role));
   const soon = data.orgs.filter((o) => o.state === "合作中" && o.days !== null && o.days <= 30);
   const pending = data.orgs.filter((o) => o.pending);
@@ -435,6 +449,64 @@ export function PartnersPanel({
                     </label>
                   ))}
                 </div>
+                <h4>
+                  项目组与店铺 · 已选 {draft.projectGroups.length} 组 / {draft.shopKeys.length} 店
+                </h4>
+                <p>
+                  只限制已有的店铺访问权。两项同时选择时取交集，留空沿用个人设置。仅选项目组时跟随店铺调组。
+                </p>
+                <div className="pt-options">
+                  {[...new Set([...draft.projectGroups, ...data.projectGroups])].map((g) => (
+                    <label key={g}>
+                      <input
+                        type="checkbox"
+                        checked={draft.projectGroups.includes(g)}
+                        onChange={() => edit({ ...draft, projectGroups: toggle(draft.projectGroups, g) })}
+                      />
+                      {g}
+                      {!data.projectGroups.includes(g) && "（已失效）"}
+                    </label>
+                  ))}
+                  {!data.projectGroups.length && "暂无项目组"}
+                </div>
+                <label>
+                  筛选店铺
+                  <input
+                    placeholder="店铺名称、国家、平台或项目组"
+                    value={shopSearch}
+                    onChange={(e) => searchShops(e.target.value)}
+                  />
+                </label>
+                <div className="pt-options">
+                  {[...new Set([...draft.shopKeys, ...visibleKeys])]
+                    .filter(
+                      (k) =>
+                        !visibleKeys.has(k) ||
+                        (shopNames.get(k) || k).toLowerCase().includes(shopSearch.trim().toLowerCase()),
+                    )
+                    .map((k) => (
+                      <label key={k}>
+                        <input
+                          type="checkbox"
+                          checked={draft.shopKeys.includes(k)}
+                          onChange={() => edit({ ...draft, shopKeys: toggle(draft.shopKeys, k) })}
+                        />
+                        {shopNames.get(k) || k}
+                        {!visibleKeys.has(k) && "（范围外，请核对）"}
+                      </label>
+                    ))}
+                  {!eligible.length && "暂无匹配项目组的店铺"}
+                </div>
+                {!!(draft.shopKeys.length || draft.projectGroups.length) && (
+                  <p className="pt-warn">
+                    历史动销按仓库汇总，限制店铺后将停止提供该历史数据及导出。商品、价格与库存仍按仓库、国家、SKU
+                    和功能权限管理。
+                  </p>
+                )}
+                {!!(
+                  (org?.shopKeys?.length && !draft.shopKeys.length) ||
+                  (org?.projectGroups?.length && !draft.projectGroups.length)
+                ) && <p className="pt-warn">已清空一项限制，保存后成员可见范围可能扩大。</p>}
                 <h4>全组禁用 · {draft.denied.length} 项</h4>
                 <div className="pt-options">
                   {catalog.map((p) => (
@@ -486,6 +558,10 @@ export function PartnersPanel({
                     <p>
                       国家　{org.scopes.countries.join("、") || "沿用个人设置"}　商品　
                       {org.scopes.skus.join("、") || "沿用个人设置"}
+                    </p>
+                    <p>项目组　{org.projectGroups?.join("、") || "沿用个人设置"}</p>
+                    <p>
+                      店铺　{org.shopKeys?.map((k) => shopNames.get(k) || k).join("、") || "沿用个人设置"}
                     </p>
                     <p>
                       禁用　

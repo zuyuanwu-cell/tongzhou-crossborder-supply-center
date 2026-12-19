@@ -39,6 +39,21 @@ try {
     { id: "wh2", country: "越南", name: "河内仓" },
   ];
   writeFileSync(file("warehouse-connections"), JSON.stringify(w));
+  writeFileSync(
+    file("orders-sync"),
+    JSON.stringify({
+      orders: [
+        {
+          shopName: "雅加达示例店",
+          platform: "TikTok",
+          country: "印尼",
+          warehouseId: "wh1",
+          projectGroup: "东南亚组",
+        },
+      ],
+      results: [],
+    }),
+  );
   startServer();
   await waitForServer();
   const reviewer = (
