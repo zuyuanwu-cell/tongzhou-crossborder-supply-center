@@ -1,9 +1,19 @@
+import { RiskDecision, GovernanceList } from "./Governance";
 import React, { useEffect, useState } from "react";
 import { permissionInbox, permissionRisks, type RiskReport } from "./api";
 import "./risk-center.css";
 
-const categories = ["全部", "审批", "冲突", "任职", "范围", "到期", "差异"];
-const captions = ["全部记录", "待我审批", "权限冲突", "任职变动", "店铺范围", "到期与复核", "逐店差异"];
+const categories = ["全部", "审批", "冲突", "任职", "范围", "到期", "差异", "交接"];
+const captions = [
+  "全部记录",
+  "待我审批",
+  "权限冲突",
+  "任职变动",
+  "店铺范围",
+  "到期与复核",
+  "逐店差异",
+  "交接清单",
+];
 const pageSize = 15;
 
 export function RiskTab({ active, open, revision }: { active: boolean; open: () => void; revision: number }) {
@@ -48,6 +58,9 @@ export function RiskCenter({
   revision: number;
   refresh: () => void;
 }) {
+  const [view, show] = useState<"risks" | "audit" | "assessment">("risks");
+  const [status, filter] = useState("");
+  const [notice, notify] = useState("");
   const [data, set] = useState<RiskReport>();
   const [err, error] = useState("");
   const [query, search] = useState("");
@@ -58,6 +71,7 @@ export function RiskCenter({
     set(undefined);
     error("");
     go(0);
+    if (view !== "risks") return;
     permissionRisks(c.signal)
       .then((r) => {
         if (!c.signal.aborted) set(r);
@@ -66,26 +80,51 @@ export function RiskCenter({
         if (!c.signal.aborted) error(e.message || "读取失败");
       });
     return () => c.abort();
-  }, [revision]);
+  }, [revision, view]);
   const term = query.trim().toLowerCase();
-  const items = (data?.items || []).filter(
-    (i) =>
-      !term ||
-      [i.title, i.member, i.project, i.detail, ...i.keys].some((s) => s?.toLowerCase().includes(term)),
-  );
+  const items = (data?.items || [])
+    .filter((i) => !status || status === (i.status || "未处理"))
+    .filter(
+      (i) =>
+        !term ||
+        [i.title, i.member, i.project, i.detail, ...i.keys].some((s) => s?.toLowerCase().includes(term)),
+    );
   const visible = category === "全部" ? items : items.filter((i) => i.kind === category);
   return (
     <section className="org-panel risk-panel">
       <div className="org-bar">
         <div>
           <h2>权限风险中心</h2>
-          <p>只读核查 · 不改变账号、权限或审批结果</p>
+          <p>核查与留痕 · 不改变账号、权限或审批结果</p>
         </div>
-        <button onClick={refresh} disabled={!data && !err}>
+        <button
+          onClick={() => {
+            notify("");
+            refresh();
+          }}
+          disabled={view === "risks" && !data && !err}
+        >
           重新核查
         </button>
       </div>
-      {err ? (
+      <div className="risk-filters">
+        {(["risks", "audit", "assessment"] as const).map((v, i) => (
+          <button
+            key={v}
+            onClick={() => {
+              show(v);
+              notify("");
+            }}
+            aria-pressed={view === v}
+          >
+            {["风险处理", "审计日志", "上线前评估"][i]}
+          </button>
+        ))}
+      </div>
+      {notice && <p role="status">{notice}</p>}
+      {view !== "risks" ? (
+        <GovernanceList key={view} view={view} revision={revision} />
+      ) : err ? (
         <p role="alert">{err}</p>
       ) : !data ? (
         <p role="status">正在核对任职和店铺配置…</p>
@@ -95,22 +134,37 @@ export function RiskCenter({
             <strong>站内待办 · {data.reminders}</strong>
             <span>
               待我审批 {data.items.filter((i) => i.kind === "审批").length}　敏感方案提醒{" "}
-              {data.items.filter((i) => i.kind === "到期").length}
+              {data.items.filter((i) => i.kind === "到期" && i.status !== "已复核").length}
             </span>
             <small>
               {new Date(data.at).toLocaleString("zh-CN")} · {data.shops} 家已配置店铺
             </small>
           </div>
-          <input
-            type="search"
-            aria-label="搜索风险记录"
-            placeholder="搜索员工、项目、店铺或命中原因"
-            value={query}
-            onChange={(e) => {
-              search(e.target.value);
-              go(0);
-            }}
-          />
+          <div className="risk-search">
+            <select
+              aria-label="按处理状态筛选"
+              value={status}
+              onChange={(e) => {
+                filter(e.target.value);
+                go(0);
+              }}
+            >
+              <option value="">所有处理状态</option>
+              {["未处理", "待整改", "已核实", "合理授权", "交接完成", "已复核", "待复核"].map((v) => (
+                <option key={v}>{v}</option>
+              ))}
+            </select>
+            <input
+              type="search"
+              aria-label="搜索风险记录"
+              placeholder="搜索员工、项目、店铺或命中原因"
+              value={query}
+              onChange={(e) => {
+                search(e.target.value);
+                go(0);
+              }}
+            />
+          </div>
           <div className="risk-filters">
             {categories.map((k, i) => (
               <button
@@ -134,7 +188,7 @@ export function RiskCenter({
             <p role="status">{term ? "没有符合搜索条件的记录。" : "本次核查未发现该范围内的记录。"}</p>
           )}
           {visible.slice(page * pageSize, (page + 1) * pageSize).map((r, i) => (
-            <article className="risk-line" key={[r.planId, r.userId, r.title, page, i].join("-")}>
+            <article className="risk-line" key={r.key || [r.planId, r.title, page, i].join("-")}>
               <span data-kind={r.kind}>{r.kind}</span>
               <div>
                 <strong>{r.title}</strong>
@@ -149,6 +203,13 @@ export function RiskCenter({
                   r.keys.length > 0 && <small>{r.keys.join("、")}</small>
                 )}
                 {r.expiresAt && <p>截止 {new Date(r.expiresAt).toLocaleString("zh-CN")}</p>}
+                <RiskDecision
+                  item={r}
+                  refresh={() => {
+                    notify("已保存，可在审计日志查看处理历史。");
+                    refresh();
+                  }}
+                />
               </div>
               {r.planId ? (
                 <button onClick={() => plan(r.planId!)}>{r.kind === "审批" ? "去审批" : "查看方案"}</button>

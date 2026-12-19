@@ -1,4 +1,4 @@
-import { permissionRisks } from "./permission-risks.js";
+import { governance, permissionChanges } from "./permission-governance.js";
 import { projectPermissions } from "./project-permissions.js";
 import { roleVersions, versionInput, saveVersion } from "./role-versions.js";
 import {previewRole, checkReviewedRole, inspectAccess} from "./access-review.js";
@@ -12908,7 +12908,9 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    if (url.pathname === "/api/permission-risks" && req.method === "GET") {
+    if ((url.pathname === "/api/permission-risks" && req.method === "GET") ||
+        (url.pathname === "/api/permission-governance" && req.method === "POST")) {
+      const command = req.method === "POST" ? await parseRequestBody(req, 8192) : undefined;
       const auth = getAuth(req);
       res.setHeader("Cache-Control", "no-store");
       if (!hasPermission(auth, "users")) {
@@ -12917,12 +12919,15 @@ const server = http.createServer(async (req, res) => {
       }
       const settings = cachedOrderAnalysisSettings;
       const org = organization({ cacheDir, users: cachedUsers.users, settings, teams: [] });
-      const brief = url.searchParams.get("brief") === "1";
+      const view = req.method === "GET" ? url.searchParams.get("view") : null;
+      const brief = req.method === "GET" && !view && url.searchParams.get("brief") === "1";
       const context = { cache: cachedUsers, org, settings, daily: shopDailyPermissions, now: Date.now() };
       const { plans } = projectPermissions({
-        ...context, cacheDir, manager: true, actorId: auth.user.id, inboxOnly: brief,
+        ...context, cacheDir, manager: true, actorId: auth.user.id, inboxOnly: brief || view === "audit",
       });
-      sendJson(res, 200, permissionRisks({ ...context, plans, brief }));
+      sendJson(res, 200, governance({
+        ...context, plans, brief, view, actor: auth.user, command, cacheDir, logs: cachedActionLog.entries,
+      }));
       return;
     }
 
@@ -13185,6 +13190,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
+      const priorAccess = publicAccessUser(user);
       const previousRoleId = user.roleId || BUILTIN_ROLE_IDS[user.role];
       user.roleId = nextRole.id;
       user.role = nextRole.type;
@@ -13198,6 +13204,7 @@ const server = http.createServer(async (req, res) => {
         userId: user.id,
         username: user.username,
         previousRoleId,
+        changes: permissionChanges(priorAccess, publicAccessUser(user)),
         roleId: nextRole.id,
         roleType: nextRole.type,
       });
@@ -13221,12 +13228,10 @@ const server = http.createServer(async (req, res) => {
       }
 
       const payload = await parseRequestBody(req);
+      const priorAccess = publicAccessUser(user);
       const hasExplicitPermissionOverrides = Object.prototype.hasOwnProperty.call(payload, "permissionOverrides")
         || Object.prototype.hasOwnProperty.call(payload, "allow")
         || Object.prototype.hasOwnProperty.call(payload, "deny");
-      if (hasExplicitPermissionOverrides) {
-        user.permissionOverrides = sanitizePermissionUpdate(user.role, payload.permissionOverrides || payload);
-      }
       if (Object.prototype.hasOwnProperty.call(payload, "dataScopes")) {
         const nextDataScopes = normalizeDataScopes(payload.dataScopes);
         const scopeError = warehouseAccountScopeError(user.role, nextDataScopes);
@@ -13236,6 +13241,9 @@ const server = http.createServer(async (req, res) => {
         }
         user.dataScopes = nextDataScopes;
       }
+      if (hasExplicitPermissionOverrides) {
+        user.permissionOverrides = sanitizePermissionUpdate(user.role, payload.permissionOverrides || payload);
+      }
       user.updatedAt = new Date().toISOString();
       cachedUsers.syncedAt = user.updatedAt;
       saveUsersCache();
@@ -13243,6 +13251,7 @@ const server = http.createServer(async (req, res) => {
         userId: user.id,
         username: user.username,
         role: user.role,
+        changes: permissionChanges(priorAccess, publicAccessUser(user)),
         permissionOverrides: user.permissionOverrides,
         dataScopes: user.dataScopes,
       });

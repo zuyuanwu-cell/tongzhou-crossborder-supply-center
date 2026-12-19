@@ -270,6 +270,26 @@ try {
   assert.equal(JSON.stringify(report.payload).includes("passwordHash"), false);
   assert.deepEqual((await jsonRequest("/api/permission-risks?brief=1", { token })).payload, { reminders: 0 });
   assert.equal(readFileSync(join(cacheDir, "users.json"), "utf8"), beforeRead);
+  const vacancy = report.payload.items.find((i) => i.title.includes("空缺"));
+  const record = (auth) =>
+    jsonRequest("/api/permission-governance", {
+      token: auth,
+      method: "POST",
+      body: { key: vacancy.key, version: vacancy.version, status: "待整改", note: "核对负责人" },
+    });
+  assert.equal((await record("")).response.status, 401);
+  assert.equal((await record(memberToken)).response.status, 403);
+  assert.equal((await record(token)).response.status, 200);
+  assert.equal((await record(token)).response.status, 409);
+  for (const view of ["audit", "assessment"]) {
+    const path = "/api/permission-risks?view=" + view;
+    assert.equal((await jsonRequest(path, { token: memberToken })).response.status, 403);
+    const res = await jsonRequest(path, { token });
+    assert.equal(res.response.status, 200);
+    assert.ok(Array.isArray(res.payload.entries));
+    if (view === "audit") assert.ok(res.payload.entries.some((e) => e.detail === "核对负责人"));
+  }
+  assert.equal(readFileSync(join(cacheDir, "users.json"), "utf8"), beforeRead);
   const assignedDelete = await jsonRequest(`/api/roles/${encodeURIComponent(roleId)}`, {
     token,
     method: "DELETE",

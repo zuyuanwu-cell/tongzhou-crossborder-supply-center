@@ -7,7 +7,16 @@ const names = { view: "查看日报", edit: "编辑日报", cost: "成本", prof
 const describe = (actions) => actions.map((a) => names[a]).join("、") || "无";
 
 // Only the management route calls this. No orders, remote directory calls or writes.
-export function permissionRisks({ cache, org, settings, daily, plans, now = Date.now(), brief = false }) {
+export function permissionRisks({
+  cache,
+  org,
+  settings,
+  daily,
+  plans,
+  now = Date.now(),
+  brief = false,
+  includeReminders = false,
+}) {
   const items = [];
   const accounts = new Map(cache.users.map((u) => [u.id, u]));
   const overlaps = new Map();
@@ -88,39 +97,8 @@ export function permissionRisks({ cache, org, settings, daily, plans, now = Date
     }
   }
   const reminders = items.filter((i) => i.kind === "到期" || i.kind === "审批").length;
-  if (brief) return { reminders };
-  const { shopAssignments, projectGroupTeams } = normalizeShopDirectorySettings(settings);
-  const shops = Object.entries(shopAssignments).map(([key, s]) => ({ key, ...s }));
-  // Candidate index only. Match the same identity fields as resolveShopScope and
-  // keep the original scope resolver as the final authority for each candidate.
-  const direct = new Map();
-  const teams = new Map();
-  const index = (map, token, shop) => {
-    if (!token) return;
-    if (!map.has(token)) map.set(token, []);
-    map.get(token).push(shop);
-  };
-  for (const shop of shops) {
-    for (const token of [shop.ownerId, shop.ownerName, ...shop.viewerIds, ...shop.viewerNames])
-      index(direct, token.toLowerCase(), shop);
-    index(teams, shop.projectGroup, shop);
-  }
-  function candidates(user) {
-    const matches = new Set();
-    for (const field of [user.id, user.username, user.displayName]) {
-      for (const shop of direct.get(
-        String(field || "")
-          .trim()
-          .toLowerCase(),
-      ) || [])
-        matches.add(shop);
-    }
-    const membership = resolveShopScope({ user, directory: { shops: [], projectGroupTeams } });
-    for (const group of membership.teams) {
-      for (const shop of teams.get(group) || []) matches.add(shop);
-    }
-    return { shops: [...matches], projectGroupTeams };
-  }
+  if (brief) return includeReminders ? { reminders, items } : { reminders };
+  const { shops, shopAssignments, candidates } = riskDirectory(settings);
   const groups = new Map();
   for (const n of org.nodes) {
     if (n.kind !== "project" || !["vacant", "active"].includes(n.status)) continue;
@@ -129,6 +107,8 @@ export function permissionRisks({ cache, org, settings, daily, plans, now = Date
         project: n.name,
         kind: "任职",
         title: "项目负责人空缺",
+        nodeId: n.id,
+        projectStamp: n.updatedAt,
         detail: "主负责人已失效，请在组织架构中核对接任人。",
         keys: [],
       });
@@ -139,6 +119,9 @@ export function permissionRisks({ cache, org, settings, daily, plans, now = Date
           project: n.name,
           kind: "任职",
           title: "项目保留失效任职",
+          nodeId: n.id,
+          projectStamp: n.updatedAt,
+          subjectId: id,
           userId: u?.id,
           member: u?.displayName || id,
           detail: "账号停用、缺失或身份变化，请核对组织成员名单。",
@@ -227,4 +210,40 @@ export function permissionRisks({ cache, org, settings, daily, plans, now = Date
     items.push(...grouped.values());
   }
   return { items, reminders, at: new Date(now).toISOString(), shops: shops.length };
+}
+
+export function riskDirectory(settings) {
+  const { shopAssignments, projectGroupTeams } = normalizeShopDirectorySettings(settings);
+  const shops = Object.entries(shopAssignments).map(([key, s]) => ({ key, ...s }));
+  // Candidate index only. Match the same identity fields as resolveShopScope and
+  // keep the original scope resolver as the final authority for each candidate.
+  const direct = new Map();
+  const teams = new Map();
+  const index = (map, token, shop) => {
+    if (!token) return;
+    if (!map.has(token)) map.set(token, []);
+    map.get(token).push(shop);
+  };
+  for (const shop of shops) {
+    for (const token of [shop.ownerId, shop.ownerName, ...shop.viewerIds, ...shop.viewerNames])
+      index(direct, token.toLowerCase(), shop);
+    index(teams, shop.projectGroup, shop);
+  }
+  function candidates(user) {
+    const matches = new Set();
+    for (const field of [user.id, user.username, user.displayName]) {
+      for (const shop of direct.get(
+        String(field || "")
+          .trim()
+          .toLowerCase(),
+      ) || [])
+        matches.add(shop);
+    }
+    const membership = resolveShopScope({ user, directory: { shops: [], projectGroupTeams } });
+    for (const group of membership.teams) {
+      for (const shop of teams.get(group) || []) matches.add(shop);
+    }
+    return { shops: [...matches], projectGroupTeams };
+  }
+  return { shops, shopAssignments, candidates };
 }

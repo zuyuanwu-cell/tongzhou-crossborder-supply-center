@@ -59,3 +59,44 @@
     margin-left: 0;
   }
 }
+.risk-search {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.risk-panel .risk-search select {
+  width: auto;
+}
+.risk-panel .risk-search input[type="search"] {
+  flex: 1 1 230px;
+  min-width: 0;
+}
+.risk-decision {
+  max-width: 660px;
+}
+.risk-decision textarea,
+.risk-decision select {
+  display: block;
+  width: 100%;
+  border: 1px solid #ccdceb;
+  border-radius: 8px;
+  padding: 10px;
+  margin: 10px 0;
+  font: inherit;
+  box-sizing: border-box;
+}
+.risk-decision textarea {
+  min-height: 78px;
+  resize: vertical;
+}
+.risk-panel .risk-decision label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0;
+}
+@media (max-width: 660px) {
+  .risk-line:has(.risk-decision) > div {
+    grid-column: 1/-1;
+  }
+}

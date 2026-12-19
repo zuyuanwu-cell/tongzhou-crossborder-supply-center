@@ -8371,6 +8371,7 @@ export function previewPlan(draft:ProjectDraft,revision:string){
 }
 
 export type RiskItem = {
+  key?:string; version?:string; status?:string; canHandle?:boolean; checks?:string[]; last?:{actor:string;at:string;note:string};
   kind: string; title: string; detail: string; project?: string; member?: string;
   planId?: string; userId?: string; expiresAt?: string; keys: string[];
 };
@@ -8380,4 +8381,13 @@ export function permissionRisks(signal: AbortSignal) {
 }
 export function permissionInbox(signal: AbortSignal) {
   return requestJson<{reminders:number}>("/api/permission-risks?brief=1", { signal });
+}
+
+export type GovernanceEntry = { at?:string; actor:string; source:string; action:string; target:string; detail:string; keys?:string[] };
+export type GovernanceReport = { entries:GovernanceEntry[]; people?:number; shops?:number; compared?:number; same?:number; at?:string };
+export function governanceReport(view:"audit"|"assessment",signal:AbortSignal){
+  return requestJson<GovernanceReport>("/api/permission-risks?view="+view,{signal});
+}
+export function handleRisk(item:RiskItem,status:string,note:string,checked:string[]){
+  return requestJson<{ok:boolean}>("/api/permission-governance",{method:"POST",body:JSON.stringify({key:item.key,version:item.version,status,note,checked})});
 }
