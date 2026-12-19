@@ -14,8 +14,9 @@ export function isolatedPermissionServer() {
   const admin = randomUUID();
   let child = null;
 
-  function startServer() {
-    child = spawn(process.execPath, ["server/server.js"], {
+  function startServer({ preload } = {}) {
+    const args = preload ? ["--import", preload] : [];
+    child = spawn(process.execPath, [...args, "server/server.js"], {
       cwd: process.cwd(),
       env: {
         PATH: process.env.PATH,

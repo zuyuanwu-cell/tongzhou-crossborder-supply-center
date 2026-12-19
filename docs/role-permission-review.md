@@ -118,3 +118,7 @@ scripts/permission-governance-test.mjs 和 scripts/user-roles-api-test.mjs 覆�
 ## 第八阶段增量 · 业务写入与跨项目操作
 
 [写入权限验证与联调清单](./business-write-verification.md) 记录店铺调组、混合批次校验、范围内库存合并、价格重验及分销商停用。入口为 scripts/business-write-permissions-test.mjs。继续保留现有授权模型，新项目权限尚未正式启用。
+
+## 第九阶段增量 · 正式启用前验收
+
+[权限治理验收记录与调岗清单](./governance-acceptance.md) 说明多组兼任、负责人交接、独立店铺授权、会话失效和后台任务的检查时点。运行 scripts/governance-acceptance-test.mjs 可复测模拟 WMS 等待期间的撤权和调仓。继续保留现有业务授权模型。

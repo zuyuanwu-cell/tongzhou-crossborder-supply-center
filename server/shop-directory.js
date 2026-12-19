@@ -296,15 +296,18 @@ export function resolveShopScope({ user = {}, directory, canManageAll = false } 
   let ownedShopCount = 0;
   let sharedShopCount = 0;
   for (const shop of Array.isArray(directory?.shops) ? directory.shops : []) {
-    const ownerTokens = [shop.ownerId, shop.ownerName].map((value) => text(value).toLowerCase()).filter(Boolean);
-    const viewerTokens = [...(shop.viewerIds || []), ...(shop.viewerNames || [])]
-      .map((value) => text(value).toLowerCase())
-      .filter(Boolean);
-    const ownedByUser = ownerTokens.some((token) => tokens.has(token));
-    const sharedWithUser = viewerTokens.some((token) => tokens.has(token));
+    // Explicit account IDs take precedence over display labels. Name-only
+    // assignments remain supported for historical directories.
+    const ownedByUser = text(shop.ownerId)
+      ? text(shop.ownerId) === text(user.id)
+      : tokens.has(text(shop.ownerName).toLowerCase());
+    const sharedWithUser = shop.viewerIds?.length
+      ? shop.viewerIds.includes(text(user.id))
+      : (shop.viewerNames || []).some((name) => tokens.has(text(name).toLowerCase()));
     const inheritedByTeam = teamsOfUser.some((team) => team.inheritUnassignedShops
       && team.name === text(shop.projectGroup)
       && !text(shop.ownerId)
+      && !text(shop.ownerName)
       && !(shop.viewerIds || []).length
       && !(shop.viewerNames || []).length);
     if (ownedByUser) ownedShopCount += 1;

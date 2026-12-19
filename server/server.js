@@ -114,7 +114,7 @@ import { applyShopDirectoryProfile, buildShopDirectory, normalizeShopDirectorySe
 import { containsQuestionMarkEncodingDamage, decodeShopDirectoryCsv, parseShopDirectoryCsv } from "./shop-directory-file.js";
 import { buildDashboardMarketSnapshot, buildWarehouseDataState, summarizeDataHealth, createDashboardRollup, compactDashboard } from "./dashboard-summary.js";
 import { replaceWarehouseOrderRows, selectWarehouseOrderSnapshot } from "./order-cache-policy.js";
-import { recoverInterruptedOrderSyncJobs } from "./order-sync-job-state.js";
+import { recoverInterruptedOrderSyncJobs, scopeOrderSyncJob } from "./order-sync-job-state.js";
 import { withTransientRetry } from "./transient-retry.js";
 import { createSyncScheduler } from "./sync-scheduler.js";
 import { automaticPlatformReturnDateRange, listWarehouseReturns, normalizeReturnIdentifier, queryWarehouseReturns, WarehouseReturnQueryError } from "./warehouse-return-query.js";
@@ -821,7 +821,7 @@ const mobileAdminApi = createMobileAdminApi({
     if (sessionUser.id === directAuth.user.id && sessionUser.username === directAuth.user.username) {
       return { role: directAuth.role, user: publicAccessUser(directAuth.user) };
     }
-    const currentUser = (cachedUsers.users || []).find((item) => item.id === sessionUser.id && item.status !== "disabled" && !(item.jdyRevokedAt >= sessionUser.issuedAt));
+    const currentUser = (cachedUsers.users || []).find((item) => item.id === sessionUser.id && item.status !== "disabled" && !sessionRevoked(item, sessionUser));
     if (!currentUser) return { role: "guest", user: null };
     return { role: currentUser.role, user: publicAccessUser(currentUser) };
   },
@@ -4105,6 +4105,10 @@ function bearerToken(req) {
   return req.headers.authorization?.replace(/^Bearer\s+/i, "") || "";
 }
 
+function sessionRevoked(user, session) {
+  return user.jdyRevokedAt >= session.issuedAt || user.sessionRevokedAt >= session.issuedAt;
+}
+
 function getAuth(req) {
   const token = bearerToken(req);
   const sessionUser = verifySessionToken(token, sessionSecret);
@@ -4113,7 +4117,7 @@ function getAuth(req) {
       return { role: directAuth.role, user: publicAccessUser(directAuth.user) };
     }
     const currentUser = (cachedUsers.users || []).find((user) => user.id === sessionUser.id);
-    if (!currentUser || currentUser.status === "disabled" || currentUser.jdyRevokedAt >= sessionUser.issuedAt) return { role: "guest", user: null };
+    if (!currentUser || currentUser.status === "disabled" || sessionRevoked(currentUser, sessionUser)) return { role: "guest", user: null };
     return { role: currentUser.role, user: publicAccessUser(currentUser) };
   }
   if (internalAccessCode && token === internalAccessCode) {
@@ -5589,18 +5593,6 @@ function productResponsePayload(payload, auth, mode = "list") {
     mode: "list",
     productBase: [],
     catalog: (filtered.catalog || []).map(compactCatalogProduct),
-  };
-}
-
-function scopeOrderSyncJob(job, scoped) {
-  if (!job) return null;
-  if (!scoped.scopes.warehouseIds.length && !scoped.scopes.countries.length) return job;
-  const allowedWarehouseIds = new Set(scoped.connections.map((connection) => connection.id));
-  return {
-    ...job,
-    warehouseIds: (job.warehouseIds || []).filter((warehouseId) => allowedWarehouseIds.has(warehouseId)),
-    currentWarehouseId: allowedWarehouseIds.has(job.currentWarehouseId) ? job.currentWarehouseId : "",
-    failedChunks: (job.failedChunks || []).filter((chunk) => allowedWarehouseIds.has(chunk.warehouseId)),
   };
 }
 
@@ -7145,6 +7137,28 @@ function buildOrderAnalysisPayload(params = {}, auth = directAuth) {
   };
 }
 
+// Manual jobs retain only the actor ID and original scope, never a bearer token.
+// Background scheduler calls have their own lifecycle and do not inherit a user.
+function manualSyncGuard(auth, permission) {
+  const actorId = auth.user.id;
+  const startedAt = Date.now();
+  const initialScopes = JSON.stringify(normalizeDataScopes(auth.user.dataScopes));
+  const internal = actorId === "legacy-internal" && auth.role === "admin";
+  let interrupted = false;
+  return (connection) => {
+    const current = internal ? auth : getAuthForUserId(actorId);
+    const stored = internal ? null : cachedUsers.users.find((item) => item.id === actorId);
+    if (interrupted || !current.user || !hasPermission(current, permission)
+        || (stored && sessionRevoked(stored, { issuedAt: startedAt }))
+        || initialScopes !== JSON.stringify(normalizeDataScopes(current.user.dataScopes))
+        || (connection && (!warehouseConnections.includes(connection)
+          || !visibleWarehouseConnections(current, [connection]).length))) {
+      interrupted = true;
+      throw Object.assign(new Error("同步权限、账号或仓库范围已变更，任务已停止。"), { code: "sync_access_changed", statusCode: 403 });
+    }
+  };
+}
+
 async function handleWarehouseSync(req, res) {
   const auth = getAuth(req);
   if (!hasPermission(auth, "inventory_sync_run")) {
@@ -7153,6 +7167,7 @@ async function handleWarehouseSync(req, res) {
   }
 
   const { connections, scopes } = scopeMovementSources({ connections: warehouseConnections }, auth.user);
+  const check = manualSyncGuard(auth, "inventory_sync_run");
   const partial = scopes.countries.length || scopes.warehouseIds.length || scopes.skus.length;
   if (partial && !connections.length) return denyWarehouseWrite(res);
   const { results, products, inventory } = await collectWarehouseInventorySync({
@@ -7160,18 +7175,23 @@ async function handleWarehouseSync(req, res) {
     previousProducts: cachedWarehouseSync.products,
     previousInventory: cachedWarehouseSync.inventory,
     syncConnection: async (connection) => {
+      check(connection);
       const result = await syncWarehouseSingleFlight(connection, "inventory", (target) => syncWarehouseConnection(target));
+      check(connection);
       const connectionChanged = updateResolvedWarehouseId(connection, result);
       if (connectionChanged) saveWarehouseConnections();
       return result;
     },
   });
 
+  try {
+    check();
+    for (const connection of connections) check(connection);
+  } catch (error) {
+    sendJson(res, 403, { ok: false, message: error.message });
+    return;
+  }
   if (partial) {
-    if (connections.some((item) => !warehouseConnections.includes(item))) {
-      sendJson(res, 409, { ok: false, message: "同步期间仓库配置已变更，请重新同步。" });
-      return;
-    }
     const { cache, visibleResults } = mergeScopedInventorySync(cachedWarehouseSync, { results, products, inventory }, connections, scopes);
     cachedWarehouseSync = cache;
     saveWarehouseCache(cache);
@@ -7393,7 +7413,7 @@ function orderSyncMetaFromResult(result = {}) {
   };
 }
 
-async function syncCompleteOrderRange(connection, from, to) {
+async function syncCompleteOrderRange(connection, from, to, check) {
   const runRange = (rangeFrom, rangeTo) => syncWarehouseSingleFlight(
     connection,
     `orders:${rangeFrom}:${rangeTo}`,
@@ -7408,6 +7428,7 @@ async function syncCompleteOrderRange(connection, from, to) {
   // complete. This prevents operators from having to tune page limits manually.
   const dailyResults = [];
   for (let cursor = from; cursor <= to; cursor = addDateDays(cursor, 1)) {
+    check(connection);
     dailyResults.push(await runRange(cursor, cursor));
   }
   const dailyMeta = dailyResults.map(orderSyncMetaFromResult);
@@ -7651,12 +7672,28 @@ function recoverOrphanedOrderSyncJobs(message) {
   return recovery;
 }
 
-function startOrderSyncJob(job) {
+function startOrderSyncJob(job, check) {
   if (activeOrderSyncJobPromise) return;
-  activeOrderSyncJobPromise = runOrderSyncJob(job.id)
+  activeOrderSyncJobPromise = runOrderSyncJob(job.id, check)
     .catch((error) => {
       const runningJob = findOrderSyncJob(job.id);
       if (runningJob) {
+        if (error.code === "sync_access_changed") {
+          if (runningJob.results.length) {
+            saveOrderCache(cachedOrdersSync);
+            clearPerformanceAnalyticsResponseCache();
+          }
+          runningJob.currentWarehouseId = "";
+          runningJob.currentWarehouseName = "";
+          runningJob.currentChunkLabel = "";
+          for (const chunk of runningJob.chunks.filter((row) => row.status === "running")) {
+            chunk.status = "failed";
+            chunk.message = error.message;
+            chunk.completedAt = new Date().toISOString();
+            runningJob.completedChunks++;
+            runningJob.failedChunks++;
+          }
+        }
         runningJob.status = "failed";
         runningJob.completedAt = new Date().toISOString();
         runningJob.message = error.message || "Order sync job failed";
@@ -7669,9 +7706,10 @@ function startOrderSyncJob(job) {
     });
 }
 
-async function runOrderSyncJob(jobId) {
+async function runOrderSyncJob(jobId, check) {
   const job = findOrderSyncJob(jobId);
   if (!job) return;
+  check();
   job.status = "running";
   job.startedAt = job.startedAt || new Date().toISOString();
   job.message = "Running";
@@ -7722,9 +7760,13 @@ async function runOrderSyncJob(jobId) {
 
       try {
         const result = await withTransientRetry(
-          () => syncCompleteOrderRange(connection, chunk.from, chunk.to),
+          () => {
+            check(connection);
+            return syncCompleteOrderRange(connection, chunk.from, chunk.to, check);
+          },
           { attempts: 3, delayMs: 1500 },
         );
+        check(connection);
         const chunkOrders = result.orders || [];
         warehouseSkipped = warehouseSkipped || Boolean(result.skipped);
         warehouseMessage = result.message || warehouseMessage;
@@ -7763,6 +7805,8 @@ async function runOrderSyncJob(jobId) {
         }
         if (updateResolvedWarehouseId(connection, result)) saveWarehouseConnections();
       } catch (error) {
+        if (error.code === "sync_access_changed") throw error;
+        check(connection);
         hadFailure = true;
         warehouseFailedChunks += 1;
         job.failedChunks += 1;
@@ -7805,6 +7849,7 @@ async function runOrderSyncJob(jobId) {
     // A complete order snapshot is tens of megabytes. Persist once after all
     // warehouses finish instead of serializing the same snapshot per warehouse;
     // repeated full writes used to pause every HTTP endpoint for long periods.
+    check(connection);
     const publishedSnapshot = mergeWarehouseOrderCache(connection, result, job.days, replaceOrders, mergeWindow, false);
     job.results = [
       ...(job.results || []).filter((item) => item.warehouseId !== connection.id && item.warehouseId !== result.warehouseId),
@@ -8035,23 +8080,60 @@ async function handleWarehouseTest(req, res) {
   });
 }
 
-async function handleOrderSync(req, res) {
-  if (!hasPermission(getAuth(req), "order_sync_run")) {
+async function handleOrderSync(req, res, withPayload = false) {
+  if (withPayload && !hasPermission(getAuth(req), "order_sync_run")) {
     sendJson(res, 403, { ok: false, message: "当前账号没有执行订单同步权限。" });
     return;
   }
-
-  const requestUrl = new URL(req.url || "/", `http://${req.headers.host}`);
-  const days = Math.max(1, Math.min(180, Number(requestUrl.searchParams.get("days") || 90)));
-  recoverOrphanedOrderSyncJobs("检测到没有实际运行进程的历史同步任务，已结束旧任务并创建新的同步任务。");
-  const runningJob = latestOrderSyncJob();
-  if (runningJob && ["queued", "running"].includes(runningJob.status)) {
-    sendJson(res, 202, { ok: true, jobId: runningJob.id, job: publicOrderSyncJob(runningJob), reused: true });
+  const payload = withPayload ? await parseRequestBody(req) : { days: new URL(req.url, "http://localhost").searchParams.get("days") };
+  const auth = getAuth(req);
+  if (!hasPermission(auth, "order_sync_run")) {
+    sendJson(res, 403, { ok: false, message: "当前账号没有执行订单同步权限。" });
     return;
   }
-  const job = createOrderSyncJob({ days });
-  startOrderSyncJob(job);
-  sendJson(res, 202, { ok: true, jobId: job.id, job: publicOrderSyncJob(job) });
+  const scoped = scopeMovementSources({ connections: warehouseConnections }, auth.user);
+  const allowedWarehouseIds = new Set(scoped.connections.map((connection) => connection.id));
+  const requestedWarehouseIds = Array.isArray(payload.warehouseIds) ? payload.warehouseIds.map((id) => String(id || "").trim()).filter(Boolean) : [];
+  const forbiddenWarehouseIds = requestedWarehouseIds.filter((id) => !allowedWarehouseIds.has(id));
+  if (forbiddenWarehouseIds.length) {
+    sendJson(res, 403, { ok: false, message: `当前账号无权同步仓库：${forbiddenWarehouseIds.join(", ")}` });
+    return;
+  }
+  const warehouseIds = requestedWarehouseIds.length ? requestedWarehouseIds : Array.from(allowedWarehouseIds);
+  if (!warehouseIds.length) {
+    sendJson(res, 403, { ok: false, message: "当前账号的数据范围内没有可同步仓库。" });
+    return;
+  }
+  const unknownWarehouseIds = unknownOrderSyncWarehouseIds(warehouseIds);
+  if (unknownWarehouseIds.length) {
+    sendJson(res, 400, { ok: false, message: `未找到仓库：${unknownWarehouseIds.join(", ")}` });
+    return;
+  }
+  recoverOrphanedOrderSyncJobs("上次订单同步已中断。");
+  const running = latestOrderSyncJob();
+  if (running && ["queued", "running"].includes(running.status)) {
+    const visible = scopeOrderSyncJob(running, scoped);
+    if (!visible || warehouseIds.some((id) => !visible.warehouseIds.includes(id))) {
+      sendJson(res, 409, { ok: false, message: "已有其他同步任务，请稍后重试。" });
+      return;
+    }
+    sendJson(res, 202, { ok: true, jobId: visible.id, job: publicOrderSyncJob(visible), reused: true });
+    return;
+  }
+  const job = createOrderSyncJob({
+    days: payload.days || 90,
+    warehouseIds,
+  });
+  startOrderSyncJob(job, manualSyncGuard(auth, "order_sync_run"));
+  const selectedNames = job.warehouseIds
+    .map((id) => warehouseConnections.find((warehouse) => warehouse.id === id)?.name || id)
+    .filter(Boolean);
+  appendActionLog(auth, selectedNames.length === 1 ? "重同步单仓订单" : "重同步订单", "order_sync", selectedNames.length === 1 ? selectedNames[0] : "订单同步任务", {
+    days: job.days,
+    warehouseCount: selectedNames.length,
+    warehouses: selectedNames,
+  });
+  sendJson(res, 202, { ok: true, jobId: job.id, job: publicOrderSyncJob(scopeOrderSyncJob(job, scoped)) });
 }
 
 async function refreshOrderCache(days = 90) {
@@ -8720,7 +8802,7 @@ async function runScheduledOrderSync() {
     incremental: true,
     reason: "scheduled_incremental",
   });
-  startOrderSyncJob(job);
+  startOrderSyncJob(job, () => {});
   if (activeOrderSyncJobPromise) await activeOrderSyncJobPromise;
   const completed = findOrderSyncJob(job.id);
   if (completed?.status === "failed") throw new Error(completed.message || "Scheduled order sync failed");
@@ -13429,6 +13511,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
+      if (nextStatus === "disabled") user.sessionRevokedAt = Date.now();
       user.status = nextStatus;
       user.updatedAt = new Date().toISOString();
       user.jdySyncError = "";
@@ -15442,50 +15525,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (url.pathname === "/api/orders/sync-jobs" && req.method === "POST") {
-      const auth = getAuth(req);
-      if (!hasPermission(auth, "order_sync_run")) {
-        sendJson(res, 403, { ok: false, message: "当前账号没有执行订单同步权限。" });
-        return;
-      }
-      const payload = await parseRequestBody(req);
-      const scoped = scopeMovementSources({ products: cachedProducts, warehouse: cachedWarehouseSync, orders: cachedOrdersSync, connections: warehouseConnections }, auth.user || directAuth.user);
-      const allowedWarehouseIds = new Set(scoped.connections.map((connection) => connection.id));
-      recoverOrphanedOrderSyncJobs("检测到没有实际运行进程的历史同步任务，已结束旧任务并创建新的同步任务。");
-      const runningJob = latestOrderSyncJob();
-      if (runningJob && ["queued", "running"].includes(runningJob.status)) {
-        sendJson(res, 202, { ok: true, jobId: runningJob.id, job: publicOrderSyncJob(scopeOrderSyncJob(runningJob, scoped)), reused: true });
-        return;
-      }
-      const requestedWarehouseIds = Array.isArray(payload.warehouseIds) ? payload.warehouseIds.map((id) => String(id || "").trim()).filter(Boolean) : [];
-      const forbiddenWarehouseIds = requestedWarehouseIds.filter((id) => !allowedWarehouseIds.has(id));
-      if (forbiddenWarehouseIds.length) {
-        sendJson(res, 403, { ok: false, message: `当前账号无权同步仓库：${forbiddenWarehouseIds.join(", ")}` });
-        return;
-      }
-      const warehouseIds = requestedWarehouseIds.length ? requestedWarehouseIds : Array.from(allowedWarehouseIds);
-      if (!warehouseIds.length) {
-        sendJson(res, 403, { ok: false, message: "当前账号的数据范围内没有可同步仓库。" });
-        return;
-      }
-      const unknownWarehouseIds = unknownOrderSyncWarehouseIds(warehouseIds);
-      if (unknownWarehouseIds.length) {
-        sendJson(res, 400, { ok: false, message: `未找到仓库：${unknownWarehouseIds.join(", ")}` });
-        return;
-      }
-      const job = createOrderSyncJob({
-        days: payload.days || 90,
-        warehouseIds,
-      });
-      startOrderSyncJob(job);
-      const selectedNames = job.warehouseIds
-        .map((id) => warehouseConnections.find((warehouse) => warehouse.id === id)?.name || id)
-        .filter(Boolean);
-      appendActionLog(auth, selectedNames.length === 1 ? "重同步单仓订单" : "重同步订单", "order_sync", selectedNames.length === 1 ? selectedNames[0] : "订单同步任务", {
-        days: job.days,
-        warehouseCount: selectedNames.length,
-        warehouses: selectedNames,
-      });
-      sendJson(res, 202, { ok: true, jobId: job.id, job: publicOrderSyncJob(job) });
+      await handleOrderSync(req, res, true);
       return;
     }
 
@@ -15495,7 +15535,7 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 403, { ok: false, message: "当前账号没有动销同步任务权限。" });
         return;
       }
-      const scoped = scopeMovementSources({ products: cachedProducts, warehouse: cachedWarehouseSync, orders: cachedOrdersSync, connections: warehouseConnections }, auth.user || directAuth.user);
+      const scoped = scopeMovementSources({ connections: warehouseConnections }, auth.user);
       sendJson(res, 200, { ok: true, job: publicOrderSyncJob(scopeOrderSyncJob(latestOrderSyncJob(), scoped)) });
       return;
     }
