@@ -157,6 +157,9 @@ export function createWmsProductPriceSyncService({
     const allProducts = listProducts();
     const skuScope = new Set((Array.isArray(allowedSkus) ? allowedSkus : []).map(skuKey).filter(Boolean));
     const countryScope = new Set((Array.isArray(allowedCountries) ? allowedCountries : []).map(countryKey).filter(Boolean));
+    if (countryScope.size && selected.some((connection) => !countryScope.has(countryKey(connection.country)))) {
+      throw problem(403, "country_scope_forbidden", "所选仓库超出当前账号的国家范围。");
+    }
     const products = (Array.isArray(allProducts) ? allProducts : []).filter((product) => (
       (!skuScope.size || skuScope.has(skuKey(product.sku)))
       && (!countryScope.size || countryScope.has(countryKey(product.country)))
@@ -301,24 +304,36 @@ export function createWmsProductPriceSyncService({
     return result;
   }
 
-  async function execute({ previewToken, idempotencyKey, actorId, allowedWarehouseIds }) {
+  async function execute({ previewToken, idempotencyKey, actorId, allowedWarehouseIds, allowedCountries = [], allowedSkus = [] }) {
     const token = text(previewToken);
     const key = text(idempotencyKey);
     const actor = text(actorId);
     if (!token) throw problem(400, "preview_required", "缺少价格同步预览，请重新生成预览。");
     if (!key) throw problem(400, "idempotency_key_required", "同步价格必须提供 Idempotency-Key。");
     const replayKey = `${actor}:${key}`;
-    if (store.executions[replayKey]) return { ...store.executions[replayKey].result, idempotentReplay: true };
+    const replay = store.executions[replayKey]?.result;
     const saved = store.previews[token];
     if (!saved) throw problem(404, "preview_not_found", "价格同步预览不存在，请重新生成。");
     if (saved.actorId && saved.actorId !== actor) throw problem(403, "preview_owner_mismatch", "不能执行其他用户创建的价格同步预览。");
-    if (new Date(saved.expiresAt).getTime() <= now().getTime()) throw problem(409, "preview_expired", "价格同步预览已过期，请重新读取 WMS 价格。");
+    if (!replay && new Date(saved.expiresAt).getTime() <= now().getTime()) throw problem(409, "preview_expired", "价格同步预览已过期，请重新读取 WMS 价格。");
     const warehouseScope = new Set((Array.isArray(allowedWarehouseIds) ? allowedWarehouseIds : []).map(text).filter(Boolean));
     if (warehouseScope.size && saved.warehouseIds.some((warehouseId) => !warehouseScope.has(warehouseId))) {
       throw problem(403, "warehouse_scope_forbidden", "仓库授权范围已变化，请重新生成预览。");
     }
 
     const connectionById = new Map(listConnections().map((connection) => [connection.id, connection]));
+    const countries = new Set(allowedCountries.map(countryKey).filter(Boolean));
+    const skus = new Set(allowedSkus.map(skuKey).filter(Boolean));
+    if (countries.size && saved.warehouseIds.some((id) => !countries.has(countryKey(connectionById.get(id)?.country)))) {
+      throw problem(403, "country_scope_forbidden", "国家授权已变化，请重新生成预览。");
+    }
+    if (skus.size && saved.rows.some((row) => !skus.has(skuKey(row.sku)))) {
+      throw problem(403, "sku_scope_forbidden", "商品授权已变化，请重新生成预览。");
+    }
+    if (replay) {
+      if (replay.previewToken !== token) throw problem(409, "preview_mismatch", "请为新的预览使用新的请求标识。");
+      return { ...replay, idempotentReplay: true };
+    }
     const rows = [];
     for (const row of saved.rows.filter((item) => item.status === "pending")) {
       const connection = connectionById.get(row.warehouseId);

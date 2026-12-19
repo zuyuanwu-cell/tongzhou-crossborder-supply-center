@@ -48,3 +48,31 @@ export async function collectWarehouseInventorySync({
 
   return { results, products, inventory };
 }
+
+// Only completed warehouses replace rows. Partial refreshes must not advance
+// the global timestamp or mark a whole warehouse fresh for a SKU-only sync.
+export function mergeScopedInventorySync(previous, batch, connections, scopes) {
+  const ids = new Set(connections.map((item) => item.id));
+  const results = batch.results.filter((item) => ids.has(item.warehouseId));
+  const completed = new Set(results.filter((item) => item.ok && !item.skipped).map((item) => item.warehouseId));
+  const skus = new Set(scopes.skus);
+  const matches = (row) => completed.has(row.warehouseId) && (!skus.size ||
+    [row.sku, row.skuNo, row.countrySku].some((sku) => skus.has(String(sku || "").trim().toUpperCase())));
+  const merge = (key) => [
+    ...(previous[key] || []).filter((row) => !matches(row)),
+    ...batch[key].filter(matches),
+  ];
+  const cache = {
+    ...previous,
+    products: merge("products"),
+    inventory: merge("inventory"),
+    results: skus.size ? previous.results : [
+      ...(previous.results || []).filter((item) => !ids.has(item.warehouseId)),
+      ...results,
+    ],
+  };
+  const visibleResults = skus.size
+    ? results.map(({warehouseId, ok, skipped, stale}) => ({warehouseId, ok, skipped, stale}))
+    : results;
+  return { cache, visibleResults };
+}

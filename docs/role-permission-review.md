@@ -114,3 +114,7 @@ scripts/permission-governance-test.mjs 和 scripts/user-roles-api-test.mjs 覆�
 ## 第七阶段增量 · 业务权限一致性
 
 [七个重点模块验证报告](./business-permission-verification.md) 记录仓库配置范围、供应商实名、跨域来源调整和待验收项。运行 scripts/business-permissions-test.mjs 可复测多账号接口和导出，附加 --ui 可检查构建后的菜单。保留现有授权数据，项目试算仍未启用。
+
+## 第八阶段增量 · 业务写入与跨项目操作
+
+[写入权限验证与联调清单](./business-write-verification.md) 记录店铺调组、混合批次校验、范围内库存合并、价格重验及分销商停用。入口为 scripts/business-write-permissions-test.mjs。继续保留现有授权模型，新项目权限尚未正式启用。

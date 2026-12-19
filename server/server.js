@@ -55,7 +55,7 @@ import { createWmsProductPriceSyncService } from "./wms-product-price-sync.js";
 import { createSkuCodingRegistry } from "./sku-coding-registry.js";
 import { createSkuCodingService } from "./sku-coding-service.js";
 import { normalizeWarehouseConnectionBindings, resolveWarehouseBinding, warehouseBindingChanged } from "./warehouse-binding.js";
-import { collectWarehouseInventorySync } from "./warehouse-inventory-sync.js";
+import { collectWarehouseInventorySync, mergeScopedInventorySync } from "./warehouse-inventory-sync.js";
 import { buildWmsPushTask, buildWmsWarehouseOptions, normalizeWmsPushStore, publicWmsPushTasks, recoverInterruptedWmsPushes, upsertWmsPushTask } from "./wms-stockup-push.js";
 import { authenticateLocalUser, createLocalUser, createSessionToken, jdyUserRecordData, jdyUserStatusData, normalizeRole, normalizeStoredUser, normalizeUiLocale, publicUser, userPermissionConfiguration, verifySessionToken } from "./user-auth.js";
 import { hasPermission, isWithinDataScope, normalizeDataScopes, projectCatalogProduct, projectProductBase, sanitizePermissionUpdate } from "./access-control.js";
@@ -3895,6 +3895,22 @@ function slugifyWarehouseId(name) {
   return `${base || "warehouse"}-${Date.now().toString(36)}`;
 }
 
+function visibleWarehouseConnections(auth, connections = warehouseConnections) {
+  return scopeMovementSources({ connections }, auth.user).connections;
+}
+
+function warehouseWriteAllowed(auth, previous, next) {
+  const targets = [previous, next].filter(Boolean);
+  if (visibleWarehouseConnections(auth, targets).length !== targets.length) return false;
+  const { warehouseIds } = normalizeDataScopes(auth.user?.dataScopes);
+  // An alias supplied in a create request cannot establish its own authorization.
+  return Boolean(previous) || !warehouseIds.length || warehouseIds.includes(next.id);
+}
+
+function denyWarehouseWrite(res) {
+  sendJson(res, 403, { ok: false, message: "仓库超出当前账号的数据范围，未写入配置。" });
+}
+
 function buildWarehouseConnection(payload, existingConnection = null) {
   const providerId = payload.providerId || existingConnection?.providerId || "sea_wms";
   const credentials = payload.credentials || {};
@@ -5952,6 +5968,17 @@ function shopDirectoryForOrders(orders = []) {
   };
 }
 
+// A team lead must manage both ends of every transfer, including CSV imports.
+function rejectShopTransfers(res, directory, scope, changes) {
+  const managed = new Set(scope.leaderGroups);
+  const current = new Map(directory.shops.map((shop) => [shop.key, shop.projectGroup]));
+  const denied = changes.filter(({ key, projectGroup }) =>
+    !managed.has(current.get(key)) || (projectGroup !== undefined && !managed.has(projectGroup)));
+  if (!denied.length) return false;
+  sendJson(res, 403, { ok: false, message: `有 ${denied.length} 个店铺的原项目组或目标项目组不在您的管理范围内，未写入任何数据。` });
+  return true;
+}
+
 function publicShopDirectory(directory, auth = directAuth) {
   const user = auth?.user || directAuth.user;
   const canManageAll = hasPermission(auth, "performance_manage");
@@ -7119,13 +7146,17 @@ function buildOrderAnalysisPayload(params = {}, auth = directAuth) {
 }
 
 async function handleWarehouseSync(req, res) {
-  if (!hasPermission(getAuth(req), "inventory_sync_run")) {
+  const auth = getAuth(req);
+  if (!hasPermission(auth, "inventory_sync_run")) {
     sendJson(res, 403, { ok: false, message: "当前账号没有执行库存同步权限。" });
     return;
   }
 
+  const { connections, scopes } = scopeMovementSources({ connections: warehouseConnections }, auth.user);
+  const partial = scopes.countries.length || scopes.warehouseIds.length || scopes.skus.length;
+  if (partial && !connections.length) return denyWarehouseWrite(res);
   const { results, products, inventory } = await collectWarehouseInventorySync({
-    connections: warehouseConnections,
+    connections,
     previousProducts: cachedWarehouseSync.products,
     previousInventory: cachedWarehouseSync.inventory,
     syncConnection: async (connection) => {
@@ -7136,6 +7167,17 @@ async function handleWarehouseSync(req, res) {
     },
   });
 
+  if (partial) {
+    if (connections.some((item) => !warehouseConnections.includes(item))) {
+      sendJson(res, 409, { ok: false, message: "同步期间仓库配置已变更，请重新同步。" });
+      return;
+    }
+    const { cache, visibleResults } = mergeScopedInventorySync(cachedWarehouseSync, { results, products, inventory }, connections, scopes);
+    cachedWarehouseSync = cache;
+    saveWarehouseCache(cache);
+    sendJson(res, 200, { ok: true, partial: true, syncedAt: new Date().toISOString(), results: visibleResults });
+    return;
+  }
   cachedWarehouseSync = {
     syncedAt: new Date().toISOString(),
     products,
@@ -7957,12 +7999,15 @@ async function testWarehouseConnectionPayload(payload) {
 }
 
 async function handleWarehouseTest(req, res) {
-  if (!canManageModule(getAuth(req), "warehouses")) {
+  const auth = getAuth(req);
+  if (!canManageModule(auth, "warehouses")) {
     sendJson(res, 401, { ok: false, message: "Testing warehouse connections requires admin login." });
     return;
   }
   const payload = await parseRequestBody(req);
   const existingIndex = payload.id ? warehouseConnections.findIndex((connection) => connection.id === payload.id) : -1;
+  const previous = warehouseConnections[existingIndex];
+  if (!warehouseWriteAllowed(auth, previous, buildWarehouseConnection(payload, previous))) return denyWarehouseWrite(res);
   const wasDisabled = existingIndex >= 0 && normalizeWarehouseConnectionStatus(
     warehouseConnections[existingIndex].status,
     hasWarehouseCredentials(warehouseConnections[existingIndex]),
@@ -7971,8 +8016,9 @@ async function handleWarehouseTest(req, res) {
     warehouseConnections[existingIndex] = { ...warehouseConnections[existingIndex], status: "检测中" };
     saveWarehouseConnections();
   }
+  const tested = warehouseConnections[existingIndex];
   const result = await testWarehouseConnectionPayload(payload);
-  if (existingIndex >= 0) {
+  if (existingIndex >= 0 && warehouseConnections[existingIndex] === tested) {
     warehouseConnections[existingIndex] = {
       ...warehouseConnections[existingIndex],
       status: wasDisabled ? "已停用" : result.ok ? "已授权" : "异常",
@@ -7985,7 +8031,7 @@ async function handleWarehouseTest(req, res) {
   }
   sendJson(res, 200, {
     ...result,
-    warehouses: warehouseConnections.map(sanitizeWarehouse),
+    warehouses: visibleWarehouseConnections(auth).map(sanitizeWarehouse),
   });
 }
 
@@ -13582,6 +13628,8 @@ const server = http.createServer(async (req, res) => {
         idempotencyKey,
         actorId: auth.user?.id || auth.user?.username,
         allowedWarehouseIds: scopes.warehouseIds,
+        allowedCountries: scopes.countries,
+        allowedSkus: scopes.skus,
       });
       if (!result.idempotentReplay) {
         appendActionLog(auth, "同步产品直营供货价到 WMS 采购价", "wms_product_price_sync", result.executionId, {
@@ -13936,13 +13984,14 @@ const server = http.createServer(async (req, res) => {
         version: 2,
         exportedAt: new Date().toISOString(),
         credentialsIncluded: false,
-        warehouses: scopeMovementSources({ connections: warehouseConnections }, auth.user).connections.map(warehouseExportMetadata),
+        warehouses: visibleWarehouseConnections(auth).map(warehouseExportMetadata),
       });
       return;
     }
 
     if (url.pathname === "/api/warehouses/import" && req.method === "POST") {
-      if (!canManageModule(getAuth(req), "warehouses")) {
+      const auth = getAuth(req);
+      if (!canManageModule(auth, "warehouses")) {
         sendJson(res, 401, { ok: false, message: "导入仓库配置需要内部登录。" });
         return;
       }
@@ -13954,25 +14003,34 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
+      const staged = [...warehouseConnections];
       let importedCount = 0;
       for (const imported of importedWarehouses) {
-        if (!imported || typeof imported !== "object") continue;
-        const existingIndex = warehouseConnections.findIndex((connection) => connection.id === imported.id);
-        if (existingIndex >= 0) {
-          warehouseConnections[existingIndex] = buildWarehouseConnection(imported, warehouseConnections[existingIndex]);
-        } else {
-          warehouseConnections.push(buildWarehouseConnection(imported));
+        if (!imported || typeof imported !== "object" || Array.isArray(imported)) {
+          sendJson(res, 400, { ok: false, message: "仓库配置行无效，未写入任何数据。" });
+          return;
         }
+        const index = staged.findIndex((item) => item.id === imported.id);
+        const previous = staged[index];
+        const next = buildWarehouseConnection(imported, previous);
+        if (!warehouseWriteAllowed(auth, previous, next)) return denyWarehouseWrite(res);
+        if (index < 0 && staged.some((item) => item.id === next.id)) {
+          sendJson(res, 409, { ok: false, message: "导入的仓库标识重复，未写入任何数据。" });
+          return;
+        }
+        if (index >= 0) staged[index] = next;
+        else staged.push(next);
         importedCount += 1;
       }
+      warehouseConnections = staged;
       saveWarehouseConnections();
-      appendActionLog(getAuth(req), "导入仓库配置", "warehouse", "仓库配置批量导入", {
+      appendActionLog(auth, "导入仓库配置", "warehouse", "仓库配置批量导入", {
         importedCount,
       });
       sendJson(res, 200, {
         ok: true,
         importedCount,
-        warehouses: warehouseConnections.map(sanitizeWarehouse),
+        warehouses: visibleWarehouseConnections(auth).map(sanitizeWarehouse),
       });
       return;
     }
@@ -14943,6 +15001,7 @@ const server = http.createServer(async (req, res) => {
 
     if (url.pathname === "/api/shop-directory/project-group" && req.method === "PATCH") {
       const auth = getAuth(req);
+      const settingsAtStart = cachedOrderAnalysisSettings;
       const canManageAll = hasPermission(auth, "performance_manage");
       const directory = shopDirectoryForOrders(cachedOrdersSync.orders || []);
       const user = auth?.user || directAuth.user;
@@ -14952,6 +15011,10 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const body = await parseRequestBody(req);
+      if (settingsAtStart !== cachedOrderAnalysisSettings || (canManageAll && !hasPermission(getAuth(req), "performance_manage")) || !getAuth(req).user) {
+        sendJson(res, 409, { ok: false, message: "店铺归属或登录状态已变化，请刷新后重试。" });
+        return;
+      }
       const shopKeys = [...new Set((Array.isArray(body.shopKeys) ? body.shopKeys : []).map((value) => String(value || "").trim()).filter(Boolean))];
       const projectGroup = body.projectGroup !== undefined ? String(body.projectGroup || "").trim() : undefined;
       const ownerId = body.ownerId !== undefined ? String(body.ownerId || "").trim() : undefined;
@@ -14996,18 +15059,7 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { ok: false, message: `有 ${unknownKeys.length} 个店铺身份已变化，请刷新页面后重新选择。` });
         return;
       }
-      if (!canManageAll) {
-        const managedGroupSet = new Set(shopScope.leaderGroups);
-        const byKey = new Map(directory.shops.map((shop) => [shop.key, shop]));
-        const outOfScope = shopKeys.filter((key) => {
-          const shop = byKey.get(key);
-          return shop && !managedGroupSet.has(shop.projectGroup);
-        });
-        if (outOfScope.length) {
-          sendJson(res, 403, { ok: false, message: `您只能维护本组店铺，有 ${outOfScope.length} 个店铺不在您的项目组范围内。` });
-          return;
-        }
-      }
+      if (!canManageAll && rejectShopTransfers(res, directory, shopScope, shopKeys.map((key) => ({ key, projectGroup })))) return;
       if (canManageAll && assignmentRequested) {
         const activeUsers = new Map((cachedUsers.users || [])
           .filter((candidate) => candidate.status !== "disabled")
@@ -15151,6 +15203,7 @@ const server = http.createServer(async (req, res) => {
 
     if (url.pathname === "/api/shop-directory/import" && req.method === "POST") {
       const auth = getAuth(req);
+      const settingsAtStart = cachedOrderAnalysisSettings;
       const canManageAll = hasPermission(auth, "performance_manage");
       const directory = shopDirectoryForOrders(cachedOrdersSync.orders || []);
       const shopScope = resolveShopScope({ user: auth?.user || directAuth.user, directory, canManageAll });
@@ -15191,6 +15244,10 @@ const server = http.createServer(async (req, res) => {
           ok: false,
           message: "文件中的中文已被保存为问号，原内容无法恢复。请从系统重新导出 Excel 文件，修改后直接上传 .xlsx；不要继续使用这份 CSV。未写入任何数据。",
         });
+        return;
+      }
+      if (settingsAtStart !== cachedOrderAnalysisSettings || (canManageAll && !hasPermission(getAuth(req), "performance_manage")) || !getAuth(req).user) {
+        sendJson(res, 409, { ok: false, message: "店铺归属或登录状态已变化，请刷新后重试。" });
         return;
       }
       const headers = grid[0].map((value) => String(value || "").replace(/[\s()（）_\-]/g, "").toLowerCase());
@@ -15264,15 +15321,7 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { ok: false, message: "没有可导入的有效数据行。" });
         return;
       }
-      if (!canManageAll) {
-        const managedGroups = new Set(shopScope.leaderGroups);
-        const byKey = new Map(directory.shops.map((shop) => [shop.key, shop]));
-        const outOfScope = updates.filter((update) => !managedGroups.has(byKey.get(update.key)?.projectGroup));
-        if (outOfScope.length) {
-          sendJson(res, 403, { ok: false, message: `您只能导入本组店铺，有 ${outOfScope.length} 个店铺不在您的项目组范围内。` });
-          return;
-        }
-      }
+      if (!canManageAll && rejectShopTransfers(res, directory, shopScope, updates)) return;
       cachedOrderAnalysisSettings = normalizeOrderAnalysisSettings(cachedOrderAnalysisSettings);
       const now = new Date().toISOString();
       const actor = auth.user?.displayName || auth.user?.username || "管理员";
@@ -16016,7 +16065,8 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (url.pathname.startsWith("/api/warehouses/") && req.method === "DELETE") {
-      if (!canManageModule(getAuth(req), "warehouses")) {
+      const auth = getAuth(req);
+      if (!canManageModule(auth, "warehouses")) {
         sendJson(res, 401, { ok: false, message: "删除仓库需要内部登录。" });
         return;
       }
@@ -16028,10 +16078,11 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
+      if (!warehouseWriteAllowed(auth, warehouseConnections[index], null)) return denyWarehouseWrite(res);
       const [deleted] = warehouseConnections.splice(index, 1);
       saveWarehouseConnections();
       pruneWarehouseCaches([deleted.id]);
-      appendActionLog(getAuth(req), "删除仓库授权", "warehouse", deleted.name || deleted.id, {
+      appendActionLog(auth, "删除仓库授权", "warehouse", deleted.name || deleted.id, {
         warehouseId: deleted.id,
         country: deleted.country,
         providerId: deleted.providerId,
@@ -16040,16 +16091,18 @@ const server = http.createServer(async (req, res) => {
         type: "warehouse_connection",
         nativeId: deleted.id,
       });
-      sendJson(res, 200, { ok: true, deletedId: deleted.id, warehouses: warehouseConnections.map(sanitizeWarehouse) });
+      sendJson(res, 200, { ok: true, deletedId: deleted.id, warehouses: visibleWarehouseConnections(auth).map(sanitizeWarehouse) });
       return;
     }
 
     if (url.pathname.startsWith("/api/warehouses/") && req.method === "POST") {
-      if (!canManageModule(getAuth(req), "warehouses")) {
+      const auth = getAuth(req);
+      if (!canManageModule(auth, "warehouses")) {
         sendJson(res, 401, { ok: false, message: "更新仓库需要内部登录。" });
         return;
       }
 
+      const payload = await parseRequestBody(req);
       const warehouseId = decodeURIComponent(url.pathname.replace("/api/warehouses/", ""));
       const index = warehouseConnections.findIndex((connection) => connection.id === warehouseId);
       if (index < 0) {
@@ -16057,10 +16110,10 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
-      const payload = await parseRequestBody(req);
       const previousConnection = warehouseConnections[index];
       const previousWarehouseCode = previousConnection.warehouseCode || previousConnection.warehouseId || "";
       const nextConnection = buildWarehouseConnection(payload, previousConnection);
+      if (!warehouseWriteAllowed(auth, previousConnection, nextConnection)) return denyWarehouseWrite(res);
       const bindingChanged = warehouseBindingChanged(previousConnection, nextConnection);
       if (bindingChanged) {
         pruneWarehouseCaches([
@@ -16072,7 +16125,7 @@ const server = http.createServer(async (req, res) => {
       }
       warehouseConnections[index] = nextConnection;
       saveWarehouseConnections();
-      appendActionLog(getAuth(req), "更新仓库授权", "warehouse", warehouseConnections[index].name || warehouseConnections[index].id, {
+      appendActionLog(auth, "更新仓库授权", "warehouse", warehouseConnections[index].name || warehouseConnections[index].id, {
         warehouseId: warehouseConnections[index].id,
         country: warehouseConnections[index].country,
         providerId: warehouseConnections[index].providerId,
@@ -16082,12 +16135,13 @@ const server = http.createServer(async (req, res) => {
         cachedWarehouseDataCleared: bindingChanged,
         credentialsReused: !payload.appKey && !payload.appSecret && !payload.clientId && !payload.clientSecret && !payload.token,
       });
-      sendJson(res, 200, { ok: true, warehouse: sanitizeWarehouse(warehouseConnections[index]), warehouses: warehouseConnections.map(sanitizeWarehouse) });
+      sendJson(res, 200, { ok: true, warehouse: sanitizeWarehouse(warehouseConnections[index]), warehouses: visibleWarehouseConnections(auth).map(sanitizeWarehouse) });
       return;
     }
 
     if (url.pathname === "/api/warehouses" && req.method === "POST") {
-      if (!canManageModule(getAuth(req), "warehouses")) {
+      const auth = getAuth(req);
+      if (!canManageModule(auth, "warehouses")) {
         sendJson(res, 401, { ok: false, message: "新增仓库需要内部登录。" });
         return;
       }
@@ -16095,14 +16149,19 @@ const server = http.createServer(async (req, res) => {
       const payload = await parseRequestBody(req);
       const connection = buildWarehouseConnection(payload);
 
+      if (!warehouseWriteAllowed(auth, null, connection)) return denyWarehouseWrite(res);
+      if (warehouseConnections.some((item) => item.id === connection.id)) {
+        sendJson(res, 409, { ok: false, message: "仓库标识已存在。" });
+        return;
+      }
       warehouseConnections = [connection, ...warehouseConnections];
       saveWarehouseConnections();
-      appendActionLog(getAuth(req), "新增仓库授权", "warehouse", connection.name || connection.id, {
+      appendActionLog(auth, "新增仓库授权", "warehouse", connection.name || connection.id, {
         warehouseId: connection.id,
         country: connection.country,
         providerId: connection.providerId,
       });
-      sendJson(res, 201, { ok: true, warehouse: sanitizeWarehouse(connection), warehouses: warehouseConnections.map(sanitizeWarehouse) });
+      sendJson(res, 201, { ok: true, warehouse: sanitizeWarehouse(connection), warehouses: visibleWarehouseConnections(auth).map(sanitizeWarehouse) });
       return;
     }
 
