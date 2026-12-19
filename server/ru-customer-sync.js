@@ -32,7 +32,15 @@ export async function recountCustomer(db,id,month) {
 }
 
 // The database queue survives restarts. Network requests never hold a database transaction.
-export function createCustomerSync(pool,yun,vault) {
+export async function queueSelf(db,ids,months,day=null){
+  await db.query(`INSERT INTO ru_ops.self_sync AS s(warehouse,month)
+    SELECT w,m FROM unnest($1::text[]) w CROSS JOIN unnest($2::text[]) m
+    ON CONFLICT(warehouse,month) DO UPDATE SET state='pending',message='',queued_at=now(),run_id=NULL
+    WHERE s.state NOT IN ('pending','running') AND ($3::date IS NULL OR
+      (s.queued_at AT TIME ZONE 'Asia/Shanghai')::date < $3::date)`,[ids,months,day]);
+}
+
+export function createCustomerSync(pool,yun,vault,syncSelf=false) {
   let running;
   async function daily(now) {
     const local=new Date(+now+8*3600000);
@@ -40,6 +48,7 @@ export function createCustomerSync(pool,yun,vault) {
     const day=local.toISOString().slice(0,10);
     const months=[day.slice(0,7)];
     if(local.getUTCDate()<=3)months.push(new Date(Date.parse(months[0]+"-01")-86400000).toISOString().slice(0,7));
+    if(syncSelf)await queueSelf(pool,yun.selfIds(),months,day);
     await pool.query(`INSERT INTO ru_ops.monthly_sync AS s(customer,month)
       SELECT b.customer,m FROM ru_ops.bindings b CROSS JOIN unnest($1::text[]) m
       WHERE b.sealed IS NOT NULL AND b.starts<=m
@@ -47,33 +56,56 @@ export function createCustomerSync(pool,yun,vault) {
       ON CONFLICT(customer,month) DO UPDATE SET state='pending',message='',queued_at=now(),run_id=NULL
         WHERE s.state NOT IN ('pending','running') AND (s.queued_at AT TIME ZONE 'Asia/Shanghai')::date < $2::date`,[months,day]);
   }
-  async function drain(now) {
-    if(!pool)return;
-    await daily(now);
+  async function drain(self) {
     for(;;){
       const run=randomUUID();
-      const {rows:[row]}=await pool.query(`WITH next AS (
+      const {rows:[row]}=await pool.query(self?`WITH next AS (
+        SELECT warehouse,month FROM ru_ops.self_sync
+        WHERE state='pending' OR (state='running' AND started_at<now()-interval '30 minutes')
+        ORDER BY queued_at,month DESC LIMIT 1 FOR UPDATE SKIP LOCKED
+      ) UPDATE ru_ops.self_sync s SET state='running',started_at=now(),run_id=$1 FROM next n
+        WHERE s.warehouse=n.warehouse AND s.month=n.month RETURNING s.warehouse AS "warehouseId",s.month`:`WITH next AS (
         SELECT s.customer,s.month FROM ru_ops.monthly_sync s JOIN ru_ops.bindings b USING(customer)
         WHERE b.sealed IS NOT NULL AND (s.state='pending' OR (s.state='running' AND s.started_at<now()-interval '30 minutes'))
-        ORDER BY s.queued_at,s.month DESC LIMIT 1 FOR UPDATE OF s SKIP LOCKED
+        ORDER BY s.month DESC,s.queued_at LIMIT 1 FOR UPDATE OF s SKIP LOCKED
       ) UPDATE ru_ops.monthly_sync s SET state='running',started_at=now(),run_id=$1
         FROM next n,ru_ops.bindings b WHERE s.customer=n.customer AND s.month=n.month AND b.customer=s.customer
         RETURNING s.customer,s.month,b.origin,b.company,b.warehouse,b.sealed`,[run]);
       if(!row)return;
-      let orders=null,message="";
+      let sheet=null,message="";
       try {
-        orders=await yun.count(row,vault.open(row));
+        sheet=await yun.sheet(row,self?null:vault.open(row));
       } catch(error) {
-        message=error instanceof CustomerWmsError?error.message:"客户仓统计失败，请检查授权后重新统计。";
+        message=error instanceof CustomerWmsError?error.message:"仓库统计失败，请检查授权后重新统计。";
       }
       // Unbind, replacement, stop and requeue invalidate any late response.
-      await pool.query(`UPDATE ru_ops.monthly_sync SET state=CASE WHEN $2::integer IS NULL THEN 'error' ELSE 'ok' END,
-        orders=coalesce($2,orders),synced_at=CASE WHEN $2 IS NULL THEN synced_at ELSE now() END,message=$3,run_id=NULL
-        WHERE customer=$4 AND month=$5 AND run_id=$1`,[run,orders,message,row.customer,row.month]);
+      const id=self?row.warehouseId:row.customer;
+      const db=await pool.connect();
+      try{
+        await db.query("BEGIN");
+        const updated=await db.query(self?`UPDATE ru_ops.self_sync SET state=CASE WHEN $2::integer IS NULL THEN 'error' ELSE 'ok' END,
+          message=$3,run_id=NULL WHERE warehouse=$4 AND month=$5 AND run_id=$1`:
+          `UPDATE ru_ops.monthly_sync SET state=CASE WHEN $2::integer IS NULL THEN 'error' ELSE 'ok' END,
+            orders=coalesce($2,orders),synced_at=CASE WHEN $2 IS NULL THEN synced_at ELSE now() END,message=$3,run_id=NULL
+            WHERE customer=$4 AND month=$5 AND run_id=$1`,[run,sheet?.summary.count??null,message,id,row.month]);
+        if(sheet && updated.rowCount){
+          await db.query(`INSERT INTO ru_ops.sheets AS d(warehouse,month,summary,shipments) VALUES($1,$2,$3,$4)
+            ON CONFLICT(warehouse,month) DO UPDATE SET shipments=EXCLUDED.shipments,updated_at=now(),
+              summary=CASE WHEN EXCLUDED.summary ? 'rentError' AND d.summary ? 'rent'
+                THEN EXCLUDED.summary || jsonb_build_object('rent',d.summary->'rent') ELSE EXCLUDED.summary END`,
+            [id,row.month,JSON.stringify(sheet.summary),JSON.stringify(sheet.shipments)]);
+        }
+        await db.query("COMMIT");
+      }catch(e){await db.query("ROLLBACK").catch(()=>{});throw e;}
+      finally{db.release();}
     }
   }
   return (now=new Date())=>{
-    running ||= drain(now).finally(()=>{running=null;});
+    running ||= (async()=>{
+      if(!pool)return;
+      await daily(now);
+      await Promise.all([drain(false),syncSelf?drain(true):null]);
+    })().finally(()=>{running=null;});
     return running;
   };
 }

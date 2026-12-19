@@ -3,14 +3,15 @@ import { randomUUID } from "node:crypto";
 import { selfIds } from "./ru-warehouse-scope.js";
 import { hasPermission, normalizeDataScopes } from "./access-control.js";
 import { createCustomerYun, customerVault } from "./ru-customer-yun.js";
-import { bindCustomer, unbindCustomer, recountCustomer, createCustomerSync } from "./ru-customer-sync.js";
+import { bindCustomer, unbindCustomer, recountCustomer, createCustomerSync, queueSelf } from "./ru-customer-sync.js";
+import { loadDetails, nextMonth } from "./ru-monthly-sheet.js";
 
 function requireValue(condition, message, statusCode = 400) {
   if (!condition) throw Object.assign(Error(message), { statusCode });
 }
 const today = () => new Date(Date.now() + 8 * 3600000).toISOString().slice(0,10);
 const validMonth = value => typeof value === "string" && /^20\d\d-(0[1-9]|1[012])$/.test(value) && value <= today().slice(0,7);
-const actions = { add:"登记俄罗斯客户仓", orders:"登记客户仓出库单量", paid:"确认仓储费收款", unpaid:"登记仓储费未结", stop:"停用客户仓",
+const actions = { rename:"修改客户仓名称",self:"重新核对自营仓",add:"登记俄罗斯客户仓", orders:"登记客户仓出库单量", paid:"确认仓储费收款", unpaid:"登记仓储费未结", stop:"停用客户仓",
   test:"测试客户仓连接",bind:"授权俄罗斯客户仓",unbind:"解除客户仓授权",recount:"重新统计客户仓",automatic:"恢复自动单量" };
 const permission = auth => {
   const scopes = normalizeDataScopes(auth?.user?.dataScopes);
@@ -45,8 +46,8 @@ export function createRuMonthly(url,options={}) {
   pool?.on("error", () => console.warn("[ru-monthly] idle connection lost"));
   const yun=createCustomerYun(options);
   const vault=customerVault(options.secret);
-  const sync=createCustomerSync(pool,yun,vault);
-  async function read(auth, month) {
+  const sync=createCustomerSync(pool,yun,vault,options.syncSelf);
+  async function read(auth, month,params=null) {
     const permissions = permission(auth);
     requireValue(validMonth(month), "请选择有效的当月或历史月份。");
     requireValue(pool,"俄罗斯仓月结数据库未启用。",503);
@@ -54,8 +55,11 @@ export function createRuMonthly(url,options={}) {
     try {
       await db.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
       const {rows} = await db.query(currentRows,[month]);
+      const sheets=new Map((await db.query(`SELECT warehouse,summary,updated_at FROM ru_ops.sheets WHERE month=$1`,[month])).rows.map(r=>[r.warehouse,r]));
+      const jobs=(await db.query("SELECT warehouse,state,message FROM ru_ops.self_sync WHERE month=$1",[month])).rows;
       const customers = rows.filter(r=>!r.stops || month<r.stops).map(r=>({
         ...r, revision:r.revision || "0", payment:r.payment || "unknown",
+        summary:sheets.get(r.id)?.summary,
         orders:r.manualOrders??r.autoOrders,
         ...(!permissions.authorize ? {origin:undefined,company:undefined,warehouse:undefined} : {}),
         ...(!permissions.manage ? {reason:undefined,manualActor:undefined} : {}),
@@ -72,17 +76,37 @@ export function createRuMonthly(url,options={}) {
       const own = selfIds.map((id,i)=>{
         const row = totals.rows.find(r=>r.warehouse_id===id);
         const result = (meta.results||[]).find(r=>r.warehouseId===id);
-        const complete = Boolean(row && row.first_day && row.first_day <= month+"-01" && !Number(row.missing) &&
-          result?.ok && !result.skipped && !result.usingPreviousSuccessfulData && result.orderApiComplete!==false &&
-          meta.syncedAt && new Date(Date.parse(meta.syncedAt)+28800000).toISOString().slice(0,7)>=month);
-        return { name:"俄罗斯"+(i+1)+"仓", orders:row?Number(row.n):null, complete };
+        const sheet=sheets.get(id);
+        const job=jobs.find(j=>j.warehouse===id);
+        const fresh=result?.ok && !result.skipped && result.orderApiComplete!==false &&
+          !result.orderApiReachedPageLimit && !result.usingPreviousSuccessfulData;
+        const stamp=result?.lastSuccessfulAt || (fresh?meta.syncedAt:null);
+        const asDay=Number.isFinite(Date.parse(stamp))?new Date(Date.parse(stamp)+28800000).toISOString().slice(0,10):"";
+        const end=month===today().slice(0,7)?today():new Date(Date.parse(nextMonth(month)+"-01")-86400000).toISOString().slice(0,10);
+        const windows=result?.coverageWindows||[];
+        const covered=windows.length?windows.some(w=>w.from<=month+"-01" && w.to>=end):
+          Boolean(fresh && row?.first_day && row.first_day<=month+"-01");
+        // Self sync publishes each warehouse atomically. A failed chunk retains the last committed coverage.
+        const ledgerOk=Boolean(covered && asDay.slice(0,7)>=month && !Number(row?.missing) &&
+          (fresh || (result?.usingPreviousSuccessfulData && result?.lastSuccessfulAt)));
+        const useSheet=Boolean(sheet && (!ledgerOk || +sheet.updated_at>=Date.parse(stamp)));
+        const count=useSheet?sheet.summary.count:row?Number(row.n):ledgerOk?0:null;
+        return {id,name:"俄罗斯"+(i+1)+"仓",orders:count,complete:useSheet||ledgerOk,
+          source:useSheet?"sheet":"ledger",asOf:useSheet?sheet.updated_at:stamp,
+          stale:(!fresh&&!useSheet)||job?.state==="error",state:job?.state,message:job?.message,
+          summary:sheet?.summary,detailAt:sheet?.updated_at,changed:!!sheet && !useSheet && sheet.summary.count!==count};
       });
+      if(params?.has("warehouse")){
+        const details=await loadDetails(db,{own,customers,month},params.get("warehouse"),params);
+        await db.query("COMMIT");
+        return details;
+      }
       await db.query("COMMIT");
       const selfOrders = own.reduce((s,w)=>s+(w.orders||0),0);
       const customerOrders = customers.reduce((s,w)=>s+(w.orders||0),0);
       const missing = customers.filter(c=>c.orders===null || (c.manualOrders===null && c.state==="error")).length;
       return { ok:true,month,asOf:meta.syncedAt || "",permissions,own,customers,selfOrders,customerOrders,missing,
-        total:missing || own.some(w=>!w.complete) ? null : selfOrders+customerOrders,
+        knownTotal:selfOrders+customerOrders,total:missing || own.some(w=>!w.complete) ? null : selfOrders+customerOrders,
         paid:customers.filter(c=>c.payment==="paid").length };
     } catch(e) { await db.query("ROLLBACK").catch(()=>{});throw e; }
     finally { db.release(); }
@@ -92,10 +116,16 @@ export function createRuMonthly(url,options={}) {
     const perms = permission(auth);
     const { month,kind } = input || {};
     requireValue(typeof kind==="string" && Object.hasOwn(actions,kind) && validMonth(month),"月份或操作无效。");
-    const authorized=["test","bind","unbind"].includes(kind)?perms.authorize:
+    const authorized=["test","bind","unbind","rename"].includes(kind)?perms.authorize:
       ["paid","unpaid"].includes(kind)?perms.finance:perms.manage;
     requireValue(authorized,"没有执行此操作的权限。",403);
     requireValue(pool,"俄罗斯仓月结数据库未启用。",503);
+    if(kind==="self"){
+      const ids=yun.selfIds().filter(id=>!input.id || id===input.id);
+      requireValue(options.syncSelf && ids.length,"没有可用的俄罗斯自营仓。");
+      await queueSelf(pool,ids,[month]);
+      return {action:actions.self,details:{kind,month}};
+    }
     const verified=["test","bind"].includes(kind)?await yun.inspect(input):null;
     if(kind==="test")return {info:verified.info};
     if(kind==="bind")requireValue(input.company===verified.info.company && input.confirmedOrigin===verified.info.origin &&
@@ -106,10 +136,12 @@ export function createRuMonthly(url,options={}) {
       await db.query("BEGIN");
       await db.query("SET LOCAL lock_timeout='3s'");
       let id, name;
-      if (kind==="add" || (kind==="bind" && !input.id)) {
+      if (kind==="add" || kind==="rename" || (kind==="bind" && !input.id)) {
         name = typeof input.name==="string" ? input.name.normalize("NFKC").trim() : "";
         requireValue(name && name.length<=60 && !/[\u0000-\u001f]/.test(name) &&
           !/^(俄罗斯)?(1仓|2仓|一仓|二仓|国投仓库?)$/.test(name.replace(/\s/g,"")),"请填写独立的客户仓名称，不能使用自营仓或已停用的国投仓。");
+      }
+      if (kind==="add" || (kind==="bind" && !input.id)) {
         id = randomUUID();
         await db.query("INSERT INTO ru_ops.customers(id,name,starts,actor) VALUES($1,$2,$3,$4)",[id,name,month,actor]);
         if(kind==="bind"){
@@ -123,11 +155,15 @@ export function createRuMonthly(url,options={}) {
         await db.query("SELECT pg_advisory_xact_lock(172004,hashtext($1))",[id]);
         const c = (await db.query("SELECT * FROM ru_ops.customers WHERE id=$1",[id])).rows[0];
         requireValue(c && month>=c.starts,"该月未登记此客户仓。",404);
-        name=c.name;
+        if(kind!=="rename")name=c.name;
         const state = (await db.query(`SELECT max(version)::text AS revision, max(month) FILTER (WHERE kind='stop') AS stops,
           max(month) FILTER (WHERE kind IN ('orders','paid','unpaid')) AS last_entry FROM ru_ops.changes WHERE customer=$1`,[id])).rows[0];
         requireValue(input.revision===(state.revision||"0"),"数据已变化，请刷新后再操作。",409);
         requireValue(!state.stops || month<state.stops,"该月份客户仓已停用。",409);
+        if(kind==="rename"){
+          requireValue(!state.stops,"已停用仓库不能改名。",409);
+          await db.query("UPDATE ru_ops.customers SET name=$2 WHERE id=$1",[id,name]);
+        }
         if(kind==="stop") requireValue(!state.stops && (!state.last_entry || state.last_entry<month),
           "所选月份或以后已有记录，请从无业务记录的月份开始停用。",409);
         if(kind==="bind"){
@@ -148,7 +184,7 @@ export function createRuMonthly(url,options={}) {
         const receipt = kind==="paid"?input.received:null;
         if(kind==="paid") requireValue(typeof receipt==="string" && /^20\d\d-\d\d-\d\d$/.test(receipt) &&
           Number.isFinite(Date.parse(receipt)) && new Date(receipt).toISOString().slice(0,10)===receipt && receipt<=today(),"请填写真实有效的收款日期。");
-        const evidence = ["paid","unpaid","orders"].includes(kind) && typeof input.evidence==="string" ? input.evidence.trim():"";
+        const evidence = kind==="rename"?c.name:["paid","unpaid","orders"].includes(kind) && typeof input.evidence==="string" ? input.evidence.trim():"";
         if(["paid","unpaid"].includes(kind)) requireValue(evidence.length>0 && evidence.length<=100,"请填写收款凭据编号或未结原因。");
         if(kind==="orders"){
           requireValue(Number.isInteger(input.orders) && input.orders>=0 && input.orders<=99999999,"单量必须是非负整数。");

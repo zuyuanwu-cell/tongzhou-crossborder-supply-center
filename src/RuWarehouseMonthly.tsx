@@ -1,6 +1,7 @@
 import React from "react";
 import { Plus, RefreshCw, CheckCircle2, Warehouse, ArrowUpRight } from "lucide-react";
 import { requestJson } from "./api";
+import { WarehouseBreakdown, type MonthWarehouse } from "./RuOutboundDetails";
 import "./ru-warehouse-monthly.css";
 
 type Customer = {
@@ -12,11 +13,11 @@ type Customer = {
 };
 type Report = {
   month:string; asOf:string; permissions:{manage:boolean;finance:boolean;authorize:boolean};
-  own:{name:string;orders:number|null;complete:boolean}[];
+  own:MonthWarehouse[]; knownTotal:number;
   customers:Customer[]; selfOrders:number; customerOrders:number;total:number|null; missing:number; paid:number;
 };
 const path="/api/ru-warehouse-monthly";
-const titles = { add:"登记客户仓", orders:"登记实发单量", paid:"确认收到仓储费", unpaid:"登记仓储费未结", stop:"停用客户仓",
+const titles = { rename:"修改仓库名称",self:"重新核对自营仓",add:"登记客户仓", orders:"登记实发单量", paid:"确认收到仓储费", unpaid:"登记仓储费未结", stop:"停用客户仓",
   bind:"授权客户仓",unbind:"解除授权",recount:"重新统计",automatic:"恢复自动单量" };
 type Identity = {origin:string;company:string;companyName:string;warehouse:string;warehouseName:string};
 const stateLabel={pending:"待同步",running:"统计中",ok:"已同步",error:"同步失败",cancelled:"已取消"};
@@ -47,7 +48,7 @@ export function RuWarehouseMonthly() {
   },[month,reload]);
   React.useEffect(()=>{if(form) dialog.current?.showModal();},[form]);
   React.useEffect(()=>{
-    if(form || pending || !report?.customers.some(w=>w.state==="pending" || w.state==="running"))return;
+    if(form || pending || !report || ![...report.own,...report.customers].some(w=>w.state==="pending" || w.state==="running"))return;
     const timer=setTimeout(()=>setReload(x=>x+1),5000);
     return ()=>clearTimeout(timer);
   },[form,pending,report]);
@@ -89,16 +90,18 @@ export function RuWarehouseMonthly() {
     {pending && !data && <p role="status">正在核对各仓实发单量和收款记录…</p>}
     {data && <>
       <div className="ru-stats">
-        <article><span>俄罗斯合计实发单量</span><strong>{fmt(data.total)}</strong>
-          <small>{data.total===null?"存在缺失，暂不出合计":month===localDay().slice(0,7)?"本月累计 · 单":"自然月合计 · 单"}</small></article>
+        <article><span>{data.total===null?"俄罗斯已取数小计":"俄罗斯合计实发单量"}</span><strong>{fmt(data.total??data.knownTotal)}</strong>
+          <small>{data.total===null?"部分仓库待核，暂列小计":data.own.some(w=>w.stale)?"含上次成功数据":month===localDay().slice(0,7)?"本月累计 · 单":"自然月合计 · 单"}</small></article>
         <article><span>自营仓实发</span><strong>{fmt(data.selfOrders)}</strong>
           <small>{data.own.map(w=>w.name.replace("俄罗斯","")+" "+fmt(w.orders)+(w.complete?"":"（待核）")).join("　")}</small></article>
-        <article><span>客户仓实发</span><strong>{data.missing?"待补齐":fmt(data.customerOrders)}</strong>
+        <article><span>客户仓实发</span><strong>{fmt(data.customerOrders)}</strong>
           <small>{data.missing?data.missing+" 个仓待登记或复核":data.customers.length+" 个客户仓"}</small></article>
         <article><span>客户仓储费已收款</span><strong>{data.customers.length?data.paid+" / "+data.customers.length:"—"}</strong>
           <small>{data.customers.length?"按财务确认记录统计":"本月无客户仓需要确认"}</small></article>
       </div>
-      {data.own.some(w=>!w.complete) && <p className="ru-warning">自营仓存在同步异常或历史覆盖不足。自营单量仅展示可核对记录，合计暂缺。</p>}
+      {data.own.some(w=>!w.complete) && <p className="ru-warning">{data.own.filter(w=>!w.complete).map(w=>w.name).join("、")} 尚未覆盖整段出库日期。可通过「重新核对自营仓」按月补取订单和费用。</p>}
+      {data.own.some(w=>w.stale && w.complete) && <p className="ru-warning">{data.own.filter(w=>w.stale && w.complete).map(w=>w.name+"（"+(w.asOf?localTime(w.asOf):"时间待核")+"）").join("、")} 本次同步异常，已沿用上次成功数据。</p>}
+      <WarehouseBreakdown key={month} own={data.own} customers={data.customers} month={month} manage={data.permissions.manage} onSync={()=>open("self")}/>
       <section className="ru-sheet">
         <header><div><h3>客户仓单量与收款</h3><p>每天 05:00 更新实发单量，月初前三天复核上月。客户仓数据仅用于月结。</p></div>
         <div className="ru-tools">
@@ -107,7 +110,7 @@ export function RuWarehouseMonthly() {
         </div></header>
         {data.customers.length===0?<div className="ru-empty"><Warehouse size={27}/><strong>本月没有在用的客户仓</strong>
           <p>合计单量仅包含俄罗斯 1 仓和 2 仓。已停用仓的历史记录单独保留。</p></div>:
-          <div className="ru-scroll"><table><thead><tr><th>客户仓</th><th>自动单量</th><th>核定单量</th><th>月结单量</th><th>同步状态</th><th>月结仓储费</th><th>收款日期与依据</th><th>操作</th></tr></thead>
+          <div className="ru-scroll"><table><thead><tr><th>客户仓</th><th>自动单量</th><th>核定单量</th><th>月结单量</th><th>同步状态</th><th>收款状态</th><th>收款日期与依据</th><th>操作</th></tr></thead>
           <tbody>{data.customers.map(w=><tr key={w.id}><td><b>{w.name}</b><small>{w.bound?"已授权":w.syncStarts?"已解除授权":"手动登记"}</small>
             {w.company && <small>{w.company} · {w.warehouse}</small>}</td>
             <td>{w.autoOrders==null?"—":fmt(w.autoOrders)}</td>
@@ -118,6 +121,7 @@ export function RuWarehouseMonthly() {
             <td><span className={"ru-state "+w.payment}>{w.payment==="paid" && <CheckCircle2 size={14}/>}{payment[w.payment]}</span></td>
             <td>{w.received||"—"}{w.evidence && <small>{w.evidence}</small>}{w.actor && <small>{w.actor}</small>}</td>
             <td><div className="ru-actions">
+              {data.permissions.authorize && !w.stops && <button onClick={()=>open("rename",w)}>改名</button>}
               {data.permissions.manage && <button onClick={()=>open("orders",w)}>{w.syncStarts && w.syncStarts<=month?"核定单量":"填单量"}</button>}
               {data.permissions.manage && w.autoOrders!=null && w.manualOrders!=null && <button onClick={()=>open("automatic",w)}>恢复自动</button>}
               {data.permissions.manage && w.bound && w.syncStarts && w.syncStarts<=month && <button disabled={w.state==="pending" || w.state==="running"} onClick={()=>open("recount",w)}>重新统计</button>}
@@ -133,7 +137,9 @@ export function RuWarehouseMonthly() {
     </>}
     {form && <dialog ref={dialog} aria-label={title} onCancel={e=>{e.preventDefault();close();}}>
       <form onSubmit={submit} autoComplete="off"><h3>{title}</h3>
-        {form.kind!=="bind" && <p>{month}　{form.customer?.name || "从本月开始计入客户仓"}</p>}
+        {form.kind!=="bind" && form.kind!=="self" && <p>{month}　{form.customer?.name || "从本月开始计入客户仓"}</p>}
+        {form.kind==="rename" && <><label>仓库名称<input required name="name" autoFocus maxLength={60} defaultValue={selected?.name}/></label><p>所有月份统一显示新名称，仓库编码、授权、核定单量和收款记录保持不变。</p></>}
+        {form.kind==="self" && <p>从自营 1 仓和 2 仓重新读取 {month} 的出库单、SKU 和费用。后台核对期间保留已有数据，仅更新本页。</p>}
         {form.kind==="bind" && <fieldset disabled={writing} onChange={()=>{setIdentity(null);setMessage("");}}>
           <p>使用客户独立的 YunWMS 账号，仅汇总实发单量。密钥加密保存，授权后不再显示。</p>
           {selected?<b>{selected.name}</b>:<label>客户仓名称<input name="name" autoFocus required maxLength={60} placeholder="填写对账使用的名称"/></label>}

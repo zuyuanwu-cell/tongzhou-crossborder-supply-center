@@ -657,6 +657,7 @@ const integrationCredentialSecret = String(process.env.INTEGRATION_CREDENTIAL_EN
   || (isProductionRuntime ? "" : createHash("sha256").update(`tongzhou-integration-local:${sessionSecret}`).digest("hex"));
 assertSecureRuntimeConfig();
 const ruMonthly = createRuMonthly(storageUrl("ledger", inventoryLedgerDbPath), {
+  syncSelf:true,
   secret: integrationCredentialSecret,
   getSelf: () => warehouseConnections,
 });
@@ -16827,12 +16828,12 @@ async function handleRequest(req, res) {
       const auth = getAuth(req);
       res.setHeader("Cache-Control","no-store");
       try {
-        if (req.method==="GET") sendJson(res,200,await ruMonthly.read(auth,url.searchParams.get("month")));
+        if (req.method==="GET") sendJson(res,200,await ruMonthly.read(auth,url.searchParams.get("month"),url.searchParams));
         else if (req.method==="POST") {
           const event = await ruMonthly.change(auth,await parseRequestBody(req,4096));
           if (event.action) appendActionLog(auth,event.action,"ru_warehouse_monthly","俄罗斯仓月结",{kind:event.details.kind,month:event.details.month});
           sendJson(res,200,{ok:true,info:event.info});
-          if (["bind","recount"].includes(event.details?.kind)) {
+          if (["bind","recount","self"].includes(event.details?.kind)) {
             void ruMonthly.sync().catch(()=>console.warn("[ru-monthly] queue temporarily unavailable"));
           }
         } else sendJson(res,405,{ok:false,message:"请求方法不支持。"});

@@ -45,5 +45,29 @@
 .ru-month label{gap:7px;font-size:14px;min-width:0}
 .ru-month form input{min-width:0;width:100%;box-sizing:border-box}
 .ru-month form .ru-tools{justify-content:flex-end;margin-top:12px}
+.ru-month .ru-link{padding:0;min-height:26px;border:0;font-size:14px;color:#1558ad;text-align:left;justify-content:flex-start;background:none;overflow-wrap:anywhere}
+.ru-month .ru-link:hover{text-decoration:underline}
+.ru-month .ru-link svg{flex:none}
+.ru-month .ru-breakdown table{min-width:930px;font-variant-numeric:tabular-nums}
+.ru-breakdown td:last-child{width:17%}
+.ru-breakdown tfoot{font-weight:650;background:#f1f6fd}
+.ru-month .ru-detail{width:min(1150px,96vw);max-width:96vw;padding:0;overflow:hidden}
+.ru-month .ru-detail[open]{display:flex;flex-direction:column}
+.ru-month .ru-detail header{padding:16px 22px}
+.ru-detail>.ru-scroll{overflow:auto;min-height:110px;scrollbar-gutter:stable}
+.ru-month .ru-detail table{min-width:690px}
+.ru-month .ru-detail td:first-child{width:14%}
+.ru-detail th{position:sticky;top:0;z-index:1}
+.ru-month .ru-detail td:last-child{width:19%}
+.ru-detail>p,.ru-detail .ru-scroll>p{padding:12px 20px}
+.ru-detail-numbers{display:flex;flex-wrap:wrap;gap:14px 32px;padding:16px 22px;background:#f1f6fc;font-size:13px;color:#59728e}
+.ru-detail-numbers b{display:block;font-size:19px;color:#173f73;margin-top:4px}
+.ru-detail-nav,.ru-detail-nav form,.ru-pager{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.ru-detail-nav,.ru-pager{justify-content:space-between;padding:12px 20px;font-size:13px}
+.ru-month .ru-detail-nav form{display:flex;flex-direction:row;min-width:0}
+.ru-month .ru-detail-nav input{width:210px;max-width:100%}
+.ru-pager{justify-content:flex-end;border-top:1px solid #e5ebf4}
+.ru-detail meter{width:68px}
+@media(max-width:620px){.ru-month .ru-detail[open]{display:block;overflow:auto}.ru-detail-numbers{gap:8px 20px}.ru-detail-numbers b{font-size:15px}.ru-detail .ru-scroll{max-height:47vh}.ru-month .ru-detail-nav input{width:175px}.ru-detail-nav,.ru-pager{padding:9px 12px}}
 @media(max-width:1020px){.ru-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:580px){.ru-stats{grid-template-columns:1fr 1fr;gap:7px}.ru-month article{padding:12px;gap:6px}.ru-month .ru-sheet header{padding:13px}.ru-month small{font-size:11px}.ru-month{gap:12px}}

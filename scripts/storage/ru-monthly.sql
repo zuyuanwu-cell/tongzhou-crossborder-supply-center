@@ -1,4 +1,4 @@
--- Apply as ledger owner. Only encrypted credentials and monthly counts enter ru_ops.
+-- Apply as ledger owner. Keep credentials and minimal settlement data separate from operational orders.
 BEGIN;
 SET LOCAL lock_timeout='4s';
 CREATE SCHEMA IF NOT EXISTS ru_ops;
@@ -27,7 +27,8 @@ GRANT SELECT,INSERT ON ru_ops.customers,ru_ops.changes TO tz_ledger_runtime;
 GRANT USAGE ON SEQUENCE ru_ops.changes_version_seq TO tz_ledger_runtime;
 ALTER TABLE ru_ops.changes DROP CONSTRAINT IF EXISTS changes_kind_check;
 ALTER TABLE ru_ops.changes ADD CONSTRAINT changes_kind_check
-  CHECK(kind IN ('orders','paid','unpaid','stop','bind','unbind','recount','automatic'));
+  CHECK(kind IN ('orders','paid','unpaid','stop','bind','unbind','recount','automatic','rename'));
+GRANT UPDATE(name) ON ru_ops.customers TO tz_ledger_runtime;
 CREATE TABLE IF NOT EXISTS ru_ops.bindings (
   customer uuid PRIMARY KEY REFERENCES ru_ops.customers,
   origin text NOT NULL, company text NOT NULL, warehouse text NOT NULL,
@@ -47,4 +48,22 @@ CREATE TABLE IF NOT EXISTS ru_ops.monthly_sync (
 GRANT SELECT,INSERT ON ru_ops.bindings,ru_ops.monthly_sync TO tz_ledger_runtime;
 GRANT UPDATE(sealed,changed_at) ON ru_ops.bindings TO tz_ledger_runtime;
 GRANT UPDATE(state,message,orders,synced_at,queued_at,run_id,started_at) ON ru_ops.monthly_sync TO tz_ledger_runtime;
+CREATE TABLE IF NOT EXISTS ru_ops.sheets (
+  warehouse text NOT NULL, month text NOT NULL CHECK(month ~ '^20[0-9]{2}-(0[1-9]|1[012])$'),
+  summary jsonb NOT NULL, shipments jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY(warehouse,month)
+);
+CREATE TABLE IF NOT EXISTS ru_ops.self_sync (
+  warehouse text NOT NULL, month text NOT NULL CHECK(month ~ '^20[0-9]{2}-(0[1-9]|1[012])$'),
+  state text NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','running','ok','error')),
+  message text NOT NULL DEFAULT '', queued_at timestamptz NOT NULL DEFAULT now(),
+  run_id uuid, started_at timestamptz, PRIMARY KEY(warehouse,month)
+);
+GRANT SELECT,INSERT ON ru_ops.sheets,ru_ops.self_sync TO tz_ledger_runtime;
+GRANT UPDATE(summary,shipments,updated_at) ON ru_ops.sheets TO tz_ledger_runtime;
+GRANT UPDATE(state,message,queued_at,run_id,started_at) ON ru_ops.self_sync TO tz_ledger_runtime;
+-- Existing successful counts stay visible while the first detailed snapshots are built.
+UPDATE ru_ops.monthly_sync s SET state='pending',queued_at=now(),message=''
+  FROM ru_ops.bindings b WHERE b.customer=s.customer AND b.sealed IS NOT NULL AND s.state='ok'
+    AND NOT EXISTS(SELECT FROM ru_ops.sheets d WHERE d.warehouse=s.customer::text AND d.month=s.month);
 COMMIT;

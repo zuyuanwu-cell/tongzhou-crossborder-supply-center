@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
 import { parseYunResponse, yunCredentials, yunEnvelope } from "./wms-adapters.js";
 import { selfIds } from "./ru-warehouse-scope.js";
+import { shipment, summarize, readRent } from "./ru-monthly-sheet.js";
 
 export class CustomerWmsError extends Error {
   constructor(message) { super(message); this.statusCode = 422; }
@@ -45,11 +46,11 @@ export function customerVault(secret) {
   };
 }
 
-async function request(credentials, service, params) {
+async function request(credentials, service, params, self=false) {
   const controller = new AbortController();
   const timer = setTimeout(()=>controller.abort(),20000);
   try {
-    const response = await fetch(yunOrigin(credentials.baseUrl)+"/default/svc/web-service",{
+    const response = await fetch(self?credentials.baseUrl:yunOrigin(credentials.baseUrl)+"/default/svc/web-service",{
       method:"POST", redirect:"error", signal:controller.signal,
       headers:{"Content-Type":"text/xml; charset=utf-8", SOAPAction:"callService"},
       body:yunEnvelope(credentials,service,params),
@@ -65,11 +66,11 @@ async function request(credentials, service, params) {
   } finally { clearTimeout(timer); }
 }
 
-async function* pages(call, service, params, sample=false) {
+async function* pages(call, service, params, sample=false, size=200) {
   let fetched=0, expected;
   const seen = new Set();
   for (let page=1;page<=2000;page++) {
-    const data=await call(service,{...params,page,pageSize:sample?1:200});
+    const data=await call(service,{...params,page,pageSize:sample?1:size});
     const more=String(data.nextPage).toLowerCase();
     const rows=data.data;
     const error="YunWMS 分页不完整或数据已变化，请重新统计。";
@@ -100,8 +101,15 @@ const orderParams=(month,warehouse)=>({
 });
 
 export function createCustomerYun({getSelf=()=>[],transport=request}={}) {
-  const api=credentials=>async(service,params={})=>{
-    const result=await transport(credentials,service,params);
+  const api=(credentials,self=false)=>async(service,params={})=>{
+    let result;
+    for(let i=0;i<3;i++){
+      try{result=await transport(credentials,service,params,self);break;}
+      catch(error){
+        if(i===2 || !(error instanceof CustomerWmsError) || !error.message.includes("连接或响应异常"))throw error;
+        await new Promise(resolve=>setTimeout(resolve,1000*(i+1)));
+      }
+    }
     check(String(result?.ask).toLowerCase()==="success",
       "YunWMS "+service+" 调用失败，请检查密钥和接口权限。");
     return result;
@@ -143,13 +151,26 @@ export function createCustomerYun({getSelf=()=>[],transport=request}={}) {
     }
     return {credentials,info:{origin,warehouse,...identity,warehouseName:clean(match.warehouse_desc||match.warehouse_name).slice(0,100)}};
   }
-  async function count(row,credentials) {
-    check(yunOrigin(credentials.baseUrl)===row.origin && (await verifyAccount(credentials)).company===row.company,
-      "客户公司代码已变更，已暂停本次统计。");
-    const numbers=new Set();
-    await verifyWarehouse(api(credentials),row.warehouse);
+  async function sheet(row,credentials) {
+    const self=selfIds.includes(row.warehouseId);
+    if(self){
+      const w=getSelf().find(x=>x.id===row.warehouseId);
+      check(w && w.providerId==="yunwms_ru" && w.status!=="已停用","自营仓授权不可用。");
+      credentials=yunCredentials(w);
+      const warehouse=code(credentials.warehouseCode);
+      check(warehouse===["MX001","DD001"][selfIds.indexOf(w.id)],"自营仓编码不匹配。");
+      const account=await api(credentials,true)("getAccount");
+      row={...row,warehouse,company:code(account.data?.company_code)};
+      check(row.company,"未能核对自营仓公司。");
+    }else{
+      check(yunOrigin(credentials.baseUrl)===row.origin && (await verifyAccount(credentials)).company===row.company,
+        "客户公司代码已变更，已暂停本次统计。");
+    }
+    const call=api(credentials,self);
+    const numbers=new Map();
+    const warehouse=await verifyWarehouse(call,row.warehouse);
     const params=orderParams(row.month,row.warehouse);
-    for await(const rows of pages(api(credentials),"getOrderList",params)){
+    for await(const rows of pages(call,"getOrderList",params,false,self?500:200)){
       for(const order of rows){
         check(code(order?.company_code)===row.company && code(order.warehouse_code),"订单归属缺失或客户不匹配。");
         if(code(order.warehouse_code)!==row.warehouse)continue;
@@ -159,10 +180,15 @@ export function createCustomerYun({getSelf=()=>[],transport=request}={}) {
         check(status==="D" && /^\d{4}-\d{2}-\d{2}$/.test(date) &&
           date>=params.ship_date_from.slice(0,10) && date<=params.ship_date_to.slice(0,10) &&
           clean(order.order_code),"实发订单状态、出库日期或单号不完整，请核对后重试。");
-        numbers.add(clean(order.order_code));
+        const item=shipment(order);
+        if(!numbers.has(item.no))numbers.set(item.no,item);
       }
     }
-    return numbers.size;
+    const shipments=[...numbers.values()];
+    const {summary}=summarize(shipments);
+    try{summary.rent=await readRent(call,Number(warehouse.warehouse_id),row.month,row.company);}
+    catch{summary.rentError="仓租账单未能完整核实，请重新统计。";}
+    return {shipments,summary};
   }
-  return {inspect,count};
+  return {inspect,sheet,selfIds:()=>getSelf().filter(w=>selfIds.includes(w.id)&&w.status!=="已停用").map(w=>w.id)};
 }
