@@ -152,7 +152,7 @@ export function RuWarehouseMonthly() {
         {form.kind==="orders" && linked && <label>核定原因<input required name="evidence" maxLength={100} placeholder="例如客户已确认的对账差异"/></label>}
         {form.kind==="paid" && <label>实际收款日期<input required type="date" name="received" max={localDay()} defaultValue={form.customer?.received||""}/></label>}
         {(form.kind==="paid" || form.kind==="unpaid") && <label>{form.kind==="paid"?"收款凭据编号":"未结原因或更正说明"}<input name="evidence" required maxLength={100} placeholder="仅填对账依据，请勿录入银行账号"/></label>}
-        {form.kind==="stop" && <p>所选月份起不再统计此仓。此前的单量及收款记录会保留。请确认所选月及以后没有已登记的业务。</p>}
+        {form.kind==="stop" && <p>所选月份起不再统计此仓。{selected?.bound?"停用后将同时解除授权并删除密钥。":""}此前的单量及收款记录会保留。请确认所选月及以后没有已登记的业务。</p>}
         {message && <p className="ru-warning" role="alert">{message}</p>}
         <div className="ru-tools"><button type="button" disabled={writing} onClick={close}>取消</button><button className="ru-main" disabled={writing}>{writing?"处理中…":form.kind==="bind"?(identity?"确认授权":"测试连接"):title}<ArrowUpRight size={15}/></button></div>
       </form></dialog>}

@@ -14,7 +14,8 @@ export async function bindCustomer(db, id, month, until, verified, vault) {
     WHERE (b.origin,b.company,b.warehouse)=(EXCLUDED.origin,EXCLUDED.company,EXCLUDED.warehouse)
     RETURNING starts`,[id,origin,company,warehouse,month,sealed]);
   if(!binding.rowCount)throw new CustomerWmsError("不能把历史月结转给其他账号或仓库，请另建客户仓。");
-  await db.query(queue,[id,binding.rows[0].starts,until]);
+  if(binding.rows[0].starts!==month)throw new CustomerWmsError("已有授权不能更改起算月份，请刷新后重试。");
+  await db.query(queue,[id,month,until]);
 }
 
 export async function unbindCustomer(db,id) {

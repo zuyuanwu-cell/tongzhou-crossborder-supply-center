@@ -22,7 +22,6 @@
 .ru-month .ru-empty svg{margin-bottom:6px;color:#487ab8}
 .ru-month .ru-scroll{overflow:auto}
 .ru-month table{width:100%;min-width:1010px;border-collapse:collapse;font-size:13px}
-.ru-month th{white-space:nowrap}
 .ru-month td:nth-child(-n+4){font-variant-numeric:tabular-nums}
 .ru-month td:first-child{min-width:115px}
 .ru-month td:nth-child(5){width:17%}
@@ -31,8 +30,8 @@
 .ru-month .ru-tested{padding:12px;background:#e7f7ef;color:#106543;font-size:13px;line-height:1.7;border-radius:8px;overflow-wrap:anywhere}
 .ru-month fieldset{display:grid;gap:12px;border:0;min-width:0;padding:0;margin:0}
 .ru-month input[readonly]{background:#f3f6fa;color:#536783}
-.ru-month th,.ru-month td{padding:14px 18px;text-align:left;border-bottom:1px solid #e5ebf4;white-space:normal;overflow-wrap:anywhere}
-.ru-month th{color:#57708c;background:#f6f9fd}
+.ru-month th,.ru-month td{padding:14px 12px;text-align:left;border-bottom:1px solid #e5ebf4;white-space:normal;overflow-wrap:anywhere}
+.ru-month th{color:#57708c;background:#f6f9fd;white-space:nowrap}
 .ru-month td small{display:block;max-width:260px}
 .ru-month .ru-actions{justify-content:flex-start;gap:5px}
 .ru-month .ru-actions button{padding:4px 7px;min-height:28px;font-size:12px}
