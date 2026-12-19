@@ -181,6 +181,7 @@ export function publicUser(user, roles = []) {
   const inheritedPermissions = effectivePermissions({ ...user, role, rolePermissions, permissionOverrides: { allow: [], deny: [] } });
   const inheritedPermissionSet = new Set(inheritedPermissions);
   return {
+    ...(user.externalOrg ? { externalOrg: user.externalOrg } : {}),
     id: user.id,
     username: user.username,
     displayName: user.displayName || user.username,
@@ -240,12 +241,11 @@ export function verifySessionToken(token, secret, options = {}) {
   }
 }
 
-export function jdyUserRecordData(user, plainPassword) {
+export function jdyUserRecordData(user) {
   const fields = JIANYUN_FORMS.userAccounts.fields;
   return {
     [fields.serialNo]: { value: user.id },
     [fields.username]: { value: user.username },
-    [fields.password]: { value: plainPassword },
     [fields.displayName]: { value: user.displayName || user.username },
     [fields.role]: { value: roleLabel(user.role) },
     ...(fields.status ? { [fields.status]: { value: userStatusLabel(user.status) } } : {}),

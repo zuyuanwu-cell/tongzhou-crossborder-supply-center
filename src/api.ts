@@ -355,6 +355,8 @@ export type PermissionDefinition = {
 };
 
 export type AuthUser = {
+  partnerStatus?: string;
+  externalOrg?: {name:string; leader:boolean; end:string};
   id?: string;
   username?: string;
   displayName?: string;
@@ -8392,4 +8394,22 @@ export function governanceReport(view:"audit"|"assessment",signal:AbortSignal){
 }
 export function handleRisk(item:RiskItem,status:string,note:string,checked:string[]){
   return requestJson<{ok:boolean}>("/api/permission-governance",{method:"POST",body:JSON.stringify({key:item.key,version:item.version,status,note,checked})});
+}
+
+export type PartnerDraft = {
+ name:string; kind:string; role:"warehouse"|"distributor"; owner:string; leader:string; contact:string; note:string;
+ start:string; end:string; members:string[]; warehouseIds:string[]; countries:string[]; skus:string[]; denied:string[];
+};
+export type Partner = Omit<PartnerDraft,"countries"|"warehouseIds"|"skus"> & {
+ id:string; scopes:{warehouseIds:string[];countries:string[];skus:string[]}; frozen:string[]; state:string;days:number|null;
+ pending:{actor:string;end:string;reason:string}|null;
+};
+export type Partners = {
+ admin:boolean; actor:string; today:string; revision:number;orgs:Partner[];
+ warehouses:{id:string;name:string}[];
+ people:{id:string;label:string;username:string;role:string;disabled:boolean;blocked:boolean;orgId:string;lastLogin?:string}[];
+ events:{orgId:string;by:string;at:string;action:string;reason:string;member:string;before:Partner|null;after:Partner}[];
+};
+export function partnerRequest(body?:Record<string,unknown>){
+ return requestJson<Partners>("/api/external-organizations", body?{method:"POST",body:JSON.stringify(body)}:{});
 }

@@ -1,0 +1,225 @@
+.pt {
+  font-size: 13px;
+  color: #183954;
+  line-height: 1.6;
+  padding: 20px 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pt h2,
+.pt h3,
+.pt h4,
+.pt p {
+  margin: 0 0 8px;
+}
+.pt h2 {
+  font-size: 20px;
+}
+.pt h3 {
+  font-size: 17px;
+}
+.pt h4 {
+  margin-top: 16px;
+}
+.pt p,
+.pt small,
+.pt-counts span {
+  color: #587087;
+}
+.pt small {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+}
+.pt-bar,
+.pt-actions,
+.pt-filters,
+.pt-person {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.pt-bar,
+.pt-person {
+  justify-content: space-between;
+}
+.pt button,
+.pt-team {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid #d4e1ef;
+  border-radius: 8px;
+  background: white;
+  color: #245483;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+  padding: 8px 12px;
+}
+.pt button:hover,
+.pt-team:hover {
+  background: #eff6ff;
+}
+.pt button.primary {
+  background: #165aaa;
+  color: white;
+  border-color: #165aaa;
+}
+.pt button.danger,
+.pt [role="alert"] {
+  color: #ae3027;
+}
+.pt button:disabled {
+  opacity: 0.58;
+  cursor: default;
+}
+.pt-counts,
+.pt-layout,
+.pt-fields,
+.pt-options {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.pt-counts {
+  margin: 16px 0;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.pt-counts div,
+.pt aside,
+.pt article {
+  padding: 18px;
+  border: 1px solid #dfe8f2;
+  background: white;
+  border-radius: 13px;
+  min-width: 0;
+}
+.pt-counts b {
+  display: block;
+  font-size: 24px;
+  color: #184d86;
+}
+.pt-counts div:nth-child(3) b {
+  color: #af5a14;
+}
+.pt-layout {
+  grid-template-columns: minmax(255px, 30%) minmax(0, 1fr);
+  align-items: start;
+}
+.pt aside {
+  max-height: 75vh;
+  overflow: auto;
+  padding: 12px;
+}
+.pt aside button {
+  width: 100%;
+  border: 0;
+  text-align: left;
+  gap: 10px;
+  padding: 13px;
+  margin-top: 4px;
+}
+.pt aside button span {
+  flex: 1;
+}
+.pt aside button.selected {
+  background: #edf5ff;
+  box-shadow: inset 3px 0 #2466b1;
+}
+.pt input:not([type="checkbox"]),
+.pt select {
+  font: inherit;
+  width: 100%;
+  background: white;
+  color: inherit;
+  border: 1px solid #cbd9e6;
+  border-radius: 7px;
+  padding: 8px;
+  min-width: 0;
+}
+.pt .pt-filters input {
+  flex: 1;
+}
+.pt .pt-filters select {
+  width: 105px;
+}
+.pt label {
+  display: block;
+}
+.pt-options {
+  max-height: 195px;
+  overflow: auto;
+  padding: 10px 0;
+}
+.pt-options label {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+}
+.pt-options input {
+  width: 16px;
+  height: 16px;
+}
+.pt details,
+.pt form {
+  background: #f5f8fc;
+  border-radius: 9px;
+  padding: 12px;
+  margin: 12px 0;
+}
+.pt summary {
+  cursor: pointer;
+  color: #295886;
+  font-weight: 600;
+}
+.pt summary + p,
+.pt form .pt-actions {
+  margin-top: 10px;
+}
+.pt-person {
+  border-top: 1px solid #e5ecf4;
+  padding: 10px 0;
+}
+.pt-person span:first-child {
+  flex: 1;
+}
+.pt .pt-warn {
+  color: #964d04;
+}
+.pt-ok,
+.pt [role="status"] {
+  color: #147056;
+}
+.pt-empty {
+  text-align: center;
+  padding: 52px 10px;
+}
+.pt-modal {
+  margin: auto;
+  width: min(620px, 94vw);
+  max-height: 86vh;
+  border: 0;
+  border-radius: 16px;
+  padding: 20px;
+}
+.pt-modal::backdrop {
+  background: #122a4659;
+}
+@media (max-width: 900px) {
+  .pt-layout,
+  .pt-fields,
+  .pt-options {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pt-counts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pt aside {
+    max-height: 265px;
+  }
+  .pt article {
+    padding: 12px;
+  }
+}

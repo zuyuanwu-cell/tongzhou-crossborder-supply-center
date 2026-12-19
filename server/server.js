@@ -2,6 +2,7 @@ import { governance, permissionChanges } from "./permission-governance.js";
 import { projectPermissions } from "./project-permissions.js";
 import { roleVersions, versionInput, saveVersion } from "./role-versions.js";
 import {previewRole, checkReviewedRole, inspectAccess} from "./access-review.js";
+import { externalAccount, externalOrganizations } from "./external-organizations.js";
 import { createDirectory } from "./jdy-directory.js";
 import { renameSync } from "node:fs";
 import { organization } from "./organization.js";
@@ -572,6 +573,7 @@ const directAuth = {
   },
 };
 let cachedUsers = loadUsersCache();
+const partners = externalOrganizations(cacheDir);
 const directory = createDirectory({
   cacheDir,
   users: () => cachedUsers.users,
@@ -806,7 +808,7 @@ const mobileAdminBusiness = createMobileAdminBusinessProviders({
 const mobileAdminApi = createMobileAdminApi({
   bridge: collaborationBridge,
   business: mobileAdminBusiness,
-  authenticateCredentials: (username, password) => authenticateLocalUser(cachedUsers.users || [], username, password, cachedUsers.roles),
+  authenticateCredentials: (username, password) => partners.access(authenticateLocalUser(cachedUsers.users || [], username, password, cachedUsers.roles)),
   authenticateAccessCode: (accessCode) => {
     if (!internalAccessCode || !accessCode) return null;
     const expected = createHash("sha256").update(internalAccessCode).digest();
@@ -821,7 +823,7 @@ const mobileAdminApi = createMobileAdminApi({
     if (sessionUser.id === directAuth.user.id && sessionUser.username === directAuth.user.username) {
       return { role: directAuth.role, user: publicAccessUser(directAuth.user) };
     }
-    const currentUser = (cachedUsers.users || []).find((item) => item.id === sessionUser.id && item.status !== "disabled" && !sessionRevoked(item, sessionUser));
+    const currentUser = partners.access((cachedUsers.users || []).find((item) => item.id === sessionUser.id && item.status !== "disabled" && !sessionRevoked(item, sessionUser)), sessionUser.issuedAt);
     if (!currentUser) return { role: "guest", user: null };
     return { role: currentUser.role, user: publicAccessUser(currentUser) };
   },
@@ -3140,7 +3142,9 @@ function userCounts(users) {
 }
 
 function publicUsersPayload() {
-  const users = (cachedUsers.users || []).map((user) => publicAccessUser(user));
+  const users = (cachedUsers.users || []).map((user) => ({
+    ...publicAccessUser(user), partnerStatus: partners.summary(user),
+  }));
   return {
     ok: true,
     source: "local",
@@ -3152,11 +3156,11 @@ function publicUsersPayload() {
   };
 }
 
-async function syncUserToJdy(user, plainPassword) {
+async function syncUserToJdy(user) {
   if (!hasJdyCredentials()) {
     throw new Error("未配置系统同步 API Key，用户已保存在本地，但未同步到同舟供应链数智化系统。");
   }
-  const payload = await createJdyData(JIANYUN_FORMS.userAccounts, jdyUserRecordData(user, plainPassword));
+  const payload = await createJdyData(JIANYUN_FORMS.userAccounts, jdyUserRecordData(user));
   return payload?.data?._id || payload?.data_id || payload?._id || payload?.id || "";
 }
 
@@ -4116,7 +4120,7 @@ function getAuth(req) {
     if (sessionUser.id === directAuth.user.id && sessionUser.username === directAuth.user.username) {
       return { role: directAuth.role, user: publicAccessUser(directAuth.user) };
     }
-    const currentUser = (cachedUsers.users || []).find((user) => user.id === sessionUser.id);
+    const currentUser = partners.access((cachedUsers.users || []).find((user) => user.id === sessionUser.id), sessionUser.issuedAt);
     if (!currentUser || currentUser.status === "disabled" || sessionRevoked(currentUser, sessionUser)) return { role: "guest", user: null };
     return { role: currentUser.role, user: publicAccessUser(currentUser) };
   }
@@ -4139,7 +4143,7 @@ function getAuthForUserId(userId) {
   const id = String(userId || "").trim();
   if (!id) return { role: "guest", user: null };
   if (id === directAuth.user.id) return { role: directAuth.role, user: publicAccessUser(directAuth.user) };
-  const currentUser = (cachedUsers.users || []).find((user) => user.id === id && user.status !== "disabled");
+  const currentUser = partners.access((cachedUsers.users || []).find((user) => user.id === id && user.status !== "disabled"));
   if (!currentUser || currentUser.role === "guest") return { role: "guest", user: null };
   return { role: currentUser.role, user: publicAccessUser(currentUser) };
 }
@@ -4214,7 +4218,7 @@ function getAgentAuth(req) {
     };
   }
 
-  const currentUser = (cachedUsers.users || []).find((user) => user.id === apiKey.userId);
+  const currentUser = partners.access((cachedUsers.users || []).find((user) => user.id === apiKey.userId), Date.parse(apiKey.createdAt) || 0);
   if (!currentUser || currentUser.status === "disabled" || currentUser.role === "guest") return sessionAuth;
   return {
     role: currentUser.role,
@@ -9659,7 +9663,7 @@ const hermesPatrol = createAgentExceptionPatrol({
 
 const hermesToolProviders = {
   resolveAssignee(userId) {
-    const user = (cachedUsers.users || []).find((item) => item.id === String(userId || "") && item.status !== "disabled");
+    const user = partners.access((cachedUsers.users || []).find((item) => item.id === String(userId || "") && item.status !== "disabled"));
     return user ? publicAccessUser(user) : null;
   },
   searchResources(args, auth) {
@@ -13049,6 +13053,25 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (url.pathname === "/api/external-organizations" && ["GET", "POST"].includes(req.method)) {
+      const command = req.method === "POST" ? await parseRequestBody(req, 128 * 1024) : undefined;
+      const auth = getAuth(req);
+      res.setHeader("Cache-Control", "no-store");
+      const result = partners.run(auth, cachedUsers.users, warehouseConnections, command);
+      if (result.admin) {
+        const logins = new Map();
+        for (const entry of cachedActionLog.entries || []) {
+          if (entry.action === "登录系统" && !logins.has(entry.actorId)) logins.set(entry.actorId, entry.createdAt);
+        }
+        for (const person of result.people) person.lastLogin = logins.get(person.id) || "";
+      }
+      if (command) appendActionLog(auth, "外部组织管理", "external_organization", result.orgs[0].name, {
+        action: command.action, orgId: result.orgs[0].id, revision: result.revision,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
     if (url.pathname === "/api/jdy-directory" && ["GET", "POST"].includes(req.method)) {
       const command = req.method === "POST" ? await parseRequestBody(req, 16384) : undefined;
       const auth = getAuth(req);
@@ -13299,11 +13322,13 @@ const server = http.createServer(async (req, res) => {
         mentionOnProgress: payload.mentionOnProgress,
       });
 
-      try {
-        user.jdyDataId = await syncUserToJdy(user, payload.password);
-        user.jdySyncedAt = new Date().toISOString();
-      } catch (error) {
-        user.jdySyncError = error.message || "同步同舟供应链数智化系统失败";
+      if (!externalAccount(user)) {
+        try {
+          user.jdyDataId = await syncUserToJdy(user);
+          user.jdySyncedAt = new Date().toISOString();
+        } catch (error) {
+          user.jdySyncError = error.message || "同步同舟供应链数智化系统失败";
+        }
       }
 
       cachedUsers.users = [user, ...(cachedUsers.users || [])];
@@ -13366,6 +13391,14 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
+      if (user.jdyLocked && !externalAccount(user) && externalAccount({role: nextRole.type})) {
+        sendJson(res, 409, { ok: false, message: "请先核实并处理离职锁定。" });
+        return;
+      }
+      if (user.role !== nextRole.type && (partners.linked(userId) || (!partners.available() && externalAccount(user)))) {
+        sendJson(res, 409, { ok: false, message: "请先在外部组织中解除账号关联，再切换账号类型。" });
+        return;
+      }
       const priorAccess = publicAccessUser(user);
       const previousRoleId = user.roleId || BUILTIN_ROLE_IDS[user.role];
       user.roleId = nextRole.id;
@@ -13498,7 +13531,7 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 404, { ok: false, message: "用户不存在。" });
         return;
       }
-      if (user.jdyLocked && nextStatus === "active") {
+      if (!externalAccount(user) && user.jdyLocked && nextStatus === "active") {
         sendJson(res, 409, { ok: false, message: "简道云离职锁定，请在成员同步中审核复职。" });
         return;
       }
@@ -13515,11 +13548,13 @@ const server = http.createServer(async (req, res) => {
       user.status = nextStatus;
       user.updatedAt = new Date().toISOString();
       user.jdySyncError = "";
-      try {
-        await syncUserStatusToJdy(user);
-        user.jdySyncedAt = new Date().toISOString();
-      } catch (error) {
-        user.jdySyncError = error.message || "同步同舟供应链数智化系统状态失败";
+      if (!externalAccount(user)) {
+        try {
+          await syncUserStatusToJdy(user);
+          user.jdySyncedAt = new Date().toISOString();
+        } catch (error) {
+          user.jdySyncError = error.message || "同步同舟供应链数智化系统状态失败";
+        }
       }
 
       cachedUsers.syncedAt = new Date().toISOString();
@@ -13562,14 +13597,20 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
+      if (partners.linked(userId) || (!partners.available() && externalAccount(user))) {
+        sendJson(res, 409, { ok: false, message: "请先在外部组织中解除账号关联，或直接停用此账号。" });
+        return;
+      }
       cachedUsers.users = users.filter((item) => item.id !== user.id);
       cachedUsers.syncedAt = new Date().toISOString();
       tongzhouCanvasAi.deleteUserConfig(user.id);
       let warning = "";
-      try {
-        await deleteUserFromJdy(user);
-      } catch (error) {
-        warning = error.message || "同步删除系统账号失败";
+      if (!externalAccount(user)) {
+        try {
+          await deleteUserFromJdy(user);
+        } catch (error) {
+          warning = error.message || "同步删除系统账号失败";
+        }
       }
       saveUsersCache();
       appendActionLog(auth, "删除用户", "user", user.displayName || user.username, {
@@ -16255,7 +16296,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
-      const user = authenticateLocalUser(cachedUsers.users || [], username, password, cachedUsers.roles);
+      const user = partners.access(authenticateLocalUser(cachedUsers.users || [], username, password, cachedUsers.roles));
       if (!user || user.role === "guest") {
         sendJson(res, 401, { ok: false, message: "账号、密码或角色无效。" });
         return;

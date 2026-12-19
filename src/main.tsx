@@ -5,6 +5,7 @@ import { AccessInspector, RoleImpact } from "./AccessReview";
 import { reviewRole, type RoleReview } from "./api";
 import { DirectoryPanel } from "./DirectoryPanel";
 import { UserProfile } from "./UserProfile";
+import { PartnersPanel, PartnerTeam } from "./PartnersPanel";
 import { OrganizationPanel } from "./OrganizationPanel";
 import { Network } from "lucide-react";
 import { SystemPerformance } from "./SystemPerformance";
@@ -2118,6 +2119,7 @@ function App() {
                   </button>
                 ) : null}
                 {currentUser.role === "direct" && !hasUserPermission(currentUser, "users") && <LeaderRequests key={currentUser.id} />}
+                {currentUser.externalOrg?.leader && <PartnerTeam key={currentUser.id}/>}
                 <button className="account-button" onClick={handleLogout} aria-label={`${translate(currentLocale, "退出")} ${currentUser.displayName || currentUser.roleLabel}`}>
                   <span className="account-avatar" aria-hidden="true">
                     {String(currentUser.displayName || currentUser.username || currentUser.roleLabel || "用").slice(0, 1).toUpperCase()}
@@ -8450,7 +8452,7 @@ function LegacyUserManagement({ userPayload, projectTeams, warehousePayload }: {
         dataScopes: { countries: [], warehouseIds: form.role === "warehouse" ? warehouseIds : [], skus: [] },
       });
       setLocalPayload(result);
-      let nextMessage = result.warning || "用户已创建，并已同步到同舟供应链数智化系统。";
+      let nextMessage = result.warning || "用户已创建。";
       if (sourceApplicationId) {
         try {
           const applicationResult = await updateDistributorApplicationStatus(sourceApplicationId, "approved");
@@ -8499,7 +8501,7 @@ function LegacyUserManagement({ userPayload, projectTeams, warehousePayload }: {
     try {
       const result = await updateUserStatus(userId, status);
       setLocalPayload(result);
-      setMessage(result.warning || (status === "disabled" ? "用户已停用，并已同步到同舟供应链数智化系统。" : "用户已启用，并已同步到同舟供应链数智化系统。"));
+      setMessage(result.warning || (status === "disabled" ? "用户已停用。" : "用户已启用。"));
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "更新用户状态失败。");
     } finally {
@@ -8621,7 +8623,7 @@ function LegacyUserManagement({ userPayload, projectTeams, warehousePayload }: {
     const user = visibleUsers.find((item) => item.id === userId);
     const confirmed = await confirm({
       title: `删除用户「${user?.displayName || user?.username || userId}」`,
-      body: "删除后该账号将无法登录系统，且会同步到同舟供应链数智化系统。",
+      body: "删除后该账号将无法登录系统。",
       confirmText: "删除用户",
       tone: "danger",
       details: [`账号：${user?.username || userId}`, `角色：${user?.roleLabel || "未识别"}`],
@@ -8632,7 +8634,7 @@ function LegacyUserManagement({ userPayload, projectTeams, warehousePayload }: {
     try {
       const result = await deleteUser(userId);
       setLocalPayload(result);
-      setMessage(result.warning || "用户已删除，并已同步到同舟供应链数智化系统。");
+      setMessage(result.warning || "用户已删除。");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "删除用户失败。");
     } finally {
@@ -8992,7 +8994,7 @@ type RoleDraft = {
 
 function UserManagement({ userPayload, projectTeams, warehousePayload }: { userPayload: UserManagementPayload | null; projectTeams: WecomProjectTeam[]; warehousePayload: WarehousePayload | null }) {
   const confirm = useConfirm();
-  const [workspace, setWorkspace] = React.useState<"users" | "roles" | "org" | "directory" | "inspect" | "projects" | "risks">("users");
+  const [workspace, setWorkspace] = React.useState<"users" | "roles" | "org" | "partners" | "directory" | "inspect" | "projects" | "risks">("users");
   const [focusPlan, focus] = React.useState("");
   const [riskRevision, refreshRisks] = React.useReducer((n:number)=>n+1,0);
   const [versionId, viewVersions] = React.useState("");
@@ -9479,6 +9481,7 @@ function UserManagement({ userPayload, projectTeams, warehousePayload }: { userP
         <button type="button" className={workspace === "projects" ? "active" : ""} onClick={() => {focus("");setWorkspace("projects")}}>项目权限</button>
         <RiskTab active={workspace==="risks"} revision={riskRevision} open={()=>setWorkspace("risks")} />
         <button type="button" className={workspace === "org" ? "active" : ""} onClick={() => setWorkspace("org")}><Network size={16} />组织架构</button>
+        <button type="button" className={workspace === "partners" ? "active" : ""} onClick={()=>setWorkspace("partners")}>外部组织</button>
         <button type="button" className={workspace === "directory" ? "active" : ""} onClick={() => setWorkspace("directory")}>简道云成员</button>
       </nav>
 
@@ -9494,6 +9497,7 @@ function UserManagement({ userPayload, projectTeams, warehousePayload }: { userP
       }} />}
       {workspace === "risks" ? <RiskCenter revision={riskRevision} refresh={refreshRisks} plan={id=>{focus(id);setWorkspace("projects")}} profile={openProfile} org={()=>setWorkspace("org")} /> :
        workspace === "projects" ? <ProjectPermissions focusPlan={focusPlan} onChange={refreshRisks} /> : workspace === "inspect" ? (visiblePayload ? <AccessInspector payload={visiblePayload} openProfile={openProfile} /> : <p>正在读取账号…</p>) :
+       workspace === "partners" ? <PartnersPanel catalog={permissionCatalog} onSaved={() => void fetchUsers().then(setLocalPayload).catch(() => setMessage("请刷新用户列表查看最新组织状态。"))} /> :
        workspace === "directory" ? <DirectoryPanel users={users} onProfile={openProfile} onSync={async () => setLocalPayload(await fetchUsers())} /> :
        workspace === "org" ? <OrganizationPanel revisionKey={orgRevision} onProfile={openProfile} userIds={users.map(u => u.id)} /> : workspace === "roles" ? (
         <>
@@ -9585,7 +9589,7 @@ function UserManagement({ userPayload, projectTeams, warehousePayload }: { userP
             <div className="stockup-table">
               <div className="stockup-row stockup-head user-row access-user-row"><span>账号</span><span>姓名</span><span>主角色</span><span>状态</span><span>权限与数据范围</span><span>操作</span></div>
               {users.map((user) => <React.Fragment key={user.id}>
-                <article className={`stockup-row user-row access-user-row ${editingUserId === user.id ? "editing" : ""}`}><span><strong>{user.username}</strong><button className="profile-link" type="button" onClick={() => openProfile(user.id)}><Network size={14} />用户档案</button></span><span>{user.displayName || "-"}</span><span><span className={`status-pill ${user.role === "admin" ? "good" : user.role === "direct" ? "warning" : user.role === "distributor" ? "danger" : "muted"}`}>{user.roleLabel}</span><small className="access-role-type">{user.roleTypeLabel || user.role}</small></span><span className={`status-pill ${user.status === "disabled" ? "danger" : "good"}`}>{user.statusLabel || (user.status === "disabled" ? "停用" : "启用")}</span><span className="user-permission-summary"><strong>{user.permissions.length} 项有效权限</strong><small>角色 {user.permissionSources?.inherited.length || user.rolePermissions?.length || 0} · 加权 {user.permissionSources?.added.length || 0} · 禁止 {user.permissionSources?.denied.length || 0}</small><small>数据：{scopeSummary(user)}</small></span><span className="user-actions"><button type="button" className="sync-button compact-button" disabled={actionUserId === user.id} onClick={() => openPermissionEditor(user)}><ShieldCheck size={14} />{editingUserId === user.id ? "收起" : "配置"}</button><button type="button" className="ghost-button compact-button" disabled={actionUserId === user.id} onClick={() => void handleStatusChange(user)}>{user.status === "disabled" ? "启用" : "停用"}</button><button type="button" className="ghost-button compact-button danger-button" disabled={actionUserId === user.id} onClick={() => void handleDeleteUser(user)}>删除</button></span></article>
+                <article className={`stockup-row user-row access-user-row ${editingUserId === user.id ? "editing" : ""}`}><span><strong>{user.username}</strong><button className="profile-link" type="button" onClick={() => openProfile(user.id)}><Network size={14} />用户档案</button></span><span>{user.displayName || "-"}</span><span><span className={`status-pill ${user.role === "admin" ? "good" : user.role === "direct" ? "warning" : user.role === "distributor" ? "danger" : "muted"}`}>{user.roleLabel}</span><small className="access-role-type">{user.roleTypeLabel || user.role}</small></span><span className={`status-pill ${user.status === "disabled" ? "danger" : "good"}`}>{user.statusLabel || (user.status === "disabled" ? "停用" : "启用")}</span><span className="user-permission-summary"><strong>{user.permissions.length} 项{user.partnerStatus ? "个人配置权限" : "有效权限"}</strong>{user.partnerStatus && <small>{user.partnerStatus} · 另受组织限制</small>}<small>角色 {user.permissionSources?.inherited.length || user.rolePermissions?.length || 0} · 加权 {user.permissionSources?.added.length || 0} · 禁止 {user.permissionSources?.denied.length || 0}</small><small>数据：{scopeSummary(user)}</small></span><span className="user-actions"><button type="button" className="sync-button compact-button" disabled={actionUserId === user.id} onClick={() => openPermissionEditor(user)}><ShieldCheck size={14} />{editingUserId === user.id ? "收起" : "配置"}</button><button type="button" className="ghost-button compact-button" disabled={actionUserId === user.id} onClick={() => void handleStatusChange(user)}>{user.status === "disabled" ? "启用" : "停用"}</button><button type="button" className="ghost-button compact-button danger-button" disabled={actionUserId === user.id} onClick={() => void handleDeleteUser(user)}>删除</button></span></article>
                 {editingUserId === user.id ? <section className="permission-editor access-user-editor" aria-label={`配置 ${user.displayName || user.username} 的权限`}>
                   <div className="permission-editor-heading"><div><p className="eyebrow">Effective Access</p><h3>{user.displayName || user.username} · 权限控制台</h3><span>先选择主角色，再配置这个账号独有的例外和数据范围。</span></div><span className="status-pill warning">最终 {userPreviewPermissions.length} 项</span></div>
                   <div className="access-user-role-picker"><label><span>主角色</span><select value={permissionDraft.roleId} onChange={(event) => setPermissionDraft((current) => ({ ...current, roleId: event.target.value }))}>{roles.filter((role) => role.status === "active" || role.id === user.roleId).map((role) => <option value={role.id} key={role.id}>{role.name} · {role.typeLabel}</option>)}</select></label><div><strong>{selectedEditRole?.permissions.length || 0}</strong><span>角色继承</span></div><div><strong>{permissionDraft.allow.filter((permission) => !selectedEditRole?.permissions.includes(permission)).length}</strong><span>额外允许</span></div><div><strong>{permissionDraft.deny.length}</strong><span>单独禁止</span></div></div>

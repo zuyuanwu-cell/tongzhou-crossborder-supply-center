@@ -122,3 +122,7 @@ scripts/permission-governance-test.mjs 和 scripts/user-roles-api-test.mjs 覆�
 ## 第九阶段增量 · 正式启用前验收
 
 [权限治理验收记录与调岗清单](./governance-acceptance.md) 说明多组兼任、负责人交接、独立店铺授权、会话失效和后台任务的检查时点。运行 scripts/governance-acceptance-test.mjs 可复测模拟 WMS 等待期间的撤权和调仓。继续保留现有业务授权模型。
+
+## 第十阶段增量 · 外部组织管理
+
+[外部组织与账号管理](./external-organizations.md) 记录仓库与分销账号的独立管理、组织授权上限、到期和恢复审核流程。已有账号不自动关联。
