@@ -5018,7 +5018,7 @@ export function createRole(input: { name: string; description?: string; type: "d
   });
 }
 
-export function updateRole(id: string, input: { name?: string; description?: string; permissions?: string[]; status?: UserStatus }) {
+export function updateRole(id: string, input: { name?: string; description?: string; permissions?: string[]; status?: UserStatus; reviewToken?: string; baseUpdatedAt?: string; restoreVersion?: number }) {
   return requestJson<UserManagementPayload & { role: UserRoleDefinition }>(`/api/roles/${encodeURIComponent(id)}`, {
     method: "PATCH",
     body: JSON.stringify(input),
@@ -8231,6 +8231,7 @@ export type ShopDailyCoverage = {
 
 export type ShopDailyReportPayload = {
   coverage?: ShopDailyCoverage | null;
+  scopeVersion: string;
   reportVersion?: string;
   ok: boolean;
   generatedAt: string;
@@ -8326,6 +8327,7 @@ export type ShopDailyOrder = {
 };
 
 export type ShopDailyOrderDrilldownPayload = {
+  scopeVersion: string;
   ok: boolean;
   generatedAt: string;
   dataVersion: string;
@@ -8688,4 +8690,130 @@ export type SystemPerformanceSnapshot = {
 
 export function fetchSystemPerformance(signal: AbortSignal) {
   return requestJson<SystemPerformanceSnapshot>("/api/system/performance?limit=8", { signal });
+}
+
+export type OrgNode = {
+  id: string;
+  kind: "department" | "project";
+  name: string;
+  parentId: string;
+  status: "active" | "draft" | "archived" | "vacant";
+  leaderId: string;
+  leaderName?: string;
+  deputyIds: string[];
+  memberIds: string[];
+  sourceKeys: string[];
+  updatedAt?: string;
+};
+export type OrgSnapshot = {
+  version: string;
+  savedId?: string;
+  nodes: OrgNode[];
+  people: Array<{id:string;username:string;displayName:string}>;
+  sources: Array<{key:string;name:string;type:"shop"|"wecom";enabled?:boolean;shops:number;leaders:string[];members:string[]}>;
+  history: Array<{nodeId:string;subject?:string;action:string;at:string;actor:string;reason:string;previous:OrgNode|null;current:OrgNode}>;
+};
+export function fetchOrganization(signal?: AbortSignal) {
+  return requestJson<OrgSnapshot>("/api/organization",{signal});
+}
+export function saveOrganization(node:OrgNode,version:string,reason:string) {
+  return requestJson<OrgSnapshot>("/api/organization",{method:"POST",body:JSON.stringify({...node,version,reason})});
+}
+
+export type AssignmentChange = {
+  version: string;
+  userId: string;
+  operation: "transfer" | "offboard";
+  addIds: string[];
+  removeIds: string[];
+  successors: Record<string, string>;
+  reason: string;
+};
+
+export function changeAssignments(change: AssignmentChange) {
+  return requestJson<OrgSnapshot>("/api/organization", { method: "POST", body: JSON.stringify(change) });
+}
+
+type MemberState = "unknown" | "listed" | "active" | "left";
+export type DirectorySnapshot = {
+  revision:string; syncedAt:string; configured:boolean; auto:boolean; staff:boolean; fresh:boolean; error:string;
+  members:Array<{id:string;name:string;department:string;state:MemberState}>;
+  bindings:Array<{userId:string;memberId:string;status:MemberState;locked:boolean;auto:boolean;candidate:boolean;changed:boolean}>;
+  events:Array<{at:string;actor:string;action:string;userId:string;memberId:string}>;
+};
+export function jdyDirectory(command?:Record<string,unknown>){
+  return requestJson<DirectorySnapshot>("/api/jdy-directory",command?{method:"POST",body:JSON.stringify(command)}:{});
+}
+
+type PermissionDelta = { added: string[]; removed: string[] };
+export type RoleReview = PermissionDelta & {
+  restoreVersion?: number;
+  reviewToken: string;
+  previousName: string;
+  previousDescription: string;
+  name: string;
+  description: string;
+  members: Array<PermissionDelta & { id: string; displayName: string; username: string; status: UserStatus }>;
+};
+export function reviewRole(input: { id: string; name: string; permissions: string[]; baseUpdatedAt?: string }) {
+  return requestJson<RoleReview>("/api/access-review/role", { method: "POST", body: JSON.stringify(input) });
+}
+export type AccessReview = {
+  user: UserManagementPayload["users"][number];
+  daily: { view: boolean; edit: boolean; cost: boolean; profit: boolean; manageRules: boolean };
+  shops: Array<{ key: string; projectGroup: string; matches: boolean; reason: string }>;
+};
+export function inspectUserAccess(userId: string, signal: AbortSignal) {
+  return requestJson<AccessReview>("/api/access-review/user", {method:"POST", body:JSON.stringify({ userId }), signal});
+}
+
+export type RoleVersion = Pick<UserRoleDefinition,"id"|"name"|"description"|"type"|"status"|"updatedAt"|"permissions"> & {
+  number: number; actor: string; source?: number;
+};
+export function fetchRoleVersions(id: string) {
+  return requestJson<{versions:RoleVersion[]}>(`/api/role-versions?id=${encodeURIComponent(id)}`);
+}
+export type ProjectAction="view"|"edit"|"cost"|"profit";
+export type ProjectRow={key:string;existing:ProjectAction[];planned:ProjectAction[];blocked:ProjectAction[]};
+export type ProjectDraft={projectId:string;userId:string;roleId:string;keys:string[];actions:ProjectAction[];reason:string;expiresAt:string};
+export function projectCapability(){
+  return requestJson<{leads:boolean}>("/api/project-permissions?capability=1");
+}
+export type ProjectSnapshot={
+  manager:boolean;
+  revision:string;
+  projects:Array<{id:string;name:string;parent:string;members:Array<{id:string;label:string}>;shops:string[]}>;
+  roles:Array<{id:string;name:string;number:number}>;
+  plans:Array<ProjectDraft & {id:string;at:string;projectName:string;member:string;roleName:string;number:number;actor:string;status:string;rows:ProjectRow[];
+    canReview:boolean;canRevoke:boolean;decision?:"pending"|"approved"|"rejected";reviewedBy?:string;reviewedAt?:string;reviewReason?:string;
+    revokedAt?:string;revokedBy?:string;revocationReason?:string}>;
+};
+export type PlanPreview={token:string;rows:ProjectRow[]};
+export function projectSnapshot(command?:Record<string,unknown>){
+  return requestJson<ProjectSnapshot>("/api/project-permissions",command?{method:"POST",body:JSON.stringify(command)}:{});
+}
+export function previewPlan(draft:ProjectDraft,revision:string){
+  return requestJson<PlanPreview>("/api/project-permissions",{method:"POST",body:JSON.stringify({...draft,revision,action:"preview"})});
+}
+
+export type RiskItem = {
+  key?:string; version?:string; status?:string; canHandle?:boolean; checks?:string[]; last?:{actor:string;at:string;note:string};
+  kind: string; title: string; detail: string; project?: string; member?: string;
+  planId?: string; userId?: string; expiresAt?: string; keys: string[];
+};
+export type RiskReport = { items: RiskItem[]; reminders: number; at: string; shops: number };
+export function permissionRisks(signal: AbortSignal) {
+  return requestJson<RiskReport>("/api/permission-risks", { signal });
+}
+export function permissionInbox(signal: AbortSignal) {
+  return requestJson<{reminders:number}>("/api/permission-risks?brief=1", { signal });
+}
+
+export type GovernanceEntry = { at?:string; actor:string; source:string; action:string; target:string; detail:string; keys?:string[] };
+export type GovernanceReport = { entries:GovernanceEntry[]; people?:number; shops?:number; compared?:number; same?:number; at?:string };
+export function governanceReport(view:"audit"|"assessment",signal:AbortSignal){
+  return requestJson<GovernanceReport>("/api/permission-risks?view="+view,{signal});
+}
+export function handleRisk(item:RiskItem,status:string,note:string,checked:string[]){
+  return requestJson<{ok:boolean}>("/api/permission-governance",{method:"POST",body:JSON.stringify({key:item.key,version:item.version,status,note,checked})});
 }

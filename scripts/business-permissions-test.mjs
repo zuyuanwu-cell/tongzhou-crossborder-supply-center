@@ -1,0 +1,253 @@
+import { spawn } from "node:child_process";
+import { fetch } from "undici";
+import assert from "node:assert/strict";
+import { rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { shopDirectoryKey } from "../server/shop-directory.js";
+
+import { isolatedPermissionServer } from "./isolated-permission-server.mjs";
+const { admin, baseUrl, cacheDir, password, startServer, waitForServer, stopServer, account, call } =
+  isolatedPermissionServer();
+
+const date = "2026-08-28",
+  range = "?dateFrom=" + date + "&dateTo=" + date;
+
+const orders = ["North", "South"].map((shopName, i) => ({
+  providerId: "sea_wms",
+  warehouseId: "id-warehouse",
+  warehouseName: "印尼仓",
+  country: "印度尼西亚",
+  orderId: "ORDER-" + i,
+  orderNo: "ORDER-" + i,
+  lineId: "LINE-" + i,
+  shippedAt: date + " 10:00:00",
+  platform: "tiktok",
+  shopName,
+  sku: "SKU-" + i,
+  productName: "产品" + i,
+  quantity: 2,
+  salesAmount: 10000 * (i + 1),
+  currency: "IDR",
+  salesAmountScope: "order_allocated",
+  salesAmountSource: "order.orderAmount",
+  salesAmountOrderTotal: 10000 * (i + 1),
+  salesAmountAllocationResidual: 0,
+  salesAmountValid: true,
+}));
+const warehouses = ["id-warehouse", "other", "foreign"].map((id, i) => ({
+  id,
+  name: id,
+  country: i === 2 ? "泰国" : "印度尼西亚",
+  providerId: "sea_wms",
+  apiKey: "fixture-secret",
+  credentials: { appSecret: "fixture-secret" },
+}));
+const catalog = orders.map((o, i) => ({
+  sku: o.sku,
+  country: o.country,
+  name: o.productName,
+  channel: i ? "直营" : "分销",
+  directPrice: 321,
+  distributionPrice: 222,
+  stockQty: 98,
+  raw: { note: "secret-note" },
+}));
+const save = (file, value) => writeFileSync(join(cacheDir, file + ".json"), JSON.stringify(value));
+const scopes = { warehouseIds: ["id-warehouse", "foreign"], countries: ["印度尼西亚"], skus: ["sku-0"] };
+try {
+  save("warehouse-connections", warehouses);
+  // Risk exports require a warehouse snapshot with order coverage for the SKU.
+  save("warehouse-sync", { syncedAt: date + "T00:00:00.000Z", products: [], results: [],
+    inventory: orders.map(({sku, country, warehouseId}) => ({sku, country, warehouseId,
+      availableQty:0, totalQty:0, lockedQty:0, inTransitQty:0})) });
+  save("warehouse-info", {
+    warehouseInfo: warehouses.map(({ id, name, country }) => ({ id, name, country })),
+  });
+  save("products", {
+    catalog,
+    productBase: catalog.map(({ sku }) => ({ sku, latestLandedUnitCostCny: 999 })),
+    counts: {},
+  });
+  save("orders-sync", { orders, syncedAt: date + "T00:00:00.000Z", results: [] });
+  save("order-analysis-settings", {
+    shopAssignments: Object.fromEntries(orders.map((o) => [shopDirectoryKey(o), { ownerName: o.shopName }])),
+  });
+  const rows = orders.map((o, i) => ({
+    sku: o.sku,
+    country: o.country,
+    warehouseId: o.warehouseId,
+    warehouseName: o.warehouseName,
+    availableQty: 78654 + i,
+    totalQty: 78654 + i,
+    sales30: 12 + i,
+    sales90: 44,
+    status: "健康",
+  }));
+  rows.push({ ...rows[0], warehouseId: "other", warehouseName: "OtherDepot", sales30: 99 });
+  save("movement-history", {
+    snapshots: [{ date, timezone: "Asia/Shanghai", capturedAt: date + "T00:00:00.000Z", rows }],
+  });
+  startServer();
+  await waitForServer();
+  await call(admin, "/api/users", "POST", { username: "testadmin", role: "admin", password }, 201);
+  const { token: limited } = await account("limited", ["quick_nav"]);
+  for (const key of [
+    "products",
+    "products?mode=detail",
+    "movement",
+    "movement-history",
+    "order-analysis",
+    "warehouses",
+    "stockup/collaboration/tasks",
+    "wms/product-prices/options",
+  ])
+    await call(limited, "/api/" + key, "GET", undefined, 403);
+  for (const key of ["warehouse-info", "warehouses/export", "distributor-applications"])
+    await call(limited, "/api/" + key, "GET", undefined, 401);
+  await call(admin, "/api/distributor-applications");
+  const { token: north } = await account(
+    "North",
+    ["product_view", "movement", "warehouse_info", "warehouses", "order_analysis"],
+    scopes,
+  );
+  const { token: south } = await account("South", ["order_analysis", "movement_analysis"]);
+  const { token: partner } = await account(
+    "partner",
+    ["product_view", "distribution_price"],
+    {},
+    "distributor",
+  );
+  for (const path of ["/api/products", "/api/products?mode=detail"]) {
+    assert.equal((await call(admin, path)).catalog.length, 2);
+    for (const token of [north, partner]) {
+      const p = await call(token, path);
+      assert.deepEqual(
+        p.catalog.map((r) => r.sku),
+        ["SKU-0"],
+      );
+      for (const key of ["raw", "stockQty", "directPrice", "latestLandedUnitCostCny"])
+        assert.ok(!JSON.stringify(p).includes('"' + key + '"'), key);
+      assert.equal(p.catalog[0].distributionPrice, token === partner ? 222 : undefined);
+    }
+  }
+  await call(partner, "/api/distributor-applications", "GET", undefined, 401);
+  await call(
+    admin,
+    "/api/users",
+    "POST",
+    { username: "scopedadmin", role: "admin", password, dataScopes: scopes },
+    201,
+  );
+  const { token: manager } = await call("", "/api/login", "POST", { username: "scopedadmin", password });
+  for (const token of [admin, manager, north]) {
+    const expected = token === admin ? warehouses.map((w) => w.id) : ["id-warehouse"];
+    for (const path of ["/api/warehouses", "/api/warehouse-info", "/api/warehouses/export"]) {
+      if (token === north && path.endsWith("/export")) {
+        await call(token, path, "GET", undefined, 401);
+        continue;
+      }
+      const response = await call(token, path);
+      assert.deepEqual(
+        (response.warehouses || response.warehouseInfo).map((w) => w.id).sort(),
+        expected.sort(),
+      );
+      assert.ok(!JSON.stringify(response).includes("fixture-secret"));
+      if (path.endsWith("/export")) assert.equal(response.credentialsIncluded, false);
+    }
+  }
+  const route = "/api/order-analysis" + range + "&scope=all";
+  for (const token of [north, south, north]) {
+    const data = await call(token, route);
+    const i = token === north ? 0 : 1;
+    assert.deepEqual(
+      data.recentOrders.map((o) => o.orderNo),
+      [orders[i].orderNo],
+    );
+    assert.deepEqual(
+      data.byProduct.map((o) => o.sku),
+      [orders[i].sku],
+    );
+    assert.equal(data.counts.salesAmount, orders[i].salesAmount);
+    assert.equal(data.counts.orderCount, 1);
+    assert.equal(data.shopDirectory.scope.visibleShopCount, 1);
+    assert.equal((await call(token, route + "&shopName=" + orders[1 - i].shopName)).counts.orderCount, 0);
+  }
+  for (const path of [
+    "/api/movement-history",
+    "/api/movement?mode=risks",
+    "/api/movement?mode=review",
+    "/api/movement?mode=diagnostics",
+  ])
+    await call(north, path, "GET", undefined, 403);
+  for (const path of ["/api/movement", "/api/movement-history/compare", "/api/movement-history/export"])
+    await call(south, path, "GET", undefined, 403);
+  await call(south, "/api/movement-history");
+  const movement = await call(north, "/api/movement");
+  assert.deepEqual(
+    movement.items.map((i) => i.sku),
+    ["SKU-0"],
+  );
+  for (const key of ["availableQty", "warehouseBreakdown", "replenishQty", "daysCover"])
+    assert.ok(!(key in movement.items[0]), key);
+  const exporter = await account("riskreader", ["movement", "movement_export"], scopes);
+  const page = await call(exporter.token, "/api/movement?mode=page");
+  const exportPath = "/api/movement?mode=risks&snapshotId=";
+  await call(exporter.token, exportPath + "stale", "GET", undefined, 409);
+  const exported = await call(exporter.token, exportPath + encodeURIComponent(page.snapshotId));
+  assert.deepEqual(
+    exported.risks.map((row) => row.sku),
+    ["SKU-0"],
+  );
+  assert.ok(!("availableQty" in exported.risks[0]));
+  await call(admin, "/api/users/" + exporter.id + "/permissions", "PATCH", { deny: ["movement_export"] });
+  await call(exporter.token, exportPath + encodeURIComponent(page.snapshotId), "GET", undefined, 403);
+  await call(exporter.token, "/api/movement?mode=page");
+  const history = "/api/movement-history";
+  const query = "?timezone=Asia%2FShanghai&date=" + date;
+  for (const inventory of [false, true]) {
+    const { token } = await account(
+      inventory ? "stockreader" : "trendreader",
+      ["movement_analysis", "movement_export", ...(inventory ? ["movement_inventory"] : [])],
+      scopes,
+    );
+    const snapshot = await call(token, history + query);
+    assert.deepEqual(
+      snapshot.snapshot.rows.map((r) => r.sku),
+      ["SKU-0"],
+    );
+    assert.equal(snapshot.snapshot.rows[0].availableQty, inventory ? 78654 : undefined);
+    assert.equal(snapshot.snapshot.totals.sales30, 12);
+    assert.equal(snapshot.dates.find((d) => d.date === date).rowCount, 1);
+    assert.deepEqual(
+      snapshot.warehouseOptions.map((w) => w.warehouseId),
+      ["id-warehouse"],
+    );
+    assert.equal((await call(token, history + query + "&warehouseId=other")).snapshot.rows.length, 0);
+    const response = await fetch(baseUrl + history + "/export" + query, {
+      headers: { Authorization: "Bearer " + token },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("access-control-allow-origin"), "https://gyl.tongzhoukuajing.com");
+    const csv = await response.text();
+    assert.equal(csv.trim().split(/\r?\n/).length, 2);
+    assert.match(csv, /SKU-0/);
+    assert.doesNotMatch(csv, /SKU-1|OtherDepot/);
+    assert.equal(csv.includes("78654"), inventory);
+  }
+  if (process.argv.includes("--ui")) {
+    const browser = spawn("python3", ["scripts/business-permissions-ui.py"], {
+      stdio: ["pipe", "inherit", "inherit"],
+    });
+    const done = new Promise((res, rej) => {
+      browser.once("error", rej);
+      browser.once("exit", res);
+    });
+    browser.stdin.end(JSON.stringify({ baseUrl, north, south, partner }));
+    assert.equal(await done, 0);
+  }
+  console.log("Business permission matrix passed");
+} finally {
+  await stopServer();
+  rmSync(cacheDir, { recursive: true, force: true });
+}

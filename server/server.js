@@ -1,6 +1,12 @@
 import { contentDigest } from "./snapshot-version.js";
 import { observeApi, monitorLoop } from "./api-latency.js";
 import { sanitizeActionLogDetails } from "./action-events.js";
+import { governance, permissionChanges } from "./permission-governance.js";
+import { projectPermissions } from "./project-permissions.js";
+import { roleVersions, versionInput, saveVersion } from "./role-versions.js";
+import {previewRole, checkReviewedRole, inspectAccess} from "./access-review.js";
+import { createDirectory } from "./jdy-directory.js";
+import { organization } from "./organization.js";
 import http from "node:http";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeIpAddress } from "./client-ip.js";
@@ -47,7 +53,7 @@ import { initInventoryLedgerStore } from "./inventory-ledger-db.js";
 import { buildInventoryDailyLedger, inventoryMovementsFromDailyLedger } from "./inventory-daily-ledger.js";
 import { buildMovementComparison, resolveMovementComparisonRanges } from "./movement-comparison.js";
 import { addBusinessDays, dateKeyInTimezone as formatDateKeyInTimezone } from "./date-time.js";
-import { corsHeaders, encodeJsonResponseAsync } from "./http-response.js";
+import { configuredCorsOrigin, corsHeaders, encodeJsonResponseAsync } from "./http-response.js";
 import { createMovementRiskCache } from "./movement-risk-cache.js";
 import { createRequestTiming } from "./request-timing.js";
 import { initLoginAuditStore } from "./login-audit-db.js";
@@ -67,14 +73,14 @@ import { normalizeWarehouseConnectionBindings, resolveWarehouseBinding, warehous
 import { createRuMonthly } from "./ru-warehouse-monthly.js";
 import { publishOrderSnapshot } from "./order-snapshot-file.js";
 import { allowedWarehouse, retiredId, selfIds, validateBusinessBinding, withoutWarehouseRows, businessJobs, scopeEvidence } from "./ru-warehouse-scope.js";
-import { collectWarehouseInventorySync } from "./warehouse-inventory-sync.js";
+import { collectWarehouseInventorySync, mergeScopedInventorySync } from "./warehouse-inventory-sync.js";
 import { addOpeningWarehouse, openingCaptureDate, openingSnapshotTimezone, resolveDailyOpening } from "./opening-inventory-snapshot.js";
 import { exportMonthlyConsumption, monthlyConsumptionExportPart } from "./monthly-consumption-export.js";
 import { buildMonthlyConsumption, mergeMonthlyCoverage, monthlyPeriod, readMonthlyReturnWindow, recordMonthlyReturns, returnOrderKey } from "./overseas-monthly-consumption.js";
 import { buildWmsPushTask, buildWmsWarehouseOptions, normalizeWmsPushStore, publicWmsPushTasks, recoverInterruptedWmsPushes, upsertWmsPushTask } from "./wms-stockup-push.js";
 import { authenticateLocalUser, createLocalUser, createSessionToken, jdyUserRecordData, jdyUserStatusData, normalizeRole, normalizeStoredUser, normalizeUiLocale, publicUser, userPermissionConfiguration, verifySessionToken } from "./user-auth.js";
 import { hasPermission, isWithinDataScope, normalizeDataScopes, projectCatalogProduct, projectProductBase, sanitizePermissionUpdate } from "./access-control.js";
-import { BUILTIN_ROLE_IDS, createUserRole, deleteUserRole, normalizeUserRoles, projectUserRoles, replaceUserRole, resolveUserRole, updateUserRole } from "./user-roles.js";
+import { BUILTIN_ROLE_IDS, createUserRole, deleteUserRole, normalizeUserRoles, projectUserRoles, resolveUserRole, updateUserRole } from "./user-roles.js";
 import { createAgentIndexLayer } from "./agent-index.js";
 import { AGENT_API_KEY_SCOPES, createAgentApiKeyStore, MAX_ACTIVE_KEYS_PER_USER, MCP_READ_SCOPE, WAREHOUSE_LIABILITY_SETTLEMENT_SCOPE } from "./agent-api-keys.js";
 import { createOpenCenterMcp, MCP_PATH } from "./open-center-mcp.js";
@@ -138,7 +144,7 @@ import { changeUserShopAccess, describeUserShopAccess } from "./user-shop-access
 import { containsQuestionMarkEncodingDamage, decodeShopDirectoryCsv, parseShopDirectoryCsv } from "./shop-directory-file.js";
 import { buildDashboardMarketSnapshot, buildWarehouseDataState, summarizeDataHealth, createDashboardRollup, compactDashboard } from "./dashboard-summary.js";
 import { replaceWarehouseOrderRows, selectWarehouseOrderSnapshot } from "./order-cache-policy.js";
-import { recoverInterruptedOrderSyncJobs } from "./order-sync-job-state.js";
+import { recoverInterruptedOrderSyncJobs, scopeOrderSyncJob } from "./order-sync-job-state.js";
 import { withTransientRetry } from "./transient-retry.js";
 import { createSyncScheduler } from "./sync-scheduler.js";
 import { automaticPlatformReturnDateRange, listWarehouseReturns, normalizeReturnIdentifier, queryWarehouseReturns, WarehouseReturnQueryError } from "./warehouse-return-query.js";
@@ -375,7 +381,7 @@ const orderSyncTimeoutMs = Number(process.env.ORDER_SYNC_TIMEOUT_MS || 45 * 1000
 const orderSyncChunkDays = Math.max(1, Math.min(30, Number(process.env.ORDER_SYNC_CHUNK_DAYS || 7)));
 const inventorySnapshotTimezone = process.env.INVENTORY_SNAPSHOT_TIMEZONE || "Asia/Shanghai";
 const movementHistoryTimezone = process.env.MOVEMENT_HISTORY_TIMEZONE || inventorySnapshotTimezone;
-const corsAllowedOrigin = String(process.env.CORS_ALLOWED_ORIGIN || "https://gyl.tongzhoukuajing.com").trim();
+const corsAllowedOrigin = configuredCorsOrigin();
 const jdy = await startSources(cacheDir);
 let cachedProducts = jdy.get("products") || buildProductPayload(sampleProductBaseRecords, sampleCatalogRecords, "sample");
 let cachedWarehouseSync = loadJsonCache(warehouseCachePath) || { syncedAt: "", products: [], inventory: [], results: [] };
@@ -731,6 +737,23 @@ const directAuth = {
   },
 };
 let cachedUsers = loadUsersCache();
+const directory = createDirectory({
+  cacheDir,
+  users: () => cachedUsers.users,
+  commitUsers(ids, locked) {
+    const time = Date.now();
+    const updates = cachedUsers.users.filter(u => ids.includes(u.id)).map(user => ({
+      user, fields: { status: locked ? "disabled" : "active", jdyLocked: locked,
+        jdyRevokedAt: time, updatedAt: new Date(time).toISOString() },
+    }));
+    const temp = usersCachePath + "." + randomBytes(12).toString("hex");
+    const fields = new Map(updates.map(x => [x.user, x.fields]));
+    writeFileSync(temp, JSON.stringify({ ...cachedUsers, users: cachedUsers.users.map(u =>
+      fields.has(u) ? { ...u, ...fields.get(u) } : u) }), { flag: "wx", mode: 0o600 });
+    renameSync(temp, usersCachePath);
+    for (const update of updates) Object.assign(update.user, update.fields);
+  },
+});
 directAuth.user.locale = normalizeUiLocale(cachedUsers.systemPreferences?.locale);
 const ozonIntegrationStore = await initOzonIntegrationStore({
   dbPath: ozonIntegrationDbPath,
@@ -976,7 +999,7 @@ const mobileAdminApi = createMobileAdminApi({
   resolveAuth: (req) => {
     const sessionUser = verifySessionToken(bearerToken(req), mobileAdminSessionSecret, { audience: "mobile-admin" });
     if (!sessionUser?.id) return { role: "guest", user: null };
-    const currentUser = (cachedUsers.users || []).find((item) => item.id === sessionUser.id && item.status !== "disabled");
+    const currentUser = (cachedUsers.users || []).find((item) => item.id === sessionUser.id && item.status !== "disabled" && !sessionRevoked(item, sessionUser));
     if (!currentUser) return { role: "guest", user: null };
     return { role: currentUser.role, user: publicAccessUser(currentUser) };
   },
@@ -3258,6 +3281,7 @@ function migrateLegacyAdminUser(payload) {
     source: "local",
     syncedAt: payload.syncedAt,
     systemPreferences: normalizeSystemPreferences(payload.systemPreferences),
+    roleHistory: payload.roleHistory,
     users,
     migration: {
       name: "legacy-direct-admin-to-admin",
@@ -3283,6 +3307,7 @@ function saveUsersCache({ systemPreferences = cachedUsers.systemPreferences, use
     source: "local",
     syncedAt,
     systemPreferences: normalizeSystemPreferences(systemPreferences),
+    roleHistory: cachedUsers.roleHistory,
     roles: cachedUsers.roles,
     users,
   });
@@ -3394,7 +3419,8 @@ function sanitizeWarehouse(connection) {
       connection.credentials?.clientSecret ||
       connection.credentials?.token,
   );
-  const { credentials, ...safeConnection } = connection;
+  // Omit credential fields even if an imported connection stored them at the top level.
+  const { credentials, apiKey, apiSecret, appKey, appSecret, clientId, clientSecret, token, accessToken, refreshToken, password, ...safeConnection } = connection;
   return {
     ...safeConnection,
     status: normalizeWarehouseConnectionStatus(safeConnection.status, hasCredentials),
@@ -4068,6 +4094,22 @@ function slugifyWarehouseId(name) {
   return `${base || "warehouse"}-${Date.now().toString(36)}`;
 }
 
+function visibleWarehouseConnections(auth, connections = warehouseConnections) {
+  return scopeMovementSources({ connections }, auth.user).connections;
+}
+
+function warehouseWriteAllowed(auth, previous, next) {
+  const targets = [previous, next].filter(Boolean);
+  if (visibleWarehouseConnections(auth, targets).length !== targets.length) return false;
+  const { warehouseIds } = normalizeDataScopes(auth.user?.dataScopes);
+  // An alias supplied in a create request cannot establish its own authorization.
+  return Boolean(previous) || !warehouseIds.length || warehouseIds.includes(next.id);
+}
+
+function denyWarehouseWrite(res) {
+  sendJson(res, 403, { ok: false, message: "仓库超出当前账号的数据范围，未写入配置。" });
+}
+
 function buildWarehouseConnection(payload, existingConnection = null) {
   const providerId = payload.providerId || existingConnection?.providerId || "sea_wms";
   const credentials = payload.credentials || {};
@@ -4262,6 +4304,10 @@ function bearerToken(req) {
   return req.headers.authorization?.replace(/^Bearer\s+/i, "") || "";
 }
 
+function sessionRevoked(user, session) {
+  return user.jdyRevokedAt >= session.issuedAt || user.sessionRevokedAt >= session.issuedAt;
+}
+
 function getAuth(req) {
   return authenticateSession(bearerToken(req));
 }
@@ -4270,7 +4316,7 @@ function authenticateSession(token, secret = sessionSecret) {
   const sessionUser = verifySessionToken(token, secret);
   if (sessionUser) {
     const currentUser = (cachedUsers.users || []).find((user) => user.id === sessionUser.id);
-    if (!currentUser || currentUser.status === "disabled") return { role: "guest", user: null };
+    if (!currentUser || currentUser.status === "disabled" || sessionRevoked(currentUser, sessionUser)) return { role: "guest", user: null };
     return { role: currentUser.role, user: publicAccessUser(currentUser) };
   }
   return { role: "guest", user: null };
@@ -6237,18 +6283,6 @@ function productResponsePayload(payload, auth, mode = "list") {
   };
 }
 
-function scopeOrderSyncJob(job, scoped) {
-  if (!job) return null;
-  if (!scoped.scopes.warehouseIds.length && !scoped.scopes.countries.length) return job;
-  const allowedWarehouseIds = new Set(scoped.connections.map((connection) => connection.id));
-  return {
-    ...job,
-    warehouseIds: (job.warehouseIds || []).filter((warehouseId) => allowedWarehouseIds.has(warehouseId)),
-    currentWarehouseId: allowedWarehouseIds.has(job.currentWarehouseId) ? job.currentWarehouseId : "",
-    failedChunks: (job.failedChunks || []).filter((chunk) => allowedWarehouseIds.has(chunk.warehouseId)),
-  };
-}
-
 const readMovementRiskCache = createMovementRiskCache();
 function movementAccessKey(auth) {
   const { revision, ...access } = JSON.parse(derivedResponseKey("movement-review", auth));
@@ -6712,6 +6746,17 @@ function resolveAccountShopScope({ user, directory, canManageAll }) {
   });
 }
 
+// A team lead must manage both ends of every transfer, including CSV imports.
+function rejectShopTransfers(res, directory, scope, changes) {
+  const managed = new Set(scope.leaderGroups);
+  const current = new Map(directory.shops.map((shop) => [shop.key, shop.projectGroup]));
+  const denied = changes.filter(({ key, projectGroup }) =>
+    !managed.has(current.get(key)) || (projectGroup !== undefined && !managed.has(projectGroup)));
+  if (!denied.length) return false;
+  sendJson(res, 403, { ok: false, message: `有 ${denied.length} 个店铺的原项目组或目标项目组不在您的管理范围内，未写入任何数据。` });
+  return true;
+}
+
 function publicShopDirectory(directory, auth = directAuth) {
   const user = auth?.user || directAuth.user;
   const canManageAll = hasPermission(auth, "performance_manage");
@@ -7085,6 +7130,35 @@ async function prepareDailyScope(auth) {
   return { scopes, shopScope, scopesWithShops, materialization, exchangeRates, packagingFeeRules };
 }
 
+// Correlate CSV pages with the same identity, field grants, shop scope and facts.
+function dailyScopeVersion(auth, permissions, prepared) {
+  return createHash("sha256").update(JSON.stringify([
+    dailyEpoch, auth.user.id, permissions, prepared.scopesWithShops, prepared.materialization.dataVersion,
+  ])).digest("hex");
+}
+
+// Use the same shop directory and fact restrictions as import. Resolve stored
+// review ownership after all awaits so the check and write run synchronously.
+async function dailyWriteAllowed(auth, rows) {
+  const prepared = await prepareDailyScope(auth);
+  const scope = prepared.scopesWithShops;
+  const context = scope.countries.length || scope.warehouseIds.length || scope.skus.length
+    ? await shopDailyContext(auth, {}, prepared)
+    : { visibleShopKeys: scope.shopScopeApplied ? new Set(scope.shopKeys) : null };
+  if (context.visibleShopKeys === null) return true;
+  return rows.every(row => {
+    if (row.shopKey && !dailyRecordVisible(context, row)) return false;
+    // Existing reviews may be matched by shop and order number even without an ID.
+    const previous = row.id ? shopDailyReportStore.reviewScope(row.id) : shopDailyReportStore.findReviewOrder(row);
+    return previous ? dailyRecordVisible(context, previous) : !row.id;
+  });
+}
+
+function dailyRecordVisible(context, row) {
+  return Boolean(row?.shopKey && (context.visibleShopKeys === null || context.visibleShopKeys.has(row.shopKey)) &&
+    (!context.wholeDays || context.wholeDays.has(JSON.stringify([row.shopKey, row.date]))));
+}
+
 async function shopDailyContext(auth, { dateFrom = "", dateTo = "", reviewOrders = [], scopeOnly = false } = {}, prepared) {
   const { scopes, shopScope, scopesWithShops, materialization, exchangeRates, packagingFeeRules } = prepared || await prepareDailyScope(auth);
   const orderNos = [...new Set(reviewOrders
@@ -7093,7 +7167,7 @@ async function shopDailyContext(auth, { dateFrom = "", dateTo = "", reviewOrders
   let queryResult;
   try {
     if (scopeOnly && !scopes.countries.length && !scopes.warehouseIds.length && !scopes.skus.length) {
-      queryResult = { dataVersion: materialization.dataVersion, visibleShopKeys: shopScope.visibleShopKeys };
+      queryResult = { dataVersion: materialization.dataVersion, visibleShopKeys: shopScope.visibleShopKeys, wholeDays: null };
     } else {
       queryResult = await performanceAnalyticsQueryService.query({
         dataVersion: materialization.dataVersion,
@@ -7105,7 +7179,8 @@ async function shopDailyContext(auth, { dateFrom = "", dateTo = "", reviewOrders
         filters: { dateFrom, dateTo },
         scopes: scopesWithShops,
         queryType: "shop-daily",
-        params: { orderNos, scopeOnly, aliases: shopeeBindings.aliases },
+        // Restricted users need complete shop-day coverage, including during import previews.
+        params: { orderNos, aliases: shopeeBindings.aliases },
       });
     }
   } catch (error) {
@@ -7125,6 +7200,7 @@ async function shopDailyContext(auth, { dateFrom = "", dateTo = "", reviewOrders
   });
   return {
     directoryShopKeys,
+    wholeDays: queryResult.wholeDays == null ? null : new Set(queryResult.wholeDays || []),
     exchangeRates,
     shops,
     visibleShopKeys,
@@ -7262,7 +7338,7 @@ async function calculateDailySnapshot(params, auth, t, permissions, range, prepa
   const reviewOrders = shopDailyReportStore.listReviewOrders(range);
   const context = await t.timeAsync("context", () => shopDailyContext(auth, { ...range, reviewOrders }, prepared));
   // 店铺授权由后端统一强制执行；独立导入但未分配的店铺也不能绕过授权范围。
-  const visible = (row) => context.visibleShopKeys === null || context.visibleShopKeys.has(row.shopKey);
+  const visible = (row) => dailyRecordVisible(context, row);
   const metrics = shopDailyReportStore.listMetrics(range).filter(visible);
   const scopedReviews = reviewOrders.filter(visible);
   const report = t.time("build", () => buildShopDailyReport({
@@ -7299,6 +7375,7 @@ async function calculateDailySnapshot(params, auth, t, permissions, range, prepa
     dataVersion: context.materialization.dataVersion,
     materializationStale: Boolean(context.materialization.stale),
     permissions,
+    scopeVersion: dailyScopeVersion(auth, permissions, prepared),
     filters: report.filters,
     totals: projectShopDailyRow(report.totals, permissions),
     incompleteTotals: projectShopDailyRow(report.incompleteTotals, permissions),
@@ -7320,18 +7397,16 @@ async function calculateDailySnapshot(params, auth, t, permissions, range, prepa
       platforms: [...new Set(context.shops.map((shop) => shop.platform).filter(Boolean))].sort(),
       salesChannels: [...new Set(metrics.map((row) => String(row.salesChannel || "").trim()).filter(Boolean))].sort(),
     },
-    store: permissions.allShops ? shopDailyReportStore.metadata() : null,
-    importLog: permissions.allShops && permissions.edit ? shopDailyReportStore.listImportLog(10) : [],
+    store: permissions.allShops && context.visibleShopKeys === null ? shopDailyReportStore.metadata() : {
+      metricCount: metrics.length, reviewOrderCount: scopedReviews.length,
+      latestMetricDate: metrics.reduce((latest, row) => row.date > latest ? row.date : latest, ""), lastImport: null,
+    },
+    importLog: permissions.allShops && context.visibleShopKeys === null && permissions.edit ? shopDailyReportStore.listImportLog(10) : [],
     ingestConfigured: permissions.collectorManage && Boolean(shopMetricsIngestToken),
   };
   return { summary, rows: report.rows, shopRoster: report.shopRoster };
 }
 
-async function canAccessShopDailyShops(auth, shopKeys) {
-  if (shopDailyPermissions(auth).allShops) return true;
-  const { visibleShopKeys } = await shopDailyContext(auth, { scopeOnly: true });
-  return visibleShopKeys !== null && shopKeys.every((key) => visibleShopKeys.has(key));
-}
 
 async function importShopDailyMetrics({ rows = [], source = "import", dryRun = false, auth = directAuth, errors: parseErrors = [], skipped = 0, columns = [], preserveAdRebate = false, pinIdentities } = {}) {
   const context = await shopDailyContext(auth, { scopeOnly: true });
@@ -7347,7 +7422,7 @@ async function importShopDailyMetrics({ rows = [], source = "import", dryRun = f
   const prepared = prepareShopDailyMetrics(rows, context.shops);
   const visibleRows = context.visibleShopKeys === null
     ? prepared.rows
-    : prepared.rows.filter((row) => context.visibleShopKeys.has(row.shopKey));
+    : prepared.rows.filter((row) => dailyRecordVisible(context, row));
   const scopeRejected = prepared.rows.length - visibleRows.length;
   const errors = [...parseErrors, ...prepared.errors];
   if (scopeRejected) errors.push({ line: 0, message: `${scopeRejected} 行属于当前账号无权查看的店铺，已忽略。` });
@@ -7597,6 +7672,8 @@ async function buildPerformanceAnalyticsResponse(params = {}, auth = directAuth)
   });
   const cachedResponse = cachedPerformanceAnalyticsResponse(cacheKey);
   if (cachedResponse) return cachedResponse;
+  const costKey = row => JSON.stringify([row.sku, row.countryKey]);
+  const restrictCosts = shopScope.visibleShopKeys !== null || scopes.skus.length || scopes.warehouseIds.length || scopes.countries.length;
   let queryResult;
   try {
     queryResult = await performanceAnalyticsQueryService.query({
@@ -7608,12 +7685,15 @@ async function buildPerformanceAnalyticsResponse(params = {}, auth = directAuth)
       packagingFeeRules,
       filters,
       scopes: scopesWithShops,
+      params: restrictCosts && hasPermission(auth, "performance_cost")
+        ? { costKeys: supplementalProductCosts.map(costKey) } : {},
       limits: { products: 100, recentFacts: 50 },
     });
   } catch (error) {
     console.error("[performance] query worker failed", error);
     throw new Error("经营分析后台计算暂时不可用，请稍后重试。页面中的其他功能不受影响。");
   }
+  const allowedCosts = new Set(queryResult.allowedCosts || []);
   const payload = queryResult.payload;
   const visibleShopKeys = queryResult.visibleShopKeys === null
     ? null
@@ -7622,6 +7702,19 @@ async function buildPerformanceAnalyticsResponse(params = {}, auth = directAuth)
     ? (materialization.shopDirectory.shops || [])
     : (materialization.shopDirectory.shops || [])
       .filter((shop) => visibleShopKeys.has(shop.key));
+  // Global reconciliation includes all shops. Only project whole-shop rows
+  // when there are no additional order-level restrictions.
+  const globalReconciliation = materialization.transactionReconciliation;
+  const orderRestricted = scopes.skus.length || scopes.countries.length || scopes.warehouseIds.length;
+  const localShops = visibleShopKeys === null || orderRestricted ? [] :
+    (globalReconciliation.shops || []).filter(row => visibleShopKeys.has(row.shopKey));
+  const reconciliation = visibleShopKeys === null ? globalReconciliation : {
+    shops: localShops,
+    effectiveShopCount: localShops.filter(row => row.effective).length,
+    eligibleShopCount: localShops.filter(row => row.activationEligible).length,
+    blockers: ["当前账号按数据范围查看，不提供全局对账结果。"],
+    revenueBasis: globalReconciliation.revenueBasis,
+  };
   const scopedShopDirectory = {
     ...materialization.shopDirectory,
     shops: visibleDirectoryShops,
@@ -7657,7 +7750,9 @@ async function buildPerformanceAnalyticsResponse(params = {}, auth = directAuth)
       completeWarehouseCount: Math.max(0, sourceResults.length - incompleteWarehouses.length),
       incompleteWarehouses,
     },
-    supplementalProductCosts,
+    supplementalProductCosts: restrictCosts
+      ? supplementalProductCosts.filter(row => allowedCosts.has(costKey(row)))
+      : supplementalProductCosts,
     transactionSource: {
       requested: materialization.transactionReconciliation.requestedSource,
       effective: materialization.transactionReconciliation.effectiveSource,
@@ -7669,8 +7764,12 @@ async function buildPerformanceAnalyticsResponse(params = {}, auth = directAuth)
         productCost: "product_catalog_country_direct_then_supplemental",
         packaging: "central_rules",
       },
-      sync: materialization.transactionSync,
-      reconciliation: materialization.transactionReconciliation,
+      sync: visibleShopKeys === null ? materialization.transactionSync : {
+        status: materialization.transactionSync?.status,
+        lastSuccessAt: materialization.transactionSync?.lastSuccessAt,
+        enabled: materialization.transactionSync?.enabled,
+      },
+      reconciliation,
     },
     shopDirectory: publicShopDirectory(scopedShopDirectory, auth),
     shopScope: {
@@ -7901,24 +8000,67 @@ function buildOrderAnalysisPayload(params = {}, auth = directAuth) {
   };
 }
 
+// Manual jobs retain only the actor ID and original scope, never a bearer token.
+// Background scheduler calls have their own lifecycle and do not inherit a user.
+function manualSyncGuard(auth, permission) {
+  const actorId = auth.user.id;
+  const startedAt = Date.now();
+  const initialScopes = JSON.stringify(normalizeDataScopes(auth.user.dataScopes));
+  const internal = actorId === "legacy-internal" && auth.role === "admin";
+  let interrupted = false;
+  return (connection) => {
+    const current = internal ? auth : getAuthForUserId(actorId);
+    const stored = internal ? null : cachedUsers.users.find((item) => item.id === actorId);
+    if (interrupted || !current.user || !hasPermission(current, permission)
+        || (stored && sessionRevoked(stored, { issuedAt: startedAt }))
+        || initialScopes !== JSON.stringify(normalizeDataScopes(current.user.dataScopes))
+        || (connection && (!warehouseConnections.includes(connection)
+          || !visibleWarehouseConnections(current, [connection]).length))) {
+      interrupted = true;
+      throw Object.assign(new Error("同步权限、账号或仓库范围已变更，任务已停止。"), { code: "sync_access_changed", statusCode: 403 });
+    }
+  };
+}
+
 async function handleWarehouseSync(req, res) {
-  if (!hasPermission(getAuth(req), "inventory_sync_run")) {
+  const auth = getAuth(req);
+  if (!hasPermission(auth, "inventory_sync_run")) {
     sendJson(res, 403, { ok: false, message: "当前账号没有执行库存同步权限。" });
     return;
   }
 
+  const { connections, scopes } = scopeMovementSources({ connections: warehouseConnections }, auth.user);
+  const check = manualSyncGuard(auth, "inventory_sync_run");
+  const partial = scopes.countries.length || scopes.warehouseIds.length || scopes.skus.length;
+  if (partial && !connections.length) return denyWarehouseWrite(res);
   const { results, products, inventory } = await collectWarehouseInventorySync({
-    connections: warehouseConnections,
+    connections,
     previousProducts: cachedWarehouseSync.products,
     previousInventory: cachedWarehouseSync.inventory,
     syncConnection: async (connection) => {
+      check(connection);
       const result = await syncWarehouseSingleFlight(connection, "inventory", (target) => syncWarehouseConnection(target));
+      check(connection);
       const connectionChanged = updateResolvedWarehouseId(connection, result);
       if (connectionChanged) saveWarehouseConnections();
       return result;
     },
   });
 
+  try {
+    check();
+    for (const connection of connections) check(connection);
+  } catch (error) {
+    sendJson(res, 403, { ok: false, message: error.message });
+    return;
+  }
+  if (partial) {
+    const { cache, visibleResults } = mergeScopedInventorySync(cachedWarehouseSync, { results, products, inventory }, connections, scopes);
+    cachedWarehouseSync = cache;
+    saveWarehouseCache(cache);
+    sendJson(res, 200, { ok: true, partial: true, syncedAt: new Date().toISOString(), results: visibleResults });
+    return;
+  }
   cachedWarehouseSync = {
     syncedAt: new Date().toISOString(),
     products,
@@ -8133,7 +8275,7 @@ function orderSyncMetaFromResult(result = {}) {
   };
 }
 
-async function syncCompleteOrderRange(connection, from, to) {
+async function syncCompleteOrderRange(connection, from, to, check) {
   const runRange = (rangeFrom, rangeTo) => syncWarehouseSingleFlight(
     connection,
     `orders:${rangeFrom}:${rangeTo}`,
@@ -8148,6 +8290,7 @@ async function syncCompleteOrderRange(connection, from, to) {
   // complete. This prevents operators from having to tune page limits manually.
   const dailyResults = [];
   for (let cursor = from; cursor <= to; cursor = addDateDays(cursor, 1)) {
+    check(connection);
     dailyResults.push(await runRange(cursor, cursor));
   }
   const dailyMeta = dailyResults.map(orderSyncMetaFromResult);
@@ -8398,12 +8541,28 @@ function recoverOrphanedOrderSyncJobs(message) {
   return recovery;
 }
 
-function startOrderSyncJob(job) {
+function startOrderSyncJob(job, check) {
   if (activeOrderSyncJobPromise) return;
-  activeOrderSyncJobPromise = runOrderSyncJob(job.id)
+  activeOrderSyncJobPromise = runOrderSyncJob(job.id, check)
     .catch((error) => {
       const runningJob = findOrderSyncJob(job.id);
       if (runningJob) {
+        if (error.code === "sync_access_changed") {
+          if (runningJob.results.length) {
+            saveOrderCache(cachedOrdersSync);
+            clearPerformanceAnalyticsResponseCache();
+          }
+          runningJob.currentWarehouseId = "";
+          runningJob.currentWarehouseName = "";
+          runningJob.currentChunkLabel = "";
+          for (const chunk of runningJob.chunks.filter((row) => row.status === "running")) {
+            chunk.status = "failed";
+            chunk.message = error.message;
+            chunk.completedAt = new Date().toISOString();
+            runningJob.completedChunks++;
+            runningJob.failedChunks++;
+          }
+        }
         runningJob.status = "failed";
         runningJob.completedAt = new Date().toISOString();
         runningJob.message = error.message || "Order sync job failed";
@@ -8416,9 +8575,10 @@ function startOrderSyncJob(job) {
     });
 }
 
-async function runOrderSyncJob(jobId) {
+async function runOrderSyncJob(jobId, check) {
   const job = findOrderSyncJob(jobId);
   if (!job) return;
+  check();
   job.status = "running";
   job.startedAt = job.startedAt || new Date().toISOString();
   job.message = "Running";
@@ -8469,9 +8629,13 @@ async function runOrderSyncJob(jobId) {
 
       try {
         const result = await withTransientRetry(
-          () => syncCompleteOrderRange(connection, chunk.from, chunk.to),
+          () => {
+            check(connection);
+            return syncCompleteOrderRange(connection, chunk.from, chunk.to, check);
+          },
           { attempts: 3, delayMs: 1500 },
         );
+        check(connection);
         const chunkOrders = result.orders || [];
         warehouseSkipped = warehouseSkipped || Boolean(result.skipped);
         warehouseMessage = result.message || warehouseMessage;
@@ -8510,6 +8674,8 @@ async function runOrderSyncJob(jobId) {
         }
         if (updateResolvedWarehouseId(connection, result)) saveWarehouseConnections();
       } catch (error) {
+        if (error.code === "sync_access_changed") throw error;
+        check(connection);
         hadFailure = true;
         warehouseFailedChunks += 1;
         job.failedChunks += 1;
@@ -8552,6 +8718,7 @@ async function runOrderSyncJob(jobId) {
     // A complete order snapshot is tens of megabytes. Persist once after all
     // warehouses finish instead of serializing the same snapshot per warehouse;
     // repeated full writes used to pause every HTTP endpoint for long periods.
+    check(connection);
     const coverageWindow = chunks.length ? { from: chunks[0].from, to: chunks.at(-1).to } : null;
     const publishedSnapshot = mergeWarehouseOrderCache(connection, result, job.days, replaceOrders, mergeWindow, false, coverageWindow);
     job.results = [
@@ -8594,20 +8761,8 @@ async function runOrderSyncJob(jobId) {
 async function buildShopDailyOrdersResponse(params = {}, auth = directAuth) {
   const permissions = shopDailyPermissions(auth);
   const range = performanceDateRange(params);
-  const user = auth?.user || directAuth.user;
-  const scopes = normalizeDataScopes(user.dataScopes);
-  const exchangeRates = performanceAnalyticsStore.listExchangeRates();
-  const performanceSettings = performanceAnalyticsStore.getPerformanceSettings();
-  const packagingFeeRules = normalizePackagingFeeRules(performanceSettings.packagingFeeRules);
-  const miaoshouShopState = miaoshouAutomation.publicPayload({ taskLimit: 1, eventLimit: 1 });
-  const materialization = await performanceMaterialization(exchangeRates, packagingFeeRules, miaoshouShopState, performanceSettings);
-  const canManageAll = hasPermission(auth, "performance_manage");
-  const shopScope = resolveAccountShopScope({ user, directory: materialization.shopDirectory, canManageAll });
-  const scopesWithShops = {
-    ...scopes,
-    shopScopeApplied: shopScope.visibleShopKeys !== null,
-    shopKeys: shopScope.visibleShopKeys === null ? [] : [...shopScope.visibleShopKeys],
-  };
+  const prepared = await prepareDailyScope(auth);
+  const { scopesWithShops, materialization, exchangeRates, packagingFeeRules } = prepared;
   let queryResult;
   try {
     queryResult = await performanceAnalyticsQueryService.query({
@@ -8633,6 +8788,7 @@ async function buildShopDailyOrdersResponse(params = {}, auth = directAuth) {
     console.error("[shop-daily-orders] query worker failed", error);
     throw new Error("订单明细暂时不可用，请稍后重试。");
   }
+  if (queryResult.dataVersion !== materialization.dataVersion) throw new Error("订单版本已更新，请刷新日报。");
   const payload = queryResult.payload || { total: 0, page: 1, pageSize: 50, pageCount: 1, totals: {}, orders: [] };
   const orders = (payload.orders || []).map((row) => {
     const next = { ...row, items: (row.items || []).map((item) => ({ ...item })) };
@@ -8653,6 +8809,7 @@ async function buildShopDailyOrdersResponse(params = {}, auth = directAuth) {
     generatedAt: new Date().toISOString(),
     dataVersion: materialization.dataVersion,
     materializationStale: Boolean(materialization.stale),
+    scopeVersion: dailyScopeVersion(auth, permissions, prepared),
     permissions,
     filters: { ...range, shopKey: String(params.shopKey || ""), platform: String(params.platform || ""), search: String(params.search || "") },
     total: payload.total || 0,
@@ -8759,7 +8916,8 @@ async function testWarehouseConnectionPayload(payload) {
 }
 
 async function handleWarehouseTest(req, res) {
-  if (!canManageModule(getAuth(req), "warehouses")) {
+  const auth = getAuth(req);
+  if (!canManageModule(auth, "warehouses")) {
     sendJson(res, 401, { ok: false, message: "Testing warehouse connections requires admin login." });
     return;
   }
@@ -8769,6 +8927,8 @@ async function handleWarehouseTest(req, res) {
     const current = warehouseConnections[existingIndex];
     validateBusinessBinding(buildWarehouseConnection(payload,current),current);
   }
+  const previous = warehouseConnections[existingIndex];
+  if (!warehouseWriteAllowed(auth, previous, buildWarehouseConnection(payload, previous))) return denyWarehouseWrite(res);
   const wasDisabled = existingIndex >= 0 && normalizeWarehouseConnectionStatus(
     warehouseConnections[existingIndex].status,
     hasWarehouseCredentials(warehouseConnections[existingIndex]),
@@ -8777,8 +8937,9 @@ async function handleWarehouseTest(req, res) {
     warehouseConnections[existingIndex] = { ...warehouseConnections[existingIndex], status: "检测中" };
     saveWarehouseConnections();
   }
+  const tested = warehouseConnections[existingIndex];
   const result = await testWarehouseConnectionPayload(payload);
-  if (existingIndex >= 0) {
+  if (existingIndex >= 0 && warehouseConnections[existingIndex] === tested) {
     warehouseConnections[existingIndex] = {
       ...warehouseConnections[existingIndex],
       status: wasDisabled ? "已停用" : result.ok ? "已授权" : "异常",
@@ -8791,27 +8952,64 @@ async function handleWarehouseTest(req, res) {
   }
   sendJson(res, 200, {
     ...result,
-    warehouses: warehouseConnections.map(sanitizeWarehouse),
+    warehouses: visibleWarehouseConnections(auth).map(sanitizeWarehouse),
   });
 }
 
-async function handleOrderSync(req, res) {
-  if (!hasPermission(getAuth(req), "order_sync_run")) {
+async function handleOrderSync(req, res, withPayload = false) {
+  if (withPayload && !hasPermission(getAuth(req), "order_sync_run")) {
     sendJson(res, 403, { ok: false, message: "当前账号没有执行订单同步权限。" });
     return;
   }
-
-  const requestUrl = new URL(req.url || "/", `http://${req.headers.host}`);
-  const days = Math.max(1, Math.min(180, Number(requestUrl.searchParams.get("days") || 90)));
-  recoverOrphanedOrderSyncJobs("检测到没有实际运行进程的历史同步任务，已结束旧任务并创建新的同步任务。");
-  const runningJob = latestOrderSyncJob();
-  if (runningJob && ["queued", "running"].includes(runningJob.status)) {
-    sendJson(res, 202, { ok: true, jobId: runningJob.id, job: publicOrderSyncJob(runningJob), reused: true });
+  const payload = withPayload ? await parseRequestBody(req) : { days: new URL(req.url, "http://localhost").searchParams.get("days") };
+  const auth = getAuth(req);
+  if (!hasPermission(auth, "order_sync_run")) {
+    sendJson(res, 403, { ok: false, message: "当前账号没有执行订单同步权限。" });
     return;
   }
-  const job = createOrderSyncJob({ days });
-  startOrderSyncJob(job);
-  sendJson(res, 202, { ok: true, jobId: job.id, job: publicOrderSyncJob(job) });
+  const scoped = scopeMovementSources({ connections: warehouseConnections }, auth.user);
+  const allowedWarehouseIds = new Set(scoped.connections.map((connection) => connection.id));
+  const requestedWarehouseIds = Array.isArray(payload.warehouseIds) ? payload.warehouseIds.map((id) => String(id || "").trim()).filter(Boolean) : [];
+  const forbiddenWarehouseIds = requestedWarehouseIds.filter((id) => !allowedWarehouseIds.has(id));
+  if (forbiddenWarehouseIds.length) {
+    sendJson(res, 403, { ok: false, message: `当前账号无权同步仓库：${forbiddenWarehouseIds.join(", ")}` });
+    return;
+  }
+  const warehouseIds = requestedWarehouseIds.length ? requestedWarehouseIds : Array.from(allowedWarehouseIds);
+  if (!warehouseIds.length) {
+    sendJson(res, 403, { ok: false, message: "当前账号的数据范围内没有可同步仓库。" });
+    return;
+  }
+  const unknownWarehouseIds = unknownOrderSyncWarehouseIds(warehouseIds);
+  if (unknownWarehouseIds.length) {
+    sendJson(res, 400, { ok: false, message: `未找到仓库：${unknownWarehouseIds.join(", ")}` });
+    return;
+  }
+  recoverOrphanedOrderSyncJobs("上次订单同步已中断。");
+  const running = latestOrderSyncJob();
+  if (running && ["queued", "running"].includes(running.status)) {
+    const visible = scopeOrderSyncJob(running, scoped);
+    if (!visible || warehouseIds.some((id) => !visible.warehouseIds.includes(id))) {
+      sendJson(res, 409, { ok: false, message: "已有其他同步任务，请稍后重试。" });
+      return;
+    }
+    sendJson(res, 202, { ok: true, jobId: visible.id, job: publicOrderSyncJob(visible), reused: true });
+    return;
+  }
+  const job = createOrderSyncJob({
+    days: payload.days || 90,
+    warehouseIds,
+  });
+  startOrderSyncJob(job, manualSyncGuard(auth, "order_sync_run"));
+  const selectedNames = job.warehouseIds
+    .map((id) => warehouseConnections.find((warehouse) => warehouse.id === id)?.name || id)
+    .filter(Boolean);
+  appendActionLog(auth, selectedNames.length === 1 ? "重同步单仓订单" : "重同步订单", "order_sync", selectedNames.length === 1 ? selectedNames[0] : "订单同步任务", {
+    days: job.days,
+    warehouseCount: selectedNames.length,
+    warehouses: selectedNames,
+  });
+  sendJson(res, 202, { ok: true, jobId: job.id, job: publicOrderSyncJob(scopeOrderSyncJob(job, scoped)) });
 }
 
 async function refreshOrderCache(days = 90) {
@@ -9463,7 +9661,7 @@ async function runScheduledOrderSync() {
     incremental: true,
     reason: "scheduled_incremental",
   });
-  startOrderSyncJob(job);
+  startOrderSyncJob(job, () => {});
   if (activeOrderSyncJobPromise) await activeOrderSyncJobPromise;
   const completed = findOrderSyncJob(job.id);
   if (completed?.status === "failed") throw new Error(completed.message || "Scheduled order sync failed");
@@ -14115,6 +14313,119 @@ async function handleRequest(req, res) {
       return;
     }
 
+    if (url.pathname === "/api/jdy-directory" && ["GET", "POST"].includes(req.method)) {
+      const command = req.method === "POST" ? await parseRequestBody(req, 16384) : undefined;
+      const auth = getAuth(req);
+      if (!hasPermission(auth, "users") || auth.role !== "admin") {
+        sendJson(res, auth.role === "guest" ? 401 : 403, { ok: false, message: "仅管理员可管理成员绑定。" });
+        return;
+      }
+      const result = await directory.run(command, auth.user.username);
+      res.setHeader("Cache-Control", "no-store");
+      sendJson(res, 200, { ...result, events: result.events.slice(0, 100) });
+      return;
+    }
+
+    if (url.pathname === "/api/organization" && ["GET", "POST"].includes(req.method)) {
+      const auth = getAuth(req);
+      if (!hasPermission(auth, "users")) {
+        sendJson(res, auth.role === "guest" ? 401 : 403, { ok: false, message: "组织管理需要用户管理权限。" });
+        return;
+      }
+      const command = req.method === "POST" ? await parseRequestBody(req, 256 * 1024) : undefined;
+      const result = organization({
+        cacheDir, users: cachedUsers.users || [], settings: cachedOrderAnalysisSettings,
+        teams: normalizeWecomProjectTeams(cachedWecomNotifications.projectTeams),
+        actor: auth.user, command,
+      });
+      if (result.savedId) {
+        const event = result.history[0];
+        appendActionLog(auth, event.action + "组织节点", "organization", event.current.name, {
+          nodeId: result.savedId, changedIds: result.changedIds, subjectId: event.subjectId, leaderId: event.current.leaderId, previousLeaderId: event.previous?.leaderId,
+        });
+      }
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if ((url.pathname === "/api/permission-risks" && req.method === "GET") ||
+        (url.pathname === "/api/permission-governance" && req.method === "POST")) {
+      const command = req.method === "POST" ? await parseRequestBody(req, 8192) : undefined;
+      const auth = getAuth(req);
+      res.setHeader("Cache-Control", "no-store");
+      if (!hasPermission(auth, "users")) {
+        sendJson(res, auth.role === "guest" ? 401 : 403, { ok: false, message: "风险中心需要用户管理权限。" });
+        return;
+      }
+      const settings = cachedOrderAnalysisSettings;
+      const org = organization({ cacheDir, users: cachedUsers.users, settings, teams: [] });
+      const view = req.method === "GET" ? url.searchParams.get("view") : null;
+      const brief = req.method === "GET" && !view && url.searchParams.get("brief") === "1";
+      const context = { cache: cachedUsers, org, settings, daily: shopDailyPermissions, now: Date.now() };
+      const { plans } = projectPermissions({
+        ...context, cacheDir, manager: true, actorId: auth.user.id, inboxOnly: brief || view === "audit",
+      });
+      sendJson(res, 200, governance({
+        ...context, plans, brief, view, actor: auth.user, command, cacheDir, logs: cachedActionLog.entries,
+      }));
+      return;
+    }
+
+    if (["/api/role-versions", "/api/project-permissions"].includes(url.pathname) && ["GET", "POST"].includes(req.method)) {
+      const command = req.method === "POST" ? await parseRequestBody(req, 128 * 1024) : undefined;
+      const auth = getAuth(req);
+      const manager = hasPermission(auth, "users");
+      if (!manager && (url.pathname !== "/api/project-permissions" || auth.role !== "direct")) {
+        sendJson(res, auth.role === "guest" ? 401 : 403, { ok: false, message: "需要用户管理权限。" });
+        return;
+      }
+      res.setHeader("Cache-Control", "no-store");
+      if (url.pathname === "/api/role-versions") {
+        sendJson(res, 200, { versions: roleVersions(cachedUsers, url.searchParams.get("id")) });
+      } else {
+        const settings = cachedOrderAnalysisSettings;
+        const org = organization({ cacheDir, users: cachedUsers.users, settings, teams: [] });
+        const actorId = auth.user.id;
+        const leads = org.nodes.some(n => n.kind === "project" && n.status === "active" && n.leaderId === actorId);
+        if (req.method === "GET" && url.searchParams.get("capability") === "1") {
+          sendJson(res, 200, { leads });
+          return;
+        }
+        if (!manager && !leads) {
+          sendJson(res, 403, { ok: false, message: "仅当前项目主负责人或用户管理员可访问。" });
+          return;
+        }
+        const result = projectPermissions({
+          cacheDir, cache: cachedUsers, org, settings, daily: shopDailyPermissions, command,
+          manager, actorId, actor: auth.user.username || auth.user.id,
+        });
+        sendJson(res, 200, result);
+      }
+      return;
+    }
+
+    if (["/api/access-review/role", "/api/access-review/user"].includes(url.pathname) && req.method === "POST") {
+      const input = await parseRequestBody(req, 64 * 1024);
+      const auth = getAuth(req);
+      if (!hasPermission(auth, "users")) {
+        sendJson(res, auth.role === "guest" ? 401 : 403, {ok:false,message:"需要用户管理权限。"});
+        return;
+      }
+      res.setHeader("Cache-Control", "no-store");
+      if (url.pathname === "/api/access-review/role") {
+        sendJson(res, 200, previewRole(cachedUsers, input.id || "", versionInput(cachedUsers, input.id, input)));
+      } else {
+        const account = cachedUsers.users.find(u => u.id === input.userId);
+        if (!account) {
+          sendJson(res,404,{ok:false,message:"账号不存在，请刷新。"});
+          return;
+        }
+        const user = publicAccessUser(account);
+        sendJson(res,200,inspectAccess(user,cachedOrderAnalysisSettings,shopDailyPermissions({user,role:user.role})));
+      }
+      return;
+    }
+
     if (url.pathname === "/api/roles" && req.method === "POST") {
       const auth = getAuth(req);
       if (!hasPermission(auth, "users")) {
@@ -14122,10 +14433,9 @@ async function handleRequest(req, res) {
         return;
       }
       const payload = await parseRequestBody(req);
+      checkReviewedRole(cachedUsers, "", payload);
       const role = createUserRole(cachedUsers.roles || [], payload);
-      cachedUsers.roles = [...(cachedUsers.roles || []), role];
-      cachedUsers.syncedAt = new Date().toISOString();
-      saveUsersCache();
+      saveVersion(cachedUsers, usersCachePath, role, auth.user.username || auth.user.id);
       appendActionLog(auth, "创建角色", "user_role", role.name, {
         roleId: role.id,
         roleType: role.type,
@@ -14147,12 +14457,12 @@ async function handleRequest(req, res) {
         return;
       }
       const roleId = decodeURIComponent(roleMatch[1]);
-      const payload = await parseRequestBody(req);
+      const payload = versionInput(cachedUsers, roleId, await parseRequestBody(req));
+      checkReviewedRole(cachedUsers, roleId, payload);
       const updatedRole = updateUserRole(cachedUsers.roles || [], roleId, payload);
-      cachedUsers.roles = replaceUserRole(cachedUsers.roles || [], updatedRole);
-      cachedUsers.syncedAt = new Date().toISOString();
-      saveUsersCache();
-      appendActionLog(auth, "更新角色", "user_role", updatedRole.name, {
+      const number = saveVersion(cachedUsers, usersCachePath, updatedRole, auth.user.username || auth.user.id, payload.restoreVersion);
+      appendActionLog(auth, payload.restoreVersion ? "回退角色" : "更新角色", "user_role", updatedRole.name, {
+        number, restoreVersion: payload.restoreVersion,
         roleId: updatedRole.id,
         roleType: updatedRole.type,
         permissionCount: updatedRole.permissions.length,
@@ -14479,6 +14789,7 @@ async function handleRequest(req, res) {
         return;
       }
 
+      const priorAccess = publicAccessUser(user);
       const previousRoleId = user.roleId || BUILTIN_ROLE_IDS[user.role];
       Object.assign(user, userWithAssignedRole(user, nextRole, nextDataScopes, new Date().toISOString()));
       cachedUsers.syncedAt = user.updatedAt;
@@ -14487,6 +14798,7 @@ async function handleRequest(req, res) {
         userId: user.id,
         username: user.username,
         previousRoleId,
+        changes: permissionChanges(priorAccess, publicAccessUser(user)),
         roleId: nextRole.id,
         roleType: nextRole.type,
       });
@@ -14510,12 +14822,10 @@ async function handleRequest(req, res) {
       }
 
       const payload = await parseRequestBody(req);
+      const priorAccess = publicAccessUser(user);
       const hasExplicitPermissionOverrides = Object.prototype.hasOwnProperty.call(payload, "permissionOverrides")
         || Object.prototype.hasOwnProperty.call(payload, "allow")
         || Object.prototype.hasOwnProperty.call(payload, "deny");
-      if (hasExplicitPermissionOverrides) {
-        user.permissionOverrides = sanitizePermissionUpdate(user.role, payload.permissionOverrides || payload);
-      }
       if (Object.prototype.hasOwnProperty.call(payload, "dataScopes")) {
         const nextDataScopes = normalizeDataScopes(payload.dataScopes);
         const scopeError = warehouseAccountScopeError(user.role, nextDataScopes);
@@ -14525,6 +14835,9 @@ async function handleRequest(req, res) {
         }
         user.dataScopes = nextDataScopes;
       }
+      if (hasExplicitPermissionOverrides) {
+        user.permissionOverrides = sanitizePermissionUpdate(user.role, payload.permissionOverrides || payload);
+      }
       user.updatedAt = new Date().toISOString();
       cachedUsers.syncedAt = user.updatedAt;
       saveUsersCache();
@@ -14532,6 +14845,7 @@ async function handleRequest(req, res) {
         userId: user.id,
         username: user.username,
         role: user.role,
+        changes: permissionChanges(priorAccess, publicAccessUser(user)),
         permissionOverrides: user.permissionOverrides,
         dataScopes: user.dataScopes,
       });
@@ -14601,6 +14915,10 @@ async function handleRequest(req, res) {
         sendJson(res, 404, { ok: false, message: "用户不存在。" });
         return;
       }
+      if (user.jdyLocked && nextStatus === "active") {
+        sendJson(res, 409, { ok: false, message: "简道云离职锁定，请在成员同步中审核复职。" });
+        return;
+      }
       if (auth.user?.id === user.id && nextStatus === "disabled") {
         sendJson(res, 400, { ok: false, message: "不能停用当前登录账号。" });
         return;
@@ -14610,6 +14928,7 @@ async function handleRequest(req, res) {
         return;
       }
 
+      if (nextStatus === "disabled") user.sessionRevokedAt = Date.now();
       user.status = nextStatus;
       user.updatedAt = new Date().toISOString();
       user.jdySyncError = "";
@@ -14836,6 +15155,8 @@ async function handleRequest(req, res) {
         idempotencyKey,
         actorId: auth.user?.id || auth.user?.username,
         allowedWarehouseIds: scopes.warehouseIds,
+        allowedCountries: scopes.countries,
+        allowedSkus: scopes.skus,
       });
       if (!result.idempotentReplay) {
         appendActionLog(auth, "同步产品直营供货价到 WMS 采购价", "wms_product_price_sync", result.executionId, {
@@ -15202,7 +15523,8 @@ async function handleRequest(req, res) {
     }
 
     if (url.pathname === "/api/warehouses/export" && req.method === "GET") {
-      if (!canManageModule(getAuth(req), "warehouses")) {
+      const auth = getAuth(req);
+      if (!canManageModule(auth, "warehouses")) {
         sendJson(res, 401, { ok: false, message: "导出仓库配置需要内部登录。" });
         return;
       }
@@ -15212,13 +15534,14 @@ async function handleRequest(req, res) {
         version: 2,
         exportedAt: new Date().toISOString(),
         credentialsIncluded: false,
-        warehouses: warehouseConnections.map(warehouseExportMetadata),
+        warehouses: visibleWarehouseConnections(auth).map(warehouseExportMetadata),
       });
       return;
     }
 
     if (url.pathname === "/api/warehouses/import" && req.method === "POST") {
-      if (!canManageModule(getAuth(req), "warehouses")) {
+      const auth = getAuth(req);
+      if (!canManageModule(auth, "warehouses")) {
         sendJson(res, 401, { ok: false, message: "导入仓库配置需要内部登录。" });
         return;
       }
@@ -15230,26 +15553,35 @@ async function handleRequest(req, res) {
         return;
       }
 
+      const staged = [...warehouseConnections];
       let importedCount = 0;
-      const candidateConnections = warehouseConnections.slice();
       for (const imported of importedWarehouses) {
-        if (!imported || typeof imported !== "object") continue;
-        const existingIndex = candidateConnections.findIndex((connection) => connection.id === imported.id);
-        const candidate = buildWarehouseConnection(imported, candidateConnections[existingIndex]);
-        if (scopedRussianWarehouses || candidate.id===retiredId) validateBusinessBinding(candidate,candidateConnections[existingIndex]);
-        if (existingIndex>=0) candidateConnections[existingIndex] = candidate;
-        else candidateConnections.push(candidate);
+        if (!imported || typeof imported !== "object" || Array.isArray(imported)) {
+          sendJson(res, 400, { ok: false, message: "仓库配置行无效，未写入任何数据。" });
+          return;
+        }
+        const index = staged.findIndex((item) => item.id === imported.id);
+        const previous = staged[index];
+        const next = buildWarehouseConnection(imported, previous);
+        if (scopedRussianWarehouses || next.id===retiredId) validateBusinessBinding(next,previous);
+        if (!warehouseWriteAllowed(auth, previous, next)) return denyWarehouseWrite(res);
+        if (index < 0 && staged.some((item) => item.id === next.id)) {
+          sendJson(res, 409, { ok: false, message: "导入的仓库标识重复，未写入任何数据。" });
+          return;
+        }
+        if (index >= 0) staged[index] = next;
+        else staged.push(next);
         importedCount += 1;
       }
-      warehouseConnections = candidateConnections;
+      warehouseConnections = staged;
       saveWarehouseConnections();
-      appendActionLog(getAuth(req), "导入仓库配置", "warehouse", "仓库配置批量导入", {
+      appendActionLog(auth, "导入仓库配置", "warehouse", "仓库配置批量导入", {
         importedCount,
       });
       sendJson(res, 200, {
         ok: true,
         importedCount,
-        warehouses: warehouseConnections.map(sanitizeWarehouse),
+        warehouses: visibleWarehouseConnections(auth).map(sanitizeWarehouse),
       });
       return;
     }
@@ -15271,6 +15603,7 @@ async function handleRequest(req, res) {
         sendJson(res, 400, { ok: false, message: "请选择需要穿透查看的店铺。" });
         return;
       }
+      res.setHeader("Cache-Control", "no-store");
       sendJson(res, 200, await buildShopDailyOrdersResponse({
         dateFrom: url.searchParams.get("dateFrom") || "",
         dateTo: url.searchParams.get("dateTo") || "",
@@ -15323,7 +15656,7 @@ async function handleRequest(req, res) {
         sendJson(res, 400, { ok: false, message: "请选择一家店铺和一个有效的补采日期。" });
         return;
       }
-      if (!await canAccessShopDailyShops(auth, [shopKey])) {
+      if (!await dailyWriteAllowed(auth, [{shopKey, date}])) {
         sendJson(res, 403, { ok: false, message: "当前账号无权补采该店铺。" });
         return;
       }
@@ -15902,8 +16235,8 @@ async function handleRequest(req, res) {
         sendJson(res, 400, { ok: false, message: "请指定店铺和日期。" });
         return;
       }
-      if (!await canAccessShopDailyShops(auth, [shopKey])) {
-        sendJson(res, 403, { ok: false, message: "当前账号无权编辑该店铺。" });
+      if (!shopKey.trim() || !(await dailyWriteAllowed(auth, [{ shopKey, date }]))) {
+        sendJson(res, 403, { ok: false, message: "只能修改授权店铺的日报记录。" });
         return;
       }
       const removed = shopDailyReportStore.deleteMetric(shopKey, date);
@@ -15929,13 +16262,11 @@ async function handleRequest(req, res) {
         sendJson(res, 400, { ok: false, message: "每条测评登记都需要店铺、日期；金额不能为负数，数量至少为 1。" });
         return;
       }
-      const context = await shopDailyContext(auth, { scopeOnly: true });
-      const canEdit = (shopKey) => context.visibleShopKeys === null || context.visibleShopKeys.has(shopKey);
-      const previous = rows.map((row) => shopDailyReportStore.findReviewOrder(row));
-      if (rows.some((row, index) => !canEdit(row.shopKey) || (previous[index] && !canEdit(previous[index].shopKey)))) {
-        sendJson(res, 403, { ok: false, message: "当前账号无权编辑登记涉及的店铺。" });
+      if (!(await dailyWriteAllowed(auth, rows))) {
+        sendJson(res, 403, { ok: false, message: "只能修改授权店铺的日报记录。" });
         return;
       }
+      const previous = rows.map((row) => shopDailyReportStore.findReviewOrder(row));
       if (!permissions.revenue) {
         rows.forEach((row, index) => {
           row.amount = previous[index]?.amount ?? null;
@@ -15967,12 +16298,12 @@ async function handleRequest(req, res) {
         sendJson(res, 404, { ok: false, message: "没有找到这条测评登记。" });
         return;
       }
-      if (!await canAccessShopDailyShops(auth, [existing.shopKey])) {
+      if (!await dailyWriteAllowed(auth, [{id:existing.id}])) {
         sendJson(res, 403, { ok: false, message: "当前账号无权编辑该店铺。" });
         return;
       }
       const latest = shopDailyReportStore.findReviewOrder({ id: existing.id });
-      const saved = latest?.shopKey === existing.shopKey && shopDailyReportStore.fillReviewReceipt(existing.id, amount);
+      const saved = latest?.shopKey === existing.shopKey && latest.date === existing.date && shopDailyReportStore.fillReviewReceipt(existing.id, amount);
       if (!saved) {
         sendJson(res, 409, { ok: false, message: "测评登记已更新，请刷新后核对。" });
         return;
@@ -15987,13 +16318,11 @@ async function handleRequest(req, res) {
         sendJson(res, 403, { ok: false, message: "没有删除测评登记的权限。" });
         return;
       }
-      const context = await shopDailyContext(auth, { scopeOnly: true });
-      const existing = shopDailyReportStore.findReviewOrder({ id: shopReviewOrderMatch[1] });
-      if (context.visibleShopKeys !== null && existing && !context.visibleShopKeys.has(existing.shopKey)) {
-        sendJson(res, 403, { ok: false, message: "当前账号无权编辑该店铺。" });
+      if (!(await dailyWriteAllowed(auth, [{ id: shopReviewOrderMatch[1] }]))) {
+        sendJson(res, 403, { ok: false, message: "只能修改授权店铺的日报记录。" });
         return;
       }
-      const removed = existing ? shopDailyReportStore.deleteReviewOrder(existing.id) : 0;
+      const removed = shopDailyReportStore.deleteReviewOrder(shopReviewOrderMatch[1]);
       if (removed) appendActionLog(auth, "删除测评订单登记", "shop_review_orders", shopReviewOrderMatch[1], {});
       sendJson(res, 200, { ok: true, removed });
       return;
@@ -16039,6 +16368,7 @@ async function handleRequest(req, res) {
         sendJson(res, 403, { ok: false, message: "当前账号没有经营贡献分析权限。" });
         return;
       }
+      res.setHeader("Cache-Control", "no-store");
       sendJson(res, 200, await buildPerformanceAnalyticsResponse({
         dateFrom: url.searchParams.get("dateFrom") || "",
         dateTo: url.searchParams.get("dateTo") || "",
@@ -16125,7 +16455,8 @@ async function handleRequest(req, res) {
       }
       const startedAt = Date.now();
       const range = performanceDateRange({ dateFrom: url.searchParams.get("dateFrom") || "", dateTo: url.searchParams.get("dateTo") || "" });
-      const user = auth?.user || directAuth.user;
+      res.setHeader("Cache-Control", "no-store");
+      const { scopesWithShops } = await prepareDailyScope(auth);
       const result = await analyticsSummaryStore.query({
         groupBy,
         filters: {
@@ -16138,7 +16469,7 @@ async function handleRequest(req, res) {
           brand: url.searchParams.get("brand") || "",
           revenueSource: url.searchParams.get("revenueSource") || "",
         },
-        scopes: normalizeDataScopes(user.dataScopes),
+        scopes: scopesWithShops,
         limit: Number(url.searchParams.get("limit") || 500),
       });
       const revenue = hasPermission(auth, "performance_revenue");
@@ -16423,6 +16754,7 @@ async function handleRequest(req, res) {
 
     if (url.pathname === "/api/shop-directory/project-group" && req.method === "PATCH") {
       const auth = getAuth(req);
+      const settingsAtStart = cachedOrderAnalysisSettings;
       const canManageAll = hasPermission(auth, "performance_manage");
       const directory = shopDirectoryForOrders(cachedOrdersSync.orders || []);
       const user = auth?.user || directAuth.user;
@@ -16432,6 +16764,10 @@ async function handleRequest(req, res) {
         return;
       }
       const body = await parseRequestBody(req);
+      if (settingsAtStart !== cachedOrderAnalysisSettings || (canManageAll && !hasPermission(getAuth(req), "performance_manage")) || !getAuth(req).user) {
+        sendJson(res, 409, { ok: false, message: "店铺归属或登录状态已变化，请刷新后重试。" });
+        return;
+      }
       const shopKeys = [...new Set((Array.isArray(body.shopKeys) ? body.shopKeys : []).map((value) => String(value || "").trim()).filter(Boolean))];
       const projectGroup = body.projectGroup !== undefined ? String(body.projectGroup || "").trim() : undefined;
       const ownerId = body.ownerId !== undefined ? String(body.ownerId || "").trim() : undefined;
@@ -16476,18 +16812,7 @@ async function handleRequest(req, res) {
         sendJson(res, 400, { ok: false, message: `有 ${unknownKeys.length} 个店铺身份已变化，请刷新页面后重新选择。` });
         return;
       }
-      if (!canManageAll) {
-        const managedGroupSet = new Set(shopScope.leaderGroups);
-        const byKey = new Map(directory.shops.map((shop) => [shop.key, shop]));
-        const outOfScope = shopKeys.filter((key) => {
-          const shop = byKey.get(key);
-          return shop && !managedGroupSet.has(shop.projectGroup);
-        });
-        if (outOfScope.length) {
-          sendJson(res, 403, { ok: false, message: `您只能维护本组店铺，有 ${outOfScope.length} 个店铺不在您的项目组范围内。` });
-          return;
-        }
-      }
+      if (!canManageAll && rejectShopTransfers(res, directory, shopScope, shopKeys.map((key) => ({ key, projectGroup })))) return;
       if (canManageAll && assignmentRequested) {
         const activeUsers = new Map((cachedUsers.users || [])
           .filter((candidate) => candidate.status !== "disabled")
@@ -16631,6 +16956,7 @@ async function handleRequest(req, res) {
 
     if (url.pathname === "/api/shop-directory/import" && req.method === "POST") {
       const auth = getAuth(req);
+      const settingsAtStart = cachedOrderAnalysisSettings;
       const canManageAll = hasPermission(auth, "performance_manage");
       const directory = shopDirectoryForOrders(cachedOrdersSync.orders || []);
       const shopScope = resolveAccountShopScope({ user: auth?.user || directAuth.user, directory, canManageAll });
@@ -16671,6 +16997,10 @@ async function handleRequest(req, res) {
           ok: false,
           message: "文件中的中文已被保存为问号，原内容无法恢复。请从系统重新导出 Excel 文件，修改后直接上传 .xlsx；不要继续使用这份 CSV。未写入任何数据。",
         });
+        return;
+      }
+      if (settingsAtStart !== cachedOrderAnalysisSettings || (canManageAll && !hasPermission(getAuth(req), "performance_manage")) || !getAuth(req).user) {
+        sendJson(res, 409, { ok: false, message: "店铺归属或登录状态已变化，请刷新后重试。" });
         return;
       }
       const headers = grid[0].map((value) => String(value || "").replace(/[\s()（）_\-]/g, "").toLowerCase());
@@ -16744,15 +17074,7 @@ async function handleRequest(req, res) {
         sendJson(res, 400, { ok: false, message: "没有可导入的有效数据行。" });
         return;
       }
-      if (!canManageAll) {
-        const managedGroups = new Set(shopScope.leaderGroups);
-        const byKey = new Map(directory.shops.map((shop) => [shop.key, shop]));
-        const outOfScope = updates.filter((update) => !managedGroups.has(byKey.get(update.key)?.projectGroup));
-        if (outOfScope.length) {
-          sendJson(res, 403, { ok: false, message: `您只能导入本组店铺，有 ${outOfScope.length} 个店铺不在您的项目组范围内。` });
-          return;
-        }
-      }
+      if (!canManageAll && rejectShopTransfers(res, directory, shopScope, updates)) return;
       cachedOrderAnalysisSettings = normalizeOrderAnalysisSettings(cachedOrderAnalysisSettings);
       const now = new Date().toISOString();
       const actor = auth.user?.displayName || auth.user?.username || "管理员";
@@ -16894,51 +17216,7 @@ async function handleRequest(req, res) {
     }
 
     if (url.pathname === "/api/orders/sync-jobs" && req.method === "POST") {
-      const auth = getAuth(req);
-      if (!hasPermission(auth, "order_sync_run")) {
-        sendJson(res, 403, { ok: false, message: "当前账号没有执行订单同步权限。" });
-        return;
-      }
-      const payload = await parseRequestBody(req);
-      const scoped = scopeMovementSources({ products: cachedProducts, warehouse: cachedWarehouseSync, orders: cachedOrdersSync, connections: warehouseConnections }, auth.user || directAuth.user);
-      const allowedWarehouseIds = new Set(scoped.connections.map((connection) => connection.id));
-      recoverOrphanedOrderSyncJobs("检测到没有实际运行进程的历史同步任务，已结束旧任务并创建新的同步任务。");
-      const runningJob = latestOrderSyncJob();
-      if (runningJob && ["queued", "running"].includes(runningJob.status)) {
-        sendJson(res, 202, { ok: true, jobId: runningJob.id, job: publicOrderSyncJob(scopeOrderSyncJob(runningJob, scoped)), reused: true });
-        return;
-      }
-      const requestedWarehouseIds = Array.isArray(payload.warehouseIds) ? payload.warehouseIds.map((id) => String(id || "").trim()).filter(Boolean) : [];
-      const forbiddenWarehouseIds = requestedWarehouseIds.filter((id) => !allowedWarehouseIds.has(id));
-      if (forbiddenWarehouseIds.length) {
-        sendJson(res, 403, { ok: false, message: `当前账号无权同步仓库：${forbiddenWarehouseIds.join(", ")}` });
-        return;
-      }
-      const warehouseIds = requestedWarehouseIds.length ? requestedWarehouseIds : Array.from(allowedWarehouseIds);
-      if (!warehouseIds.length) {
-        sendJson(res, 403, { ok: false, message: "当前账号的数据范围内没有可同步仓库。" });
-        return;
-      }
-      const unknownWarehouseIds = unknownOrderSyncWarehouseIds(warehouseIds);
-      if (unknownWarehouseIds.length) {
-        sendJson(res, 400, { ok: false, message: `未找到仓库：${unknownWarehouseIds.join(", ")}` });
-        return;
-      }
-      const job = createOrderSyncJob({
-        days: payload.days || 90,
-        warehouseIds,
-        incremental: payload.preserveHistory === true,
-      });
-      startOrderSyncJob(job);
-      const selectedNames = job.warehouseIds
-        .map((id) => warehouseConnections.find((warehouse) => warehouse.id === id)?.name || id)
-        .filter(Boolean);
-      appendActionLog(auth, selectedNames.length === 1 ? "重同步单仓订单" : "重同步订单", "order_sync", selectedNames.length === 1 ? selectedNames[0] : "订单同步任务", {
-        days: job.days,
-        warehouseCount: selectedNames.length,
-        warehouses: selectedNames,
-      });
-      sendJson(res, 202, { ok: true, jobId: job.id, job: publicOrderSyncJob(job) });
+      await handleOrderSync(req, res, true);
       return;
     }
 
@@ -16948,7 +17226,7 @@ async function handleRequest(req, res) {
         sendJson(res, 403, { ok: false, message: "当前账号没有动销同步任务权限。" });
         return;
       }
-      const scoped = scopeMovementSources({ connections: warehouseConnections }, auth.user || directAuth.user);
+      const scoped = scopeMovementSources({ connections: warehouseConnections }, auth.user);
       sendJson(res, 200, { ok: true, job: publicOrderSyncJob(scopeOrderSyncJob(latestOrderSyncJob(), scoped)) });
       return;
     }
@@ -17526,7 +17804,8 @@ async function handleRequest(req, res) {
     }
 
     if (url.pathname.startsWith("/api/warehouses/") && req.method === "DELETE") {
-      if (!canManageModule(getAuth(req), "warehouses")) {
+      const auth = getAuth(req);
+      if (!canManageModule(auth, "warehouses")) {
         sendJson(res, 401, { ok: false, message: "删除仓库需要内部登录。" });
         return;
       }
@@ -17538,10 +17817,11 @@ async function handleRequest(req, res) {
         return;
       }
 
+      if (!warehouseWriteAllowed(auth, warehouseConnections[index], null)) return denyWarehouseWrite(res);
       const [deleted] = warehouseConnections.splice(index, 1);
       saveWarehouseConnections();
       pruneWarehouseCaches([deleted.id]);
-      appendActionLog(getAuth(req), "删除仓库授权", "warehouse", deleted.name || deleted.id, {
+      appendActionLog(auth, "删除仓库授权", "warehouse", deleted.name || deleted.id, {
         warehouseId: deleted.id,
         country: deleted.country,
         providerId: deleted.providerId,
@@ -17550,16 +17830,18 @@ async function handleRequest(req, res) {
         type: "warehouse_connection",
         nativeId: deleted.id,
       });
-      sendJson(res, 200, { ok: true, deletedId: deleted.id, warehouses: warehouseConnections.map(sanitizeWarehouse) });
+      sendJson(res, 200, { ok: true, deletedId: deleted.id, warehouses: visibleWarehouseConnections(auth).map(sanitizeWarehouse) });
       return;
     }
 
     if (url.pathname.startsWith("/api/warehouses/") && req.method === "POST") {
-      if (!canManageModule(getAuth(req), "warehouses")) {
+      const auth = getAuth(req);
+      if (!canManageModule(auth, "warehouses")) {
         sendJson(res, 401, { ok: false, message: "更新仓库需要内部登录。" });
         return;
       }
 
+      const payload = await parseRequestBody(req);
       const warehouseId = decodeURIComponent(url.pathname.replace("/api/warehouses/", ""));
       const index = warehouseConnections.findIndex((connection) => connection.id === warehouseId);
       if (index < 0) {
@@ -17567,11 +17849,11 @@ async function handleRequest(req, res) {
         return;
       }
 
-      const payload = await parseRequestBody(req);
       const previousConnection = warehouseConnections[index];
       const previousWarehouseCode = previousConnection.warehouseCode || previousConnection.warehouseId || "";
       const nextConnection = buildWarehouseConnection(payload, previousConnection);
       if (scopedRussianWarehouses) validateBusinessBinding(nextConnection,previousConnection);
+      if (!warehouseWriteAllowed(auth, previousConnection, nextConnection)) return denyWarehouseWrite(res);
       const bindingChanged = warehouseBindingChanged(previousConnection, nextConnection);
       if (bindingChanged) {
         pruneWarehouseCaches([
@@ -17583,7 +17865,7 @@ async function handleRequest(req, res) {
       }
       warehouseConnections[index] = nextConnection;
       saveWarehouseConnections();
-      appendActionLog(getAuth(req), "更新仓库授权", "warehouse", warehouseConnections[index].name || warehouseConnections[index].id, {
+      appendActionLog(auth, "更新仓库授权", "warehouse", warehouseConnections[index].name || warehouseConnections[index].id, {
         warehouseId: warehouseConnections[index].id,
         country: warehouseConnections[index].country,
         providerId: warehouseConnections[index].providerId,
@@ -17593,12 +17875,13 @@ async function handleRequest(req, res) {
         cachedWarehouseDataCleared: bindingChanged,
         credentialsReused: !payload.appKey && !payload.appSecret && !payload.clientId && !payload.clientSecret && !payload.token,
       });
-      sendJson(res, 200, { ok: true, warehouse: sanitizeWarehouse(warehouseConnections[index]), warehouses: warehouseConnections.map(sanitizeWarehouse) });
+      sendJson(res, 200, { ok: true, warehouse: sanitizeWarehouse(warehouseConnections[index]), warehouses: visibleWarehouseConnections(auth).map(sanitizeWarehouse) });
       return;
     }
 
     if (url.pathname === "/api/warehouses" && req.method === "POST") {
-      if (!canManageModule(getAuth(req), "warehouses")) {
+      const auth = getAuth(req);
+      if (!canManageModule(auth, "warehouses")) {
         sendJson(res, 401, { ok: false, message: "新增仓库需要内部登录。" });
         return;
       }
@@ -17607,14 +17890,19 @@ async function handleRequest(req, res) {
       const connection = buildWarehouseConnection(payload);
 
       if (scopedRussianWarehouses || connection.id===retiredId) validateBusinessBinding(connection);
+      if (!warehouseWriteAllowed(auth, null, connection)) return denyWarehouseWrite(res);
+      if (warehouseConnections.some((item) => item.id === connection.id)) {
+        sendJson(res, 409, { ok: false, message: "仓库标识已存在。" });
+        return;
+      }
       warehouseConnections = [connection, ...warehouseConnections];
       saveWarehouseConnections();
-      appendActionLog(getAuth(req), "新增仓库授权", "warehouse", connection.name || connection.id, {
+      appendActionLog(auth, "新增仓库授权", "warehouse", connection.name || connection.id, {
         warehouseId: connection.id,
         country: connection.country,
         providerId: connection.providerId,
       });
-      sendJson(res, 201, { ok: true, warehouse: sanitizeWarehouse(connection), warehouses: warehouseConnections.map(sanitizeWarehouse) });
+      sendJson(res, 201, { ok: true, warehouse: sanitizeWarehouse(connection), warehouses: visibleWarehouseConnections(auth).map(sanitizeWarehouse) });
       return;
     }
 
@@ -17734,6 +18022,7 @@ server.listen(port, () => {
   console.log(`Tongzhou API server listening on http://localhost:${port}`);
   if (backgroundJobsEnabled) {
     recoverOrphanedOrderSyncJobs("服务重启时发现上次订单同步尚未结束，已关闭旧任务并等待自动重试。");
+    if (process.env.SYNC_SCHEDULER_ENABLED !== "false") directory.start();
     registerBackgroundSyncTasks();
     syncScheduler.start();
     setTimeout(() => { void movementRiskResponse(directAuth, false, true).catch((error) => console.warn("[movement-risk] prewarm:", error.message)); }, 1000).unref();

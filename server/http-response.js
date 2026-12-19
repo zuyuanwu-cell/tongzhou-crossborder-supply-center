@@ -59,9 +59,14 @@ export function encodeJsonResponseAsync(payload, acceptEncoding = "", callback, 
   else gzip(body, GZIP_OPTIONS, done);
 }
 
+// Read at request time because server configuration may load after module imports.
+export function configuredCorsOrigin() {
+  return process.env.CORS_ALLOWED_ORIGIN?.trim() || "https://gyl.tongzhoukuajing.com";
+}
+
 export function corsHeaders(origin = "") {
   return {
-    "Access-Control-Allow-Origin": String(origin || "https://gyl.tongzhoukuajing.com"),
+    "Access-Control-Allow-Origin": String(origin || configuredCorsOrigin()),
     "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type,Authorization,Idempotency-Key,X-Backup-Upload-Token,X-Backup-Download-Ticket,X-Hermes-Timestamp,X-Hermes-Nonce,X-Hermes-Body-Sha256,X-Hermes-Signature,Last-Event-ID",
     Vary: "Origin, Accept-Encoding",

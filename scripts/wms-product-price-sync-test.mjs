@@ -129,6 +129,25 @@ const disabledPreview = await service.preview({
 assert.equal(disabledPreview.rows.length, 0);
 assert.equal(disabledPreview.warehouseSummaries[0].status, "unsupported");
 
+await assert.rejects(
+  () => service.preview({ warehouseIds: ["sea-id"], actorId: "admin-1", allowedCountries: ["越南"] }),
+  (error) => error.code === "country_scope_forbidden",
+);
+async function checkScopeChange() {
+  for (const [scope, code] of [
+    [{ allowedCountries: ["越南"] }, "country_scope_forbidden"],
+    [{ allowedSkus: ["OTHER"] }, "sku_scope_forbidden"],
+    [{ allowedWarehouseIds: ["other"] }, "warehouse_scope_forbidden"],
+    [{ actorId: "other" }, "preview_owner_mismatch"],
+  ]) {
+    await assert.rejects(
+      () => service.execute({ previewToken: preview.previewToken, actorId: "admin-1", idempotencyKey: "idem-1", ...scope }),
+      (error) => error.code === code,
+    );
+  }
+}
+await checkScopeChange();
+assert.equal(updates.length, 0);
 const executed = await service.execute({
   previewToken: preview.previewToken,
   idempotencyKey: "idem-1",
@@ -141,6 +160,7 @@ assert.equal(updates.length, 1);
 assert.equal(updates[0].sku, "TZKJ-A");
 assert.equal(updates[0].purchasePrice, 12.5);
 
+await checkScopeChange();
 const replayed = await service.execute({
   previewToken: preview.previewToken,
   idempotencyKey: "idem-1",

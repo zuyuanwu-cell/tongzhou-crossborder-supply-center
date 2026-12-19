@@ -545,6 +545,7 @@ export async function initShopDailyReportStore(dbPath) {
     upsertMetrics,
     deleteMetric,
     listImportLog,
+    reviewScope: id => first(db, "SELECT shop_key AS shopKey, order_date AS date FROM shop_review_orders WHERE id = ?", [text(id)]),
     listReviewOrders,
     saveReviewOrders,
     syncMiaoshouReviews,

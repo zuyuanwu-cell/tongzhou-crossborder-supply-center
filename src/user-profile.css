@@ -1,0 +1,72 @@
+.access-user-row .profile-link {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: #175c98;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  padding: 5px 0;
+  font-size: 13px;
+}
+.user-profile.org-panel {
+  width: min(620px, 94vw);
+  max-height: 88dvh;
+  box-sizing: border-box;
+  margin: auto;
+  box-shadow: 0 24px 90px #09234544;
+  overscroll-behavior: contain;
+}
+.user-profile::backdrop {
+  background: #0c233977;
+}
+.user-profile .org-bar {
+  border-bottom: 1px solid #dce6ed;
+  padding-bottom: 14px;
+}
+.user-profile .org-actions {
+  margin-top: 18px;
+  justify-content: flex-end;
+}
+.user-profile form label {
+  display: block;
+  color: #254663;
+  font-size: 14px;
+  margin: 16px 0 8px;
+}
+.user-profile form .profile-choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 6px 0;
+  padding: 9px;
+  background: #f1f6fb;
+  border-radius: 8px;
+}
+.user-profile form :is(select, input:not([type="checkbox"])) {
+  display: block;
+  font: inherit;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 9px;
+  border: 1px solid #c8d9e7;
+  border-radius: 8px;
+  color: #173858;
+  background: white;
+  margin-top: 7px;
+}
+.user-profile [role="alert"] {
+  color: #983c24;
+  margin-top: 14px;
+}
+.user-profile summary {
+  cursor: pointer;
+}
+.user-profile h2 small {
+  margin-left: 10px;
+  font-weight: 500;
+}
+.user-profile .org-row strong {
+  color: #135786;
+}

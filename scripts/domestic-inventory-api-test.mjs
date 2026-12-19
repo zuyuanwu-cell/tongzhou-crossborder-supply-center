@@ -55,7 +55,16 @@ try {
 
   const warehousesResponse = await invoke("GET", "/api/domestic-inventory/warehouses", viewer);
   assert.equal(warehousesResponse.status, 200);
-  assert.equal(warehousesResponse.headers["Access-Control-Allow-Origin"], "*");
+  const previousOrigin = process.env.CORS_ALLOWED_ORIGIN;
+  assert.equal(warehousesResponse.headers["Access-Control-Allow-Origin"], previousOrigin?.trim() || "https://gyl.tongzhoukuajing.com");
+  try {
+    process.env.CORS_ALLOWED_ORIGIN = "https://inventory.example.test";
+    const custom = await invoke("GET", "/api/domestic-inventory/warehouses", viewer);
+    assert.equal(custom.headers["Access-Control-Allow-Origin"], "https://inventory.example.test");
+  } finally {
+    if (previousOrigin === undefined) delete process.env.CORS_ALLOWED_ORIGIN;
+    else process.env.CORS_ALLOWED_ORIGIN = previousOrigin;
+  }
   assert.equal((await invoke("GET", "/api/domestic-inventory/openapi.json", viewer)).payload.openapi, "3.1.0");
   const productOptions = await invoke("GET", "/api/domestic-inventory/products?limit=10000", adminAuth);
   assert.equal(productOptions.status, 200);

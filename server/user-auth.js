@@ -221,6 +221,7 @@ export function createSessionToken(user, secret, ttlMs = 7 * 24 * 60 * 60 * 1000
     role: safeUser.role,
     ...(options.audience ? { aud: text(options.audience, "") } : {}),
     ...(options.collectorLoginEventId ? { collectorLoginEventId: options.collectorLoginEventId } : {}),
+    issuedAt: Date.now(),
     exp: Date.now() + ttlMs,
   }));
   return `${payload}.${signPayload(payload, secret)}`;
@@ -238,7 +239,7 @@ export function verifySessionToken(token, secret, options = {}) {
     if (options.includeCollectorLoginEventId && user.collectorLoginEventId) {
       safeUser.collectorLoginEventId = user.collectorLoginEventId;
     }
-    return safeUser;
+    return { ...safeUser, issuedAt: user.issuedAt || 0 };
   } catch {
     return null;
   }

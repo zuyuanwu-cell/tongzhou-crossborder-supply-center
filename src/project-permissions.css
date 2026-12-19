@@ -1,0 +1,101 @@
+.access-admin-page nav.access-workspace-tabs {
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+.project-perms fieldset {
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  margin: 14px 0;
+}
+.project-perms .plan-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.project-perms .plan-options {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  max-height: 230px;
+  overflow: auto;
+  margin: 12px 0;
+}
+.project-perms .plan-options label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px;
+  background: #f2f6fb;
+  border-radius: 9px;
+  cursor: pointer;
+}
+.project-perms .plan-options label:has(:checked) {
+  background: #e0f2ed;
+  color: #075b50;
+}
+.project-perms details,
+.access-impact details {
+  padding: 10px 0;
+  border-bottom: 1px solid #e0e8ef;
+}
+.project-perms .org-actions {
+  margin-top: 14px;
+}
+.project-perms .org-actions input {
+  flex: 1 1 200px;
+}
+.project-perms label,
+.access-impact label {
+  min-width: 0;
+}
+.project-perms select,
+.project-perms input:not([type="checkbox"]),
+.access-impact select {
+  box-sizing: border-box;
+  max-width: 100%;
+  width: 100%;
+}
+@media (max-width: 1060px) {
+  .access-admin-page nav.access-workspace-tabs {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 660px) {
+  .project-perms .plan-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .access-admin-page nav.access-workspace-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.leader-trigger,
+.leader-dialog > .org-bar button {
+  background: #eef5fd;
+  color: #165694;
+  border: 1px solid #bdd4ea;
+  padding: 8px 10px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+dialog.leader-dialog {
+  width: min(900px, 96vw);
+  max-height: 90dvh;
+  margin: auto;
+  border: 0;
+  border-radius: 18px;
+  padding: 0;
+  background: #f3f6fb;
+  color: #173858;
+  white-space: normal;
+  text-align: left;
+}
+.leader-dialog::backdrop {
+  background: #0d284b66;
+}
+.leader-dialog > .org-bar {
+  position: sticky;
+  top: 0;
+  padding: 12px 18px;
+  background: #f3f6fb;
+  z-index: 1;
+}

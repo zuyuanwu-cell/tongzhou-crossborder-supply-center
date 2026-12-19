@@ -1,3 +1,4 @@
+import { configuredCorsOrigin } from "./http-response.js";
 import { hasPermission } from "./access-control.js";
 import { readFileSync } from "node:fs";
 import { buildStockupRequestPdf } from "./stockup-dispatch-documents.js";
@@ -6,7 +7,7 @@ import { buildStockupInspectionWorkbook } from "./stockup-inspection-export.js";
 function sendJson(res, status, payload) {
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
-    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Origin": configuredCorsOrigin(),
     "Access-Control-Allow-Methods": "GET,POST,PATCH,DELETE,OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type,Authorization,Idempotency-Key",
   });
@@ -53,7 +54,9 @@ function contextFor(auth) {
     auth,
     viewAll: hasAny(auth, ["stockup_request_view_all", "stockup_request_accept", "stockup_execution_update", "stockup_shipment_update", "stockup_receipt_confirm", "stockup_cost_edit", "stockup_cost_review", "stockup_cost_lock", "stockup_workflow_manage", "stockup_execution_manage"]),
     viewCost: hasAny(auth, ["stockup_cost_edit", "stockup_cost_review", "stockup_cost_lock", "stockup_cost_report_view", "stockup_workflow_manage"]),
-    revealSupplier: hasAny(auth, ["stockup_supplier_view", "stockup_execution_update", "stockup_execution_manage"]),
+    // Keep legacy execution access unless the user explicitly denies supplier visibility.
+    revealSupplier: !auth?.user?.permissionOverrides?.deny?.includes("stockup_supplier_view")
+      && hasAny(auth, ["stockup_supplier_view", "stockup_execution_update", "stockup_execution_manage"]),
     countries: Array.isArray(dataScopes.countries) ? dataScopes.countries.map(String).filter(Boolean) : [],
     warehouseIds: Array.isArray(dataScopes.warehouseIds) ? dataScopes.warehouseIds.map(String).filter(Boolean) : [],
     skus: Array.isArray(dataScopes.skus) ? dataScopes.skus.map((value) => String(value).toUpperCase()).filter(Boolean) : [],

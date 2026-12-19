@@ -33,3 +33,36 @@ export function recoverInterruptedOrderSyncJobs(store = {}, {
     recoveredJobIds: recoveredJobIds.filter(Boolean),
   };
 }
+
+// Project nested progress and counters together. A job for unrelated warehouses
+// must not appear as the current user's job.
+export function scopeOrderSyncJob(job, { scopes, connections }) {
+  if (!job) return null;
+  if (!scopes.warehouseIds.length && !scopes.countries.length && !scopes.skus.length) return job;
+  const allowed = new Set(connections.map((item) => item.id));
+  const warehouseIds = rows(job.warehouseIds).filter((id) => allowed.has(id));
+  if (!warehouseIds.length) return null;
+  const visible = (row) => warehouseIds.includes(row.warehouseId);
+  const current = allowed.has(job.currentWarehouseId);
+  const results = rows(job.results).filter(visible);
+  const chunks = rows(job.chunks).filter(visible);
+  const partial = warehouseIds.length !== rows(job.warehouseIds).length;
+  const completed = chunks.filter((chunk) => ["completed", "failed"].includes(chunk.status));
+  const hideCounts = scopes.skus.length > 0;
+  return {
+    id: job.id, status: job.status, days: job.days, reason: job.reason,
+    incremental: job.incremental, chunkDays: job.chunkDays,
+    createdAt: job.createdAt, startedAt: job.startedAt, completedAt: job.completedAt,
+    warehouseIds,
+    currentWarehouseId: current ? job.currentWarehouseId : "",
+    currentWarehouseName: current ? job.currentWarehouseName : "",
+    currentChunkLabel: current ? job.currentChunkLabel : "",
+    results: hideCounts ? [] : results,
+    chunks: hideCounts ? [] : chunks,
+    totalChunks: partial ? chunks.length : job.totalChunks,
+    completedChunks: partial ? completed.length : job.completedChunks,
+    failedChunks: completed.filter((chunk) => chunk.status === "failed").length,
+    totalOrders: hideCounts ? 0 : completed.reduce((sum, chunk) => sum + Number(chunk.orderCount || 0), 0),
+    message: partial || hideCounts ? "" : job.message,
+  };
+}

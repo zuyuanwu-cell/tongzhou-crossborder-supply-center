@@ -127,6 +127,20 @@ function queryPerformance(message) {
   const visibleShopKeys = scoped
     ? [...new Set(scopedAllFacts.map((row) => text(row.shopKey)).filter(Boolean))]
     : null;
+  // Resolve only requested ledger identities against authorized facts.
+  const allowedCosts = new Set();
+  if (scoped && message.params?.costKeys?.length) {
+    const wanted = new Set(message.params.costKeys);
+    for (const row of scopedAllFacts) {
+      const country = normalizedCountryKey(row.country || row.countryKey);
+      for (const sku of [row.sku, row.skuNo, row.countrySku]) {
+        if (!sku) continue;
+        const key = JSON.stringify([text(sku).toUpperCase(), country]);
+        if (wanted.has(key)) allowedCosts.add(key);
+      }
+      if (allowedCosts.size === wanted.size) break;
+    }
+  }
   const queryFacts = dateSlice(message.filters, scopedAllFacts);
   const payload = buildPerformanceAnalyticsPayload({
     materializedFacts: queryFacts,
@@ -138,6 +152,7 @@ function queryPerformance(message) {
   return {
     payload,
     visibleShopKeys,
+    allowedCosts: [...allowedCosts],
     workerQueryDurationMs: Date.now() - startedAt,
     scannedFactCount: queryFacts.length,
   };
@@ -205,12 +220,24 @@ function queryShopDaily(message) {
   if (message.params?.scopeOnly) return { visibleShopKeys, workerQueryDurationMs: Date.now() - startedAt, scannedFactCount: 0 };
   // 测评订单号可能早于查询区间，需要在全部事实里查找；否则只扫描日期区间。
   const source = orderNos.length ? facts : dateSlice(filters);
-  const scopedFacts = scoped ? source.filter((row) => withinScope(row, scopes)) : source;
+  // Imported totals and review records have no SKU/warehouse dimension.
+  // Keep them separate from order facts when only part of a shop-day is in scope.
+  const restricted = scopes.skus?.length || scopes.warehouseIds?.length || scopes.countries?.length;
+  const wholeDays = restricted ? new Map() : null;
+  const scopedFacts = scoped ? source.filter((row) => {
+    const allowed = withinScope(row, scopes);
+    if (wholeDays) {
+      const key = JSON.stringify([row.shopKey, row.orderDate]);
+      if (!allowed || !wholeDays.has(key)) wholeDays.set(key, allowed);
+    }
+    return allowed;
+  }) : source;
   const dailyFacts = canonicalDailyFacts(scopedFacts, message.params?.aliases, visibleShopKeys);
   const payload = aggregateSystemShopDaily(dailyFacts, { dateFrom: text(filters.dateFrom), dateTo: text(filters.dateTo), orderNos });
   return {
     payload,
     visibleShopKeys,
+    wholeDays: wholeDays ? [...wholeDays].filter(([, allowed]) => allowed).map(([key]) => key) : null,
     workerQueryDurationMs: Date.now() - startedAt,
     scannedFactCount: scopedFacts.length,
   };
