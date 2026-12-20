@@ -146,6 +146,7 @@ import { buildDashboardMarketSnapshot, buildWarehouseDataState, summarizeDataHea
 import { replaceWarehouseOrderRows, selectWarehouseOrderSnapshot } from "./order-cache-policy.js";
 import { recoverInterruptedOrderSyncJobs, scopeOrderSyncJob } from "./order-sync-job-state.js";
 import { withTransientRetry } from "./transient-retry.js";
+import { planRussianOrders, reviewProgress, retryRussianOrderRead } from "./ru-order-window.js";
 import { createSyncScheduler } from "./sync-scheduler.js";
 import { automaticPlatformReturnDateRange, listWarehouseReturns, normalizeReturnIdentifier, queryWarehouseReturns, WarehouseReturnQueryError } from "./warehouse-return-query.js";
 import { buildOverseasInventoryReconciliation, resolveOverseasReconciliationRanges, summarizeReturnSource } from "./overseas-inventory-reconciliation.js";
@@ -8171,7 +8172,7 @@ function orderSyncJobWarehouseDigest(job, warehouseId) {
   return {
     jobId: job.id,
     status: job.status,
-    days: job.days,
+    days: result?.windowDays ?? job.days,
     running: Boolean(running),
     current: Boolean(current),
     currentChunkLabel: current ? job.currentChunkLabel || "" : "",
@@ -8206,13 +8207,25 @@ function unknownOrderSyncWarehouseIds(warehouseIds = []) {
   return ids.filter((id) => !known.has(id));
 }
 
+// Pin the per-warehouse plan across queueing and midnight without exposing
+// another warehouse's windows in the public job payload.
+const scheduledOrderPlans = new WeakMap();
+
 function createOrderSyncJob({ days = 90, warehouseIds = [], incremental = false, reason = "manual" } = {}) {
   const normalizedDays = Math.max(1, Math.min(180, Number(days) || 90));
   const selected = selectedOrderSyncWarehouses(warehouseIds);
   if (!selected.length) {
     throw new Error("没有匹配到可同步的仓库。");
   }
-  const totalChunks = selected.reduce((sum, connection) => sum + orderSyncChunksFor(connection, normalizedDays).length, 0);
+  const createdAt = new Date().toISOString();
+  const plans = new Map();
+  let totalChunks = 0;
+  for (const connection of selected) {
+    const previous = cachedOrdersSync.results?.find(row => row.warehouseId === connection.id);
+    const plan = planRussianOrders(connection, { createdAt, reason, incremental }, previous?.orderReview);
+    if (plan) plans.set(connection.id, plan);
+    totalChunks += (plan?.chunks || orderSyncChunksFor(connection, normalizedDays)).length;
+  }
   const job = {
     id: `order-sync-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
     status: "queued",
@@ -8221,7 +8234,7 @@ function createOrderSyncJob({ days = 90, warehouseIds = [], incremental = false,
     reason: String(reason || "manual"),
     warehouseIds: selected.map((connection) => connection.id),
     chunkDays: orderSyncChunkDays,
-    createdAt: new Date().toISOString(),
+    createdAt,
     startedAt: "",
     completedAt: "",
     currentWarehouseId: "",
@@ -8235,6 +8248,7 @@ function createOrderSyncJob({ days = 90, warehouseIds = [], incremental = false,
     chunks: [],
     message: "Queued",
   };
+  scheduledOrderPlans.set(job, plans);
   cachedOrderSyncJobs.jobs = [job, ...(cachedOrderSyncJobs.jobs || [])].slice(0, 20);
   saveOrderSyncJobsCache();
   return job;
@@ -8326,7 +8340,7 @@ async function syncCompleteOrderRange(connection, from, to, check) {
   };
 }
 
-function mergeWarehouseOrderCache(connection, result, days, replaceOrders = true, mergeWindow = null, persist = true, coverageWindow = null) {
+function mergeWarehouseOrderCache(connection, result, days, replaceOrders = true, mergeWindow = null, persist = true, coverageWindow = null, plan = null) {
   const warehouseId = result.warehouseId || connection.id;
   const orderMeta = orderSyncMetaFromResult(result);
   const previousResult = (cachedOrdersSync.results || []).find((item) => item.warehouseId === warehouseId || item.warehouseId === connection.id);
@@ -8358,6 +8372,7 @@ function mergeWarehouseOrderCache(connection, result, days, replaceOrders = true
     lastSuccessfulAt: snapshot.published
       ? completedAt
       : previousResult?.lastSuccessfulAt || previousResult?.backgroundCompletedAt || cachedOrdersSync.syncedAt || "",
+    orderReview: reviewProgress(previousResult?.orderReview, plan, snapshot.published),
     reportCoverageDisputes: previousResult?.reportCoverageDisputes,
     coverageWindows: snapshot.published && coverageWindow
       ? mergeMonthlyCoverage(mergeWindow ? monthlyShipmentWindows(warehouseId) : [], coverageWindow)
@@ -8607,7 +8622,8 @@ async function runOrderSyncJob(jobId, check) {
   let hadFailure = false;
 
   for (const connection of selected) {
-    const chunks = orderSyncChunksFor(connection, job.days);
+    const plan = scheduledOrderPlans.get(job)?.get(connection.id);
+    const chunks = plan?.chunks || orderSyncChunksFor(connection, job.days);
     const warehouseOrders = [];
     let warehouseFailedChunks = 0;
     let warehouseSkipped = false;
@@ -8645,7 +8661,7 @@ async function runOrderSyncJob(jobId, check) {
             check(connection);
             return syncCompleteOrderRange(connection, chunk.from, chunk.to, check);
           },
-          { attempts: 3, delayMs: 1500 },
+          { attempts: 3, delayMs: 1500, shouldRetry: plan ? retryRussianOrderRead : undefined },
         );
         check(connection);
         const chunkOrders = result.orders || [];
@@ -8732,7 +8748,7 @@ async function runOrderSyncJob(jobId, check) {
     // repeated full writes used to pause every HTTP endpoint for long periods.
     check(connection);
     const coverageWindow = chunks.length ? { from: chunks[0].from, to: chunks.at(-1).to } : null;
-    const publishedSnapshot = mergeWarehouseOrderCache(connection, result, job.days, replaceOrders, mergeWindow, false, coverageWindow);
+    const publishedSnapshot = mergeWarehouseOrderCache(connection, result, job.days, replaceOrders, mergeWindow, false, coverageWindow, plan);
     job.results = [
       ...(job.results || []).filter((item) => item.warehouseId !== connection.id && item.warehouseId !== result.warehouseId),
       {
@@ -8741,6 +8757,7 @@ async function runOrderSyncJob(jobId, check) {
         ok,
         skipped: warehouseSkipped,
         message: result.message,
+        ...(plan ? { windowDays: chunks.length, reviewThrough: plan.reviewThrough } : {}),
         orderCount: publishedSnapshot.orderCount,
         fetchedOrderCount: dedupedOrders.length,
         published: replaceOrders,
@@ -9080,6 +9097,7 @@ async function refreshOrderCache(days = 90) {
       hasCredentials: hasWarehouseCredentials(connection),
       backgroundRunning: Boolean(result.backgroundRunning),
       backgroundCompletedAt: completedAt,
+      orderReview: previousResult?.orderReview,
       reportCoverageDisputes: previousResult?.reportCoverageDisputes,
       lastSuccessfulAt: snapshot.published
         ? completedAt
@@ -9118,6 +9136,7 @@ function mergeLateOrderSyncResult(connection, result, days) {
     ok: result.ok,
     skipped: result.skipped,
     message: result.message || "后台同步完成。",
+    orderReview: previousResult?.orderReview,
     reportCoverageDisputes: previousResult?.reportCoverageDisputes,
     orderCount: snapshot.orderCount,
     liveOrderCount: snapshot.liveOrderCount,
@@ -9680,7 +9699,7 @@ async function runScheduledOrderSync() {
   await prepareScheduledMovement(true);
   buildCurrentStockupPayload({ notify: true, reason: "scheduled_order_sync" });
   lastAutoSyncAt = new Date().toISOString();
-  console.log(`[sync-scheduler] ${warehouseOrderIncrementalDays}-day order window refreshed at ${lastAutoSyncAt}`);
+  console.log(`[sync-scheduler] warehouse order windows ${completed?.status} at ${lastAutoSyncAt}`);
   return { jobId: job.id, status: completed?.status || "completed" };
 }
 

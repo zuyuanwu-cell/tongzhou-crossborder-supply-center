@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { isSecondRussianWarehouse } from "./ru-order-window.js";
 import { fetch as undiciFetch } from "undici";
 import { addBusinessDays, dateKeyInTimezone } from "./date-time.js";
 import { decodeYunDailyRentWorkbook } from "./yun-warehouse-rent-detail.js";
@@ -79,15 +80,16 @@ async function postJson(url, body, headers = {}) {
 async function postText(url, body, headers = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), wmsTimeoutMs());
-  const response = await fetch(url, {
-    method: "POST",
-    headers,
-    body,
-    signal: controller.signal,
-  });
-  let text = "";
+  let response;
+  let text;
   try {
+    response = await fetch(url, { method: "POST", headers, body, signal: controller.signal });
     text = await response.text();
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw Object.assign(new Error("仓库接口请求超时", { cause: error }), { code: "WMS_READ_TIMEOUT" });
+    }
+    throw error;
   } finally {
     clearTimeout(timer);
   }
@@ -2294,7 +2296,7 @@ export async function syncYunWmsOrdersRange(connection, dateFrom, dateTo) {
     ...(warehouseCode ? { warehouse_code: warehouseCode } : {}),
   };
   const rows = validateYunWarehouseRows(
-    await fetchYunPageList(credentials, "getOrderList", params, 500, wmsOrderMaxPages()),
+    await fetchYunPageList(credentials, "getOrderList", params, 500, wmsOrderMaxPages(), isSecondRussianWarehouse(connection)),
     warehouseCode,
     "order",
   );

@@ -4,6 +4,7 @@ export function isTransientIntegrationError(error) {
 }
 
 export async function withTransientRetry(operation, {
+  shouldRetry = isTransientIntegrationError,
   attempts = 3,
   delayMs = 1000,
   sleep = (milliseconds) => new Promise((resolvePromise) => setTimeout(resolvePromise, milliseconds)),
@@ -14,7 +15,7 @@ export async function withTransientRetry(operation, {
       return await operation(attempt);
     } catch (error) {
       lastError = error;
-      if (attempt >= attempts || !isTransientIntegrationError(error)) throw error;
+      if (attempt >= attempts || !shouldRetry(error)) throw error;
       await sleep(Math.max(0, delayMs) * attempt);
     }
   }
