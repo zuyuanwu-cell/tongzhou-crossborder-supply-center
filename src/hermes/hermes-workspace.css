@@ -465,7 +465,7 @@
   .hermes-workspace:not(.with-evidence) .hermes-right-panel {display:none}
 }
 @media(max-width:980px) {
-  .hermes-workspace {height:calc(100dvh - 120px);min-height:455px}
+  .hermes-workspace {height:calc(100dvh - 165px);min-height:395px}
   .hermes-workspace .hermes-mobile-tabs {border-radius:0;grid-template-columns:1.4fr 1fr 1fr;border-width:0 0 1px}
   .hermes-workspace .hermes-grid {overflow:hidden;flex:1}
   .hermes-workspace .hermes-grid> :is(aside,main) {height:100%;min-height:0}
@@ -480,3 +480,5 @@
   .hermes-messages .hermes-welcome {margin-top:20px}
   .hermes-workspace .hermes-message>div {font-size:14px}
 }
+.hermes-workspace .hermes-retry {display:block;margin:12px auto;padding:8px 14px;border:1px solid #cedcec;background:white;color:#19558c;border-radius:10px;cursor:pointer}
+.hermes-messages .hermes-message.assistant>div {box-shadow:none}

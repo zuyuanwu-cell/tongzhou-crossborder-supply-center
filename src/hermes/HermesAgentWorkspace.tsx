@@ -151,6 +151,8 @@ export function HermesAgentWorkspace({ currentUser }: Props) {
   const [filter, setFilter] = React.useState("");
   const [showEvidence, setShowEvidence] = React.useState(false);
   const [switching, setSwitching] = React.useState(true);
+  const [workspaceFailed, setWorkspaceFailed] = React.useState(false);
+  const [retry, setRetry] = React.useState(0);
   const [sending, setSending] = React.useState(false);
   const submitLock = React.useRef(false);
   const readRef = React.useRef<AbortController | null>(null);
@@ -164,7 +166,7 @@ export function HermesAgentWorkspace({ currentUser }: Props) {
   const running = Boolean(run && ["queued", "running", "waiting_for_approval", "stopping"].includes(run.status));
   const canConfigureModel = currentUser.role === "admin" && currentUser.permissions?.includes("hermes_agent_admin");
   const runtime = runtimeView(status);
-  const canSend = !switching && !sending && Boolean(status?.enabled && status.ready !== false && status.modelConfigured !== false);
+  const canSend = !workspaceFailed && !switching && !sending && Boolean(status?.enabled && status.ready !== false && status.modelConfigured !== false);
   const sendBlockedReason = !status ? "正在检查 Hermes 状态…"
     : status.modelConfigured === false ? "请先配置 DeepSeek API Key"
     : !canSend ? `${runtime.title}，暂时不能发送`
@@ -238,13 +240,18 @@ export function HermesAgentWorkspace({ currentUser }: Props) {
 
   React.useEffect(() => {
     const controller = new AbortController();
+    setWorkspaceFailed(false);
+    setSwitching(true);
     loadWorkspace(controller.signal)
-      .catch((caught) => { if (!controller.signal.aborted) setError(caught instanceof Error ? caught.message : "加载工作台失败"); })
+      .catch((caught) => {
+        if (!controller.signal.aborted) {
+          setWorkspaceFailed(true);
+          setError(caught instanceof Error ? caught.message : "加载工作台失败");
+        }
+      })
       .finally(() => { if (!controller.signal.aborted) setSwitching(false); });
     return () => controller.abort();
-    // Load conversations and runtime status once; changing case filters must not refetch them.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [loadWorkspace, retry]);
 
   React.useEffect(() => {
     const controller = new AbortController();
@@ -626,7 +633,7 @@ export function HermesAgentWorkspace({ currentUser }: Props) {
     setMobilePanel("chat");
   }
 
-  const filtered = conversations.filter((item) => item.title.toLowerCase().includes(filter.trim().toLowerCase()));
+  const filtered = conversations.filter((item) => (item.title || "新会话").toLowerCase().includes(filter.trim().toLowerCase()));
   return (
     <section className={`hermes-workspace mobile-${mobilePanel} ${showEvidence ? "with-evidence" : ""}`}>
       <header className="hermes-workspace-hero">
@@ -702,7 +709,8 @@ export function HermesAgentWorkspace({ currentUser }: Props) {
             {streamText ? <article className={`hermes-message assistant${running ? " streaming" : " interrupted"}`}><i><Bot size={16} /></i><div><AgentMarkdown content={streamText} />{running ? <span className="hermes-caret" /> : <small className="hermes-interrupted-note">回答没有完成，可以点“发送”让 Hermes 继续。</small>}</div></article> : null}
             {running && !streamText && !approval && !activities.some((item) => item.status === "running") ? <div className="hermes-thinking"><LoaderCircle size={16} className="spinning" />Hermes 正在分析业务数据…</div> : null}
             {approval ? <section className="hermes-inline-approval"><header><ShieldCheck size={18} /><div><span>业务动作需要确认{approvals.length > 1 ? ` · 另有 ${approvals.length - 1} 项待确认` : ""}</span><strong>{approval.preview.title}</strong></div></header><p>{approval.preview.summary}</p><ul>{approval.preview.effects?.map((item) => <li key={item}>{item}</li>)}</ul><div>{approval.preview.warnings?.map((item) => <small key={item}><AlertTriangle size={13} />{item}</small>)}</div><label className="hermes-reauth"><span>当前账号密码</span><input type="password" autoComplete="current-password" value={approvalPassword} onChange={(event) => setApprovalPassword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && approvalPassword) { event.preventDefault(); void decide("once"); } }} disabled={busyApproval} placeholder="输入密码后按回车即可批准" /></label><footer><button className="deny" onClick={() => void decide("deny")} disabled={busyApproval}><X size={14} />拒绝</button><button className="approve" onClick={() => void decide("once")} disabled={busyApproval || !approvalPassword}>{busyApproval ? <LoaderCircle size={14} className="spinning" /> : <Play size={14} />}仅本次允许</button></footer></section> : null}
-            {error ? <div className="hermes-error"><AlertTriangle size={16} /><span>{error}</span></div> : null}
+            {error ? <div role="alert" className="hermes-error"><AlertTriangle size={16} /><span>{error}</span></div> : null}
+            {workspaceFailed && !running && <button className="hermes-retry" type="button" onClick={() => setRetry((v) => v + 1)}>重新加载工作台</button>}
             <div ref={endRef} />
           </div>
           <form className="hermes-composer" onSubmit={submit}>
