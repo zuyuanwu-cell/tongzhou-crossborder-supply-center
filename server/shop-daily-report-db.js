@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import initSqlJs from "sql.js";
-import { METRIC_FIELDS, normalizeShopFeeRules } from "./shop-daily-report.js";
+import { METRIC_FIELDS, invalidShopeeTrafficFields, normalizeShopFeeRules } from "./shop-daily-report.js";
 
 function all(db, sql, params = []) {
   const stmt = db.prepare(sql);
@@ -165,6 +165,20 @@ export async function initShopDailyReportStore(dbPath) {
     return text(first(db, "SELECT value FROM shop_daily_meta WHERE key = ?", [key])?.value);
   }
 
+  // Repair only the paired placeholder observed in Shopee product-card history.
+  // Keep other sources, amounts, dates and provenance intact. Use the normal
+  // journal so the live store and PostgreSQL see the same correction on restart.
+  const placeholder = `lower(platform) = 'shopee' AND impressions = -1000000 AND product_clicks = -1000000
+    AND CASE WHEN json_valid(field_sources) THEN
+      json_extract(field_sources, '$.impressions') = 'ziniao'
+      AND json_extract(field_sources, '$.productClicks') = 'ziniao' ELSE 0 END`;
+  if (first(db, `SELECT 1 FROM shop_daily_metrics WHERE ${placeholder} LIMIT 1`)) {
+    atomic(() => db.run(`UPDATE shop_daily_metrics SET impressions = NULL, product_clicks = NULL,
+      field_sources = json_remove(field_sources, '$.impressions', '$.productClicks') WHERE ${placeholder}`));
+    persist();
+    await projection?.drain();
+  }
+
   function setMeta(key, value) {
     db.run("INSERT OR REPLACE INTO shop_daily_meta (key, value) VALUES (?, ?)", [key, text(value)]);
   }
@@ -234,10 +248,18 @@ export async function initShopDailyReportStore(dbPath) {
     let dateTo = "";
     db.run("BEGIN");
     try {
-      for (const row of Array.isArray(rows) ? rows : []) {
+      for (const input of Array.isArray(rows) ? rows : []) {
+        let row = input;
         const shopKey = text(row.shopKey);
         const date = text(row.date);
         if (!shopKey || !/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+        const invalid = invalidShopeeTrafficFields(text(row.platform) || shopKey.split("|")[1], row.values || {});
+        if (invalid.length) {
+          const values = { ...row.values };
+          for (const field of invalid) delete values[field];
+          if (!METRIC_FIELDS.some(field => nullable(values[field]) !== null)) continue;
+          row = { ...row, values };
+        }
         // Keep historical/manual TikTok imports on the legacy daily table unless the
         // collector explicitly identifies a sales channel.  Otherwise old rows that
         // predate channel-aware collection would be reclassified as PARTIAL and vanish

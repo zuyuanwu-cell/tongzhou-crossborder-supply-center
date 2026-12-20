@@ -359,6 +359,7 @@ export function formatDailyRow(row) {
   return {
     ...row,
     ...ratios,
+    impressions: row.impressions === null ? null : ratios.impressions,
     payLocal: row.payLocal === null ? null : round(row.payLocal, 0),
     realSalesLocal: row.realSalesLocal === null ? null : round(row.realSalesLocal, 0),
     aovLocal: row.realSalesLocal === null ? null : ratios.aovLocal,
@@ -612,10 +613,11 @@ export function buildShopDailyReport({
     const adNetLocal = (number(adOnsiteLocal) + number(adOffsiteLocal)) * (1 + rule.adTaxRate) - number(adRebateLocal);
     const adTotalCny = adOnsiteCny + adOffsiteCny - number(adRebateCny);
 
-    const impressions = nullableNumber(metric.impressions);
+    const rawImpressions = nullableNumber(metric.impressions);
+    const impressions = isShopee && !validTrafficCount(rawImpressions) ? null : rawImpressions;
     const visitors = nullableNumber(metric.visitors);
     const clickValue = nullableNumber(metric.productClicks);
-    const productClicks = isShopee && Number.isInteger(clickValue) && clickValue >= 0 ? clickValue : null;
+    const productClicks = isShopee && validTrafficCount(clickValue) ? clickValue : null;
     const addToCart = nullableNumber(metric.addToCart);
     if (impressions === null || visitors === null || addToCart === null) {
       flags.push("missing_traffic");
@@ -675,7 +677,7 @@ export function buildShopDailyReport({
       ruleMode: rule.mode,
       payLocal,
       payCny,
-      impressions: number(impressions),
+      impressions: isShopee ? impressions : number(impressions),
       visitors: number(visitors),
       orderCount,
       productClicks,
@@ -1119,9 +1121,17 @@ export function buildShopMatcher(shops = []) {
   };
 }
 
-/**
- * 解析 + 匹配店铺，产出可写入数据库的指标行。
- */
+function validTrafficCount(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+export function invalidShopeeTrafficFields(platform, values = {}) {
+  if (normalizedPlatform(platform) !== "shopee") return [];
+  return ["impressions", "productClicks"].filter(field =>
+    values[field] != null && !validTrafficCount(nullableNumber(values[field])));
+}
+
+/** 解析并匹配店铺，产出可写入数据库的指标行。 */
 export function prepareShopDailyMetrics(parsedRows = [], shops = []) {
   const match = buildShopMatcher(shops);
   const prepared = [];
@@ -1143,6 +1153,15 @@ export function prepareShopDailyMetrics(parsedRows = [], shops = []) {
     if (result.status === "standalone") standalone.set(result.shop.shopKey, result.shop.shopName);
     const values = {};
     for (const field of METRIC_FIELDS) if (row[field] !== undefined && row[field] !== null) values[field] = row[field];
+    // Historical product-card responses can contain -1000000. Strip invalid counts
+    // before merging rows so a late retry cannot erase an earlier valid sample.
+    const invalid = invalidShopeeTrafficFields(result.shop.platform, values);
+    if (invalid.length) {
+      for (const field of invalid) delete values[field];
+      const labels = invalid.map(field => field === "impressions" ? "曝光" : "商品点击");
+      warnings.push({ line: row.line || 0, message: `Shopee ${row.date} 的${labels.join("、")}不是有效的非负整数，已跳过异常字段并保留原值。` });
+      if (!Object.keys(values).length) continue;
+    }
     prepared.push({
       shopKey: result.shop.shopKey,
       shopName: result.shop.shopName,
