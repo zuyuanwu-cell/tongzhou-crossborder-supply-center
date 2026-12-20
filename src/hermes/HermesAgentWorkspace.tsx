@@ -162,12 +162,25 @@ export function HermesAgentWorkspace({ currentUser }: Props) {
   const endRef = React.useRef<HTMLDivElement | null>(null);
 
   const activeConversation = conversations.find((item) => item.id === conversationId) || null;
-  const approval = approvals[0] || null;
+  // This account has one active run. Keep its stream alive when browsing other threads.
+  const visibleId = React.useRef("");
+  const readVersion = React.useRef(0);
+  const [readFailed, setReadFailed] = React.useState(false);
+  const [connectionLost, setConnectionLost] = React.useState(false);
+  const [reconnecting, setReconnecting] = React.useState(false);
+  const [stopping, setStopping] = React.useState(false);
+  const viewingRun = !!run && run.conversationId === conversationId;
+  const approval = viewingRun ? approvals[0] || null : null;
   const running = Boolean(run && ["queued", "running", "waiting_for_approval", "stopping"].includes(run.status));
+  const runningHere = running && viewingRun;
+  const waitingElsewhere = running && !viewingRun;
+  const runHint = connectionLost ? "连接中断，尚未确认结果" : reconnecting ? "正在重新连接…" :
+    stopping || run?.status === "stopping" ? "正在停止…" : approvals.length ? "等待确认" :
+    run?.status === "queued" ? "排队中…" : streamText ? "正在回复…" : "正在处理…";
   const canConfigureModel = currentUser.role === "admin" && currentUser.permissions?.includes("hermes_agent_admin");
   const runtime = runtimeView(status);
-  const canSend = !workspaceFailed && !switching && !sending && Boolean(status?.enabled && status.ready !== false && status.modelConfigured !== false);
-  const sendBlockedReason = !status ? "正在检查 Hermes 状态…"
+  const canSend = !readFailed && !workspaceFailed && !switching && !sending && Boolean(status?.enabled && status.ready !== false && status.modelConfigured !== false);
+  const sendBlockedReason = sending ? "正在发送…" : switching ? "正在读取会话…" : readFailed ? "请先重新读取会话" : !status ? "正在检查 Hermes 状态…"
     : status.modelConfigured === false ? "请先配置 DeepSeek API Key"
     : !canSend ? `${runtime.title}，暂时不能发送`
     : "";
@@ -182,7 +195,7 @@ export function HermesAgentWorkspace({ currentUser }: Props) {
     return { on: true, text: `${quick} 家开通`, detail: `已对 ${quick} 家组织开通快捷汇报${config.voiceEnabled && !config.asr.configured ? "；语音需要先填写腾讯云密钥" : ""}。` };
   }, [partnerConfig]);
   const evidence = React.useMemo(() => {
-    const refs = [...(selectedCase?.evidence || []), ...activities.flatMap((item) => item.evidence || []), ...messages.flatMap((item) => item.evidence || [])];
+    const refs = [...(selectedCase?.evidence || []), ...(viewingRun ? activities.flatMap((item) => item.evidence || []) : []), ...messages.flatMap((item) => item.evidence || [])];
     const seen = new Set<string>();
     return refs.filter((item) => {
       const key = `${item.type || ""}:${item.id || ""}:${item.href || ""}:${item.label || item.title || ""}`;
@@ -190,17 +203,22 @@ export function HermesAgentWorkspace({ currentUser }: Props) {
       seen.add(key);
       return true;
     });
-  }, [activities, messages, selectedCase]);
+  }, [activities, messages, selectedCase, viewingRun]);
 
   const loadCases = React.useCallback(async (signal?: AbortSignal) => {
     const result = await fetchHermesCases({ status: caseStatus, severity: caseSeverity }, signal);
+    if (signal?.aborted) return;
     setCases(result.cases);
     setSelectedCase((current) => current ? result.cases.find((item) => item.id === current.id) || null : null);
   }, [caseSeverity, caseStatus]);
 
   const loadMessages = React.useCallback(async (id: string, signal?: AbortSignal) => {
+    const version = ++readVersion.current;
     const result = await fetchHermesMessages(id, signal);
-    if (!signal?.aborted) setMessages(result.messages);
+    if (!signal?.aborted && visibleId.current === id && readVersion.current === version) {
+      setMessages(result.messages);
+      setReadFailed(false);
+    }
   }, []);
 
   const loadModelConfig = React.useCallback(async (signal?: AbortSignal) => {
@@ -230,10 +248,12 @@ export function HermesAgentWorkspace({ currentUser }: Props) {
     const activeRun = conversationResult.activeRun || null;
     if (activeRun) {
       const active = conversationResult.conversations.find((c) => c.id === activeRun.conversationId);
+      visibleId.current = activeRun.conversationId;
       setConversationId(activeRun.conversationId);
       setContext(active?.context || { route: "#hermes-agent" });
       setRun(activeRun);
       try { await loadMessages(activeRun.conversationId, signal); }
+      catch { if (!signal?.aborted && visibleId.current === activeRun.conversationId) setReadFailed(true); }
       finally { if (!signal?.aborted && !streamAbortRef.current) void followRun(activeRun); }
     }
   }, [loadMessages]);
@@ -282,8 +302,8 @@ export function HermesAgentWorkspace({ currentUser }: Props) {
 
   React.useEffect(() => {
     const pane = endRef.current?.parentElement;
-    if (pane && (followBottom.current || approvals.length)) pane.scrollTop = pane.scrollHeight;
-  }, [messages, streamText, activities, approvals]);
+    if (pane && (followBottom.current || approval)) pane.scrollTop = pane.scrollHeight;
+  }, [messages, viewingRun && streamText, viewingRun && activities, approval, mobilePanel, error, switching]);
 
   React.useEffect(() => () => {
     readRef.current?.abort();
@@ -306,30 +326,34 @@ export function HermesAgentWorkspace({ currentUser }: Props) {
   }
 
   async function selectConversation(id: string) {
-    if (running || submitLock.current) return;
+    if (busyApproval || submitLock.current) return;
     setMobilePanel("chat");
-    if (id === conversationId && id && !error) return;
+    if (id === conversationId && id && !error && !readFailed) return;
     readRef.current?.abort();
     const controller = new AbortController();
     readRef.current = controller;
     const selected = conversations.find((item) => item.id === id);
     drafts.current.set(conversationId, input);
-    setInput(id ? drafts.current.get(id) || "" : "");
+    setInput(id || conversationId ? drafts.current.get(id) || "" : "");
+    visibleId.current = id;
+    setReadFailed(false);
     setContext(selected?.context || { route: "#hermes-agent" });
     setConversationId(id);
     setSelectedCase(null);
     setMessages([]);
-    setActivities([]);
-    setStreamText("");
-    setRun(null);
-    setApprovals([]);
+    if (!running) {
+      setActivities([]);
+      setStreamText("");
+      setRun(null);
+      setApprovals([]);
+    }
     setApprovalPassword("");
     setError("");
     followBottom.current = true;
     setSwitching(!!id);
     if (id) {
       try { await loadMessages(id, controller.signal); }
-      catch (caught) { if (!controller.signal.aborted) setError(caught instanceof Error ? caught.message : "读取会话失败"); }
+      catch { if (!controller.signal.aborted) setReadFailed(true); }
       finally { if (!controller.signal.aborted) setSwitching(false); }
     }
     if (!controller.signal.aborted) requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
@@ -341,7 +365,7 @@ export function HermesAgentWorkspace({ currentUser }: Props) {
     void selectConversation("");
   }
 
-  function applyEvent(event: HermesEvent) {
+  function applyEvent(event: HermesEvent, id: string) {
     if (event.type === "assistant.delta") {
       setStreamText((current) => current + event.text);
       return;
@@ -364,7 +388,8 @@ export function HermesAgentWorkspace({ currentUser }: Props) {
       return;
     }
     if (event.type === "run.failed" || event.type === "run.cancelled") {
-      setError(event.message);
+      if (visibleId.current === id) setError(event.message);
+      setApprovalPassword("");
       setApprovals([]);
       setRun((current) => current ? { ...current, status: event.type === "run.failed" ? "failed" : "cancelled" } : current);
     }
@@ -374,6 +399,8 @@ export function HermesAgentWorkspace({ currentUser }: Props) {
     streamAbortRef.current?.abort();
     const controller = new AbortController();
     streamAbortRef.current = controller;
+    setConnectionLost(false);
+    setReconnecting(false);
     let after = 0;
     let retries = 0;
     let terminal = false;
@@ -381,19 +408,24 @@ export function HermesAgentWorkspace({ currentUser }: Props) {
       try {
         for await (const frame of streamHermesRunEvents(nextRun.id, { after, signal: controller.signal })) {
           if (controller.signal.aborted) return;
+          if (frame.id > 0 && frame.id <= after) continue;
+          setReconnecting(false);
           after = Math.max(after, frame.id);
-          applyEvent(frame.event);
+          applyEvent(frame.event, nextRun.conversationId);
           if (["run.completed", "run.failed", "run.cancelled"].includes(frame.event.type)) {
             terminal = true;
             if (frame.event.type === "run.completed") {
               try {
-                await loadMessages(nextRun.conversationId, controller.signal);
+                if (visibleId.current === nextRun.conversationId) {
+                  await loadMessages(nextRun.conversationId, controller.signal);
+                }
                 if (!controller.signal.aborted) setStreamText("");
               } catch {
-                if (!controller.signal.aborted) setError("回答已完成，消息记录未能刷新，请重新打开会话。");
+                if (!controller.signal.aborted && visibleId.current === nextRun.conversationId) setReadFailed(true);
               } finally {
                 if (!controller.signal.aborted) {
                   setApprovals([]);
+                  setApprovalPassword("");
                   setRun((current) => current ? { ...current, status: "completed" } : current);
                   void loadCases().catch(() => setError("异常台账更新失败，请重试。"));
                 }
@@ -410,15 +442,26 @@ export function HermesAgentWorkspace({ currentUser }: Props) {
         }
         retries += 1;
         if (retries > 3) {
-          setError(caught instanceof Error ? caught.message : "运行事件连接失败");
-          setRun((current) => current ? { ...current, status: "failed" } : current);
+          setReconnecting(false);
+          setConnectionLost(true);
           if (streamAbortRef.current === controller) streamAbortRef.current = null;
           return;
         }
+        setReconnecting(true);
         await new Promise((resolve) => window.setTimeout(resolve, 500 * retries));
       }
     }
     if (streamAbortRef.current === controller) streamAbortRef.current = null;
+  }
+
+  function reconnect() {
+    if (!run || !connectionLost) return;
+    // Replaying from the first event must never append to a previous partial answer.
+    setStreamText("");
+    setActivities([]);
+    setApprovals([]);
+    setApprovalPassword("");
+    void followRun(run);
   }
 
   async function submit(event?: React.FormEvent) {
@@ -438,6 +481,7 @@ export function HermesAgentWorkspace({ currentUser }: Props) {
       if (!id) {
         const created = await createHermesConversation({ title: prompt.slice(0, 36), context });
         id = created.conversation.id;
+        visibleId.current = id;
         setConversationId(id);
         setConversations((current) => [created.conversation, ...current]);
       }
@@ -446,7 +490,13 @@ export function HermesAgentWorkspace({ currentUser }: Props) {
       setMessages((current) => [...current, optimistic]);
       setInput("");
       const result = await startHermesRun(id, { input: prompt, context });
+      drafts.current.delete(id);
+      if (!conversationId) drafts.current.delete("");
       setRun(result.run);
+      setConversations((all) => {
+        const item = all.find((c) => c.id === id);
+        return item ? [{ ...item, updatedAt: new Date().toISOString() }, ...all.filter((c) => c.id !== id)] : all;
+      });
       void followRun(result.run);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "发起智能体运行失败");
@@ -481,12 +531,15 @@ export function HermesAgentWorkspace({ currentUser }: Props) {
   }
 
   async function stop() {
-    if (!run || !running) return;
+    if (!run || !runningHere || stopping || run.status === "stopping") return;
+    setStopping(true);
     try {
       await stopHermesRun(run.id);
       setRun((current) => current?.id === run.id && ["running", "queued", "waiting_for_approval"].includes(current.status) ? { ...current, status: "stopping" } : current);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "停止运行失败");
+      if (visibleId.current === run.conversationId) setError(caught instanceof Error ? caught.message : "停止运行失败");
+    } finally {
+      setStopping(false);
     }
   }
 
@@ -658,7 +711,7 @@ export function HermesAgentWorkspace({ currentUser }: Props) {
 
       <div className="hermes-grid">
         <aside className="hermes-left-panel">
-          <button type="button" className="hermes-new" onClick={newConversation} disabled={running || sending || (switching && !conversationId)}><Plus size={17}/>新会话</button>
+          <button type="button" className="hermes-new" onClick={newConversation} disabled={busyApproval || sending || (switching && !conversationId)}><Plus size={17}/>新会话</button>
           <div className="hermes-side-tabs">
             <button aria-pressed={sideTab === "history"} onClick={() => setSideTab("history")}>历史会话</button>
             <button aria-pressed={sideTab === "cases"} onClick={() => setSideTab("cases")}>异常台账</button>
@@ -680,8 +733,8 @@ export function HermesAgentWorkspace({ currentUser }: Props) {
           </> : <>
           <input className="hermes-find" type="search" aria-label="搜索会话" placeholder="搜索会话" value={filter} onChange={(e) => setFilter(e.target.value)} />
           <div className="hermes-conversation-list">
-            {filtered.map((item) => <button key={item.id} className={conversationId === item.id ? "active" : ""} onClick={() => void selectConversation(item.id)} disabled={running || sending}>
-              <MessageSquareText size={15} /><span><strong>{item.title || "新会话"}</strong><small>{timeLabel(item.updatedAt)}</small></span>
+            {filtered.map((item) => <button key={item.id} className={conversationId === item.id ? "active" : ""} onClick={() => void selectConversation(item.id)} disabled={busyApproval || sending} aria-current={conversationId === item.id ? "page" : undefined}>
+              <MessageSquareText size={15} /><span><strong>{item.title || "新会话"}</strong><small>{running && item.id === run?.conversationId ? runHint : timeLabel(item.updatedAt)}</small></span>
             </button>)}
             {!filtered.length && !switching && <div className="hermes-empty">{filter ? "没有匹配的会话" : "发出第一条消息后，会话会保存在这里。"}</div>}
           </div>
@@ -692,7 +745,7 @@ export function HermesAgentWorkspace({ currentUser }: Props) {
           <header className="hermes-chat-header">
             <div><span>{activeConversation?.title || "新会话"}</span><small><ShieldCheck size={13} />只读查询自动执行，写操作逐次确认</small></div>
             <button className="hermes-toggle-evidence" aria-expanded={showEvidence} onClick={() => setShowEvidence((v) => !v)}><PanelRight size={15}/>证据{evidence.length ? " · " + evidence.length : ""}</button>
-            {running ? <button onClick={() => void stop()}><Square size={13} />停止</button> : null}
+            {waitingElsewhere && run && <button className="hermes-return-run" onClick={() => void selectConversation(run.conversationId)}>返回进行中的会话</button>}
           </header>
           <div className="hermes-messages" aria-live="polite" onScroll={(e) => {
             const pane = e.currentTarget;
@@ -700,25 +753,32 @@ export function HermesAgentWorkspace({ currentUser }: Props) {
           }}>
             {switching && <div className="hermes-thinking"><LoaderCircle size={16} className="spinning" />正在读取会话…</div>}
             {status?.modelConfigured === false ? <div className="hermes-model-required"><KeyRound size={18} /><div><strong>需要先配置 DeepSeek</strong><span>{canConfigureModel ? "点击右上角“模型配置”，填写你自己的 DeepSeek API Key 后即可真实对话。" : "请联系系统管理员配置 DeepSeek API Key。"}</span></div>{canConfigureModel ? <button type="button" onClick={openModelSettings}>立即配置</button> : null}</div> : null}
-            {!switching && !messages.length && !streamText && !running ? <div className="hermes-welcome"><span><FileSearch size={24} /></span><h3>{currentUser.displayName || currentUser.username || "你好"}，今天要处理什么？</h3><p>可以查库存、跟进备货，或定位生产异常。</p><div><button onClick={() => setInput("列出当前最严重的库存、备货和生产异常，并按影响排序。")}>查看严重异常</button><button onClick={() => setInput("检查逾期备货和生产任务，说明原因与下一步。")}>检查逾期任务</button></div></div> : null}
+            {!workspaceFailed && !readFailed && !switching && !sending && !messages.length && !(viewingRun && streamText) && !runningHere ? <div className="hermes-welcome"><span><FileSearch size={24} /></span><h3>{currentUser.displayName || currentUser.username || "你好"}，今天要处理什么？</h3><p>可以查库存、跟进备货，或定位生产异常。</p><div><button onClick={() => setInput("列出当前最严重的库存、备货和生产异常，并按影响排序。")}>查看严重异常</button><button onClick={() => setInput("检查逾期备货和生产任务，说明原因与下一步。")}>检查逾期任务</button></div></div> : null}
             {messages.map((message) => <article key={message.id} className={`hermes-message ${message.role}`}>
               <i>{message.role === "assistant" ? <Bot size={16} /> : <UserRound size={16} />}</i>
               <div>{message.role === "assistant" ? <AgentMarkdown content={message.content} /> : message.content}</div>
             </article>)}
-            {running ? activities.map((item) => <article key={item.toolCallId} className={`hermes-tool-activity is-${item.status}`}><i>{item.status === "done" ? <CheckCircle2 size={15} /> : <LoaderCircle size={15} className="spinning" />}</i><span><strong>{item.label}</strong><small>{item.summary || (item.status === "running" ? "正在从业务系统读取和核对数据…" : "已完成")}</small></span></article>) : null}
-            {streamText ? <article className={`hermes-message assistant${running ? " streaming" : " interrupted"}`}><i><Bot size={16} /></i><div><AgentMarkdown content={streamText} />{running ? <span className="hermes-caret" /> : <small className="hermes-interrupted-note">回答没有完成，可以点“发送”让 Hermes 继续。</small>}</div></article> : null}
-            {running && !streamText && !approval && !activities.some((item) => item.status === "running") ? <div className="hermes-thinking"><LoaderCircle size={16} className="spinning" />Hermes 正在分析业务数据…</div> : null}
+            {runningHere ? activities.map((item) => <article key={item.toolCallId} className={`hermes-tool-activity is-${item.status}`}><i>{item.status === "done" ? <CheckCircle2 size={15} /> : <LoaderCircle size={15} className="spinning" />}</i><span><strong>{item.label}</strong><small>{item.summary || (item.status === "running" ? "正在从业务系统读取和核对数据…" : "已完成")}</small></span></article>) : null}
+            {viewingRun && streamText ? <article className={`hermes-message assistant${running ? " streaming" : " interrupted"}`}><i><Bot size={16} /></i><div><AgentMarkdown content={streamText} />{running ? <span className="hermes-caret" /> : <small className="hermes-interrupted-note">{readFailed ? "回复已生成，正在显示本地内容。" : "回答已中断，以上为已收到的内容。"}</small>}</div></article> : null}
+            {runningHere && !connectionLost && !streamText && !approval && !activities.some((item) => item.status === "running") ? <div className="hermes-thinking"><LoaderCircle size={16} className="spinning" />Hermes 正在分析业务数据…</div> : null}
             {approval ? <section className="hermes-inline-approval"><header><ShieldCheck size={18} /><div><span>业务动作需要确认{approvals.length > 1 ? ` · 另有 ${approvals.length - 1} 项待确认` : ""}</span><strong>{approval.preview.title}</strong></div></header><p>{approval.preview.summary}</p><ul>{approval.preview.effects?.map((item) => <li key={item}>{item}</li>)}</ul><div>{approval.preview.warnings?.map((item) => <small key={item}><AlertTriangle size={13} />{item}</small>)}</div><label className="hermes-reauth"><span>当前账号密码</span><input type="password" autoComplete="current-password" value={approvalPassword} onChange={(event) => setApprovalPassword(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && approvalPassword) { event.preventDefault(); void decide("once"); } }} disabled={busyApproval} placeholder="输入密码后按回车即可批准" /></label><footer><button className="deny" onClick={() => void decide("deny")} disabled={busyApproval}><X size={14} />拒绝</button><button className="approve" onClick={() => void decide("once")} disabled={busyApproval || !approvalPassword}>{busyApproval ? <LoaderCircle size={14} className="spinning" /> : <Play size={14} />}仅本次允许</button></footer></section> : null}
             {error ? <div role="alert" className="hermes-error"><AlertTriangle size={16} /><span>{error}</span></div> : null}
+            {readFailed && <button className="hermes-retry" type="button" onClick={() => void selectConversation(conversationId)}>消息读取失败，重新加载</button>}
             {workspaceFailed && !running && <button className="hermes-retry" type="button" onClick={() => setRetry((v) => v + 1)}>重新加载工作台</button>}
             <div ref={endRef} />
           </div>
           <form className="hermes-composer" onSubmit={submit}>
             {context.route !== "#hermes-agent" ? <div className="hermes-context-chip"><Database size={13} /><span>来自 {context.route}</span><button type="button" onClick={() => setContext({ route: "#hermes-agent" })}><X size={12} /></button></div> : null}
-            {status && !canSend && !sending && !switching && status.modelConfigured !== false ? <div className="hermes-composer-blocked"><AlertTriangle size={14} /><span><strong>{runtime.title}，消息暂时发不出去</strong>{runtime.hint}</span>{runtime.canRetry ? <button type="button" onClick={() => void refreshStatus()} disabled={statusChecking}><RefreshCw size={13} className={statusChecking ? "spinning" : ""} />重新检查</button> : null}</div> : null}
-            <textarea ref={inputRef} aria-label="输入消息" value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void submit(); } }} disabled={running || sending || switching} rows={2} placeholder={sendBlockedReason || "询问库存、订单或备货进度…"} />
-            <button type="submit" disabled={!input.trim() || running || !canSend} aria-label="发送" title={sendBlockedReason || "发送"}><Send size={18} /></button>
-            <small><ShieldCheck size={12} />Enter 发送 · Shift + Enter 换行 · 写操作需确认</small>
+            {status && !canSend && !readFailed && !workspaceFailed && !sending && !switching && status.modelConfigured !== false ? <div className="hermes-composer-blocked"><AlertTriangle size={14} /><span><strong>{runtime.title}，消息暂时发不出去</strong>{runtime.hint}</span>{runtime.canRetry ? <button type="button" onClick={() => void refreshStatus()} disabled={statusChecking}><RefreshCw size={13} className={statusChecking ? "spinning" : ""} />重新检查</button> : null}</div> : null}
+            <textarea ref={inputRef} aria-label="输入消息" value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void submit(); } }} disabled={sending || switching} rows={2} placeholder={sendBlockedReason || "询问库存、订单或备货进度…"} />
+            {runningHere
+              ? <button className="hermes-stop" type="button" onClick={() => void stop()} disabled={stopping || run?.status === "stopping"} aria-label="停止生成" title="停止生成"><Square size={15} fill="currentColor" /></button>
+              : <button type="submit" disabled={!input.trim() || running || !canSend} aria-label="发送" title={waitingElsewhere ? "请等待另一个会话结束" : sendBlockedReason || "发送"}>{sending ? <LoaderCircle size={18} className="spinning" /> : <Send size={18} />}</button>}
+            <small role="status">
+              {sending ? "正在发送…" : waitingElsewhere ? "另一会话" + runHint + "，可先写草稿" : runningHere ? runHint :
+                <><ShieldCheck size={12} />Enter 发送 · Shift + Enter 换行 · 写操作需确认</>}
+              {runningHere && connectionLost && <button type="button" onClick={reconnect}>重新连接</button>}
+            </small>
           </form>
         </main>
 

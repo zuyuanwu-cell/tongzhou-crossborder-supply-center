@@ -1,3 +1,4 @@
+import { WelcomeCaptain } from "./captain/WelcomeCaptain";
 import { RiskTab, RiskCenter } from "./RiskCenter";
 import { RoleVersions } from "./RoleVersions";
 import { ProjectPermissions, LeaderRequests } from "./ProjectPermissions";
@@ -3386,14 +3387,16 @@ function Dashboard({
       <section className="dashboard-command-center" aria-labelledby="dashboard-command-title">
         <div className="dashboard-command-grid" aria-hidden="true" />
         <header className="dashboard-command-header">
-          <div className="dashboard-command-copy">
-            <p className="dashboard-command-kicker">
-              <span>快照</span>
-              <time>{summary?.generatedAt ? formatDateTime(summary.generatedAt) : "等待数据同步"}</time>
-            </p>
-            <h2 id="dashboard-command-title">欢迎回来，{currentUser.displayName || currentUser.username || currentUser.roleLabel}。</h2>
-            <p>{attentionItems.length ? `有 ${attentionItems.length} 项提醒，优先核对数据完整性。` : emptyQueueText}</p>
-          </div>
+          <WelcomeCaptain>
+            <div className="dashboard-command-copy">
+              <p className="dashboard-command-kicker">
+                <span>快照</span>
+                <time>{summary?.generatedAt ? formatDateTime(summary.generatedAt) : "等待数据同步"}</time>
+              </p>
+              <h2 id="dashboard-command-title">欢迎回来，{currentUser.displayName || currentUser.username || currentUser.roleLabel}。</h2>
+              <p>{attentionItems.length ? `有 ${attentionItems.length} 项提醒，优先核对数据完整性。` : emptyQueueText}</p>
+            </div>
+          </WelcomeCaptain>
           <div className="dashboard-command-actions">
             <button
               className={`dashboard-health-signal ${dataHealth?.complete ? "good" : dataHealth?.code === "failed" ? "danger" : "warning"}`}

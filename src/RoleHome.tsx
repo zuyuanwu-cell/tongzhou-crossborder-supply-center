@@ -1,3 +1,4 @@
+import { WelcomeCaptain } from "./captain/WelcomeCaptain";
 import React from "react";
 import { ArrowUpRight, Boxes, RefreshCw, Store, Warehouse, Users } from "lucide-react";
 import {
@@ -91,10 +92,12 @@ export function RoleHome({ user, view, dailyAllowed, allowed }: Props) {
   return <main className="role-home" aria-label={view} aria-busy={loading}>
     <section className="rh-hero">
       <header>
-        <div><span><Icon size={16} />{view}</span><h2>欢迎回来，{user.displayName || user.username}</h2>
-          <p>{warehouse ? (assigned ? warehouseList.map((w) => w.name).join(" · ") || "仅显示绑定仓库的协同任务" : "尚未绑定仓库，请联系管理员。")
-            : project ? "查看负责项目的店铺表现与数据缺口" : "查看授权店铺的经营数据与我提交的协同任务"}</p>
-        </div>
+        <WelcomeCaptain>
+          <div><span><Icon size={16} />{view}</span><h2>欢迎回来，{user.displayName || user.username}</h2>
+            <p>{warehouse ? (assigned ? warehouseList.map((w) => w.name).join(" · ") || "仅显示绑定仓库的协同任务" : "尚未绑定仓库，请联系管理员。")
+              : project ? "查看负责项目的店铺表现与数据缺口" : "查看授权店铺的经营数据与我提交的协同任务"}</p>
+          </div>
+        </WelcomeCaptain>
         <div className="rh-controls">
           {project && <select aria-label="负责项目" value={group} onChange={(e) => { setReport(undefined); setGroup(e.target.value); }}>{groups.map((g) => <option key={g}>{g}</option>)}</select>}
           {showReport && <select aria-label="报表时间范围" value={days} onChange={(e) => { setReport(undefined); setDays(Number(e.target.value)); }}>

@@ -1,0 +1,19 @@
+.welcome-greeting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: 1 1 330px;
+  min-width: 0;
+  max-width: 100%;
+  gap: 12px;
+}
+.welcome-greeting > :first-child { min-width: 0; overflow-wrap: anywhere; }
+.welcome-captain { flex: 0 0 clamp(76px, 7vw, 96px); aspect-ratio: 1; }
+.welcome-captain captain-logo { display: block; width: 100%; }
+@media (max-width: 1180px) {
+  .dashboard-command-header .welcome-greeting { width: 100%; flex: 0 0 auto; }
+}
+@media (max-width: 600px) {
+  .welcome-greeting { gap: 6px; }
+  .welcome-captain { flex-basis: 68px; }
+}

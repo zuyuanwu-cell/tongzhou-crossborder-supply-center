@@ -57,7 +57,7 @@ fi
 
 git merge-base --is-ancestor "$BEFORE_COMMIT" "$DEPLOY_TARGET_COMMIT"
 if [[ -n "$VERIFIED_STAGE" ]]; then
-  [[ "$DEPLOY_COMPONENT" == full && -d "$VERIFIED_STAGE/tree/.git" ]]
+  [[ ( "$DEPLOY_COMPONENT" == full || "$DEPLOY_COMPONENT" == frontend ) && -d "$VERIFIED_STAGE/tree/.git" ]]
   [[ "$(cd "$VERIFIED_STAGE/tree" && git rev-parse HEAD)" == "$DEPLOY_TARGET_COMMIT" ]]
   [[ -z "$(cd "$VERIFIED_STAGE/tree" && git status --porcelain)" ]]
   git diff --exit-code "$BEFORE_COMMIT" "$DEPLOY_TARGET_COMMIT" -- package.json package-lock.json
@@ -88,7 +88,18 @@ case "$DEPLOY_COMPONENT" in
       exit 24
     fi
     ;;
-  frontend|full)
+  frontend)
+    # Never advance server code or change runtime dependencies without a restart.
+    CHANGED_PATHS="$(git diff --no-renames --name-only "$BEFORE_COMMIT" "$DEPLOY_TARGET_COMMIT")"
+    while IFS= read -r file; do
+      case "$file" in
+        src/*|public/*|index.html|vite.config.ts|tsconfig.json|tsconfig.node.json|scripts/deploy-baota.sh|"") ;;
+        *) echo "[deploy] frontend-only release includes a non-frontend file: $file" >&2; exit 24 ;;
+      esac
+    done <<< "$CHANGED_PATHS"
+    BUILD_FRONTEND=1
+    ;;
+  full)
     BUILD_FRONTEND=1
     ;;
   *)
@@ -221,16 +232,18 @@ test "$(git rev-parse HEAD)" = "$BEFORE_COMMIT"
 git diff --quiet && git diff --cached --quiet || exit 22
 git merge --ff-only "$DEPLOY_TARGET_COMMIT"
 test "$(git rev-parse HEAD)" = "$ACTUAL_COMMIT"
-if [[ -z "$VERIFIED_STAGE" ]]; then npm ci; fi
+if [[ "$DEPLOY_COMPONENT" != frontend ]]; then
+  if [[ -z "$VERIFIED_STAGE" ]]; then npm ci; fi
 
-echo "__RESTART__"
-if pm2 describe "$PM2_RESTORE_APP" >/dev/null 2>&1; then
-  pm2 restart "$PM2_RESTORE_APP" --update-env
-else
-  pm2 start ecosystem.config.cjs --only "$PM2_RESTORE_APP" --update-env
+  echo "__RESTART__"
+  if pm2 describe "$PM2_RESTORE_APP" >/dev/null 2>&1; then
+    pm2 restart "$PM2_RESTORE_APP" --update-env
+  else
+    pm2 start ecosystem.config.cjs --only "$PM2_RESTORE_APP" --update-env
+  fi
+  pm2 restart "$PM2_APP" --update-env
+  pm2 save
 fi
-pm2 restart "$PM2_APP" --update-env
-pm2 save
 
 echo "__API_HEALTH__"
 attempt=0

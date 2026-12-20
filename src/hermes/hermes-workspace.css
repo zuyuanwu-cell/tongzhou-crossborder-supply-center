@@ -482,3 +482,15 @@
 }
 .hermes-workspace .hermes-retry {display:block;margin:12px auto;padding:8px 14px;border:1px solid #cedcec;background:white;color:#19558c;border-radius:10px;cursor:pointer}
 .hermes-messages .hermes-message.assistant>div {box-shadow:none}
+
+.hermes-workspace .hermes-chat-header .hermes-return-run,
+.hermes-composer small button {background:#eff5fc;color:#17589f;border:0;border-radius:7px;padding:5px 8px;cursor:pointer}
+.hermes-chat-panel .hermes-composer .hermes-stop {background:#172f48;color:white;box-shadow:none}
+.hermes-chat-panel .hermes-composer > small {flex-wrap:wrap;text-align:center;min-height:17px}
+.hermes-chat-panel .hermes-message .ai-agent-markdown {min-width:0;max-width:100%;overflow-wrap:anywhere}
+.hermes-chat-panel .hermes-message :is(pre,.ai-agent-table-wrap) {max-width:100%;overflow:auto}
+.hermes-chat-panel .hermes-interrupted-note {display:block;color:#936222;margin-top:6px}
+.hermes-messages {overflow-anchor:none}
+.hermes-chat-panel .hermes-message.user > div {white-space:pre-wrap}
+.hermes-chat-panel .hermes-chat-header > button {flex-shrink:0}
+.hermes-chat-panel .hermes-composer {grid-template-columns:minmax(0,1fr) auto}
