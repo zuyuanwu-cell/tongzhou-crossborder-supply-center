@@ -130,6 +130,33 @@ try {
   }
   const v = data.version;
   const dept = await save({ ...base, memberIds: [one] });
+  // A legacy snapshot has departments but no explicit company.
+  assert.equal(data.roots[0].name, "同舟供应链");
+  assert.equal(JSON.parse(readFileSync(join(cacheDir, "organization.json"), "utf8")).roots, undefined);
+  const root = { operation: "saveRoot", id: "default", name: " 同舟总部 " };
+  const oldVersion = data.version;
+  await save(root);
+  assert.equal(data.roots[0].name, "同舟总部");
+  assert.equal(data.history[0].previous.name, "同舟供应链");
+  assert.deepEqual(data.nodes[0], dept);
+  await save({ ...root, version: oldVersion }, 409);
+  await save({ ...root, id: "", name: "   " }, 400);
+  await save({ ...root, id: "", name: "超".repeat(81) }, 400);
+  await save({ ...root, id: "" }, 409);
+  await save({ ...root, id: dept.id }, 404);
+  await save({ ...root, id: "", name: "海外分公司" });
+  const company = data.savedId;
+  assert.equal(data.roots.length, 2);
+  await save({ ...root, id: company }, 409);
+  await save({ ...base, parentId: "unknown" }, 400);
+  const second = await save({ ...base, parentId: company });
+  await save({ ...base, parentId: company }, 409);
+  await save({ ...base, parentId: company, name: "项目", kind: "project", status: "draft" }, 400);
+  const groupUnderSecond = await save({ ...base, parentId: second.id, name: "项目", kind: "project", status: "draft" });
+  await save({ ...root, id: company, name: "海外事业部" });
+  assert.equal(data.nodes.find((n) => n.id === second.id).parentId, company);
+  assert.equal(data.nodes.find((n) => n.id === groupUnderSecond.id).parentId, second.id);
+  assert.equal((await jsonRequest(endpoint, { token: staff, method: "POST", body: { ...root, version: data.version } })).response.status, 403);
   await save({ ...base, version: v, name: "旧版本" }, 409);
   await save({ ...base, name: "另一部门", memberIds: [one] }, 409);
   const childDept = await save({ ...base, parentId: dept.id, name: "子部门" });
@@ -202,6 +229,7 @@ try {
   startServer();
   await waitForServer();
   assert.equal((await read()).nodes.find((n) => n.id === next.id).leaderId, two);
+  assert.deepEqual((await read()).roots.map((r) => r.name), ["同舟总部", "海外事业部"]);
   const login = () => jsonRequest("/api/login", {
     method: "POST",
     body: { username: "owner02", password: "seat12345" },

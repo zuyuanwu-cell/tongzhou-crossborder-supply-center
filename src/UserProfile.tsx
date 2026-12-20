@@ -49,8 +49,11 @@ export function UserProfile({ user, warehouses, catalog, onClose, onSaved }: Pro
   const people = data?.people || [];
   const active = people.some((p) => p.id === user.id);
   const memberships = nodes.filter((n) => n.memberIds.includes(user.id));
-  const name = (n: OrgNode): string =>
-    n.parentId && byId.has(n.parentId) ? name(byId.get(n.parentId)!) + " / " + n.name : n.name;
+  const name = (n: OrgNode): string => {
+    const parent = byId.get(n.parentId);
+    const owner = data?.roots?.find((root) => root.id === (n.parentId || "default"));
+    return [parent ? name(parent) : owner?.name, n.name].filter(Boolean).join(" / ");
+  };
   const position = (n: OrgNode) =>
     n.leaderId === user.id ? "主负责人" : n.deputyIds.includes(user.id) ? "副负责人" : "成员";
   const person = (id: string) => {

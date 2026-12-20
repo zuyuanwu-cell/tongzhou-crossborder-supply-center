@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { Building2, FolderKanban, RefreshCw, Plus, Users, ArrowLeftRight, Network } from "lucide-react";
-import { fetchOrganization, saveOrganization, type OrgNode, type OrgSnapshot } from "./api";
+import { List, Pencil, RefreshCw, Plus, Users, ArrowLeftRight, Network } from "lucide-react";
+import { fetchOrganization, saveOrganization, saveOrganizationRoot, type OrgRoot, type OrgNode, type OrgSnapshot } from "./api";
+import { OrganizationTree } from "./OrganizationTree";
 import "./organization.css";
 
 const states = { active: "启用中", draft: "草稿", archived: "已归档", vacant: "待接管" };
@@ -20,7 +21,9 @@ export function OrganizationPanel({
   userIds: string[];
 }) {
   const [data, setData] = useState<OrgSnapshot>();
-  const [selected, select] = useState("");
+  const [selected, select] = useState("default");
+  const [chart, setChart] = useState(false);
+  const [rootDraft, setRootDraft] = useState<OrgRoot>();
   const [draft, edit] = useState<OrgNode>();
   const [query, search] = useState("");
   const [personQuery, filterPeople] = useState("");
@@ -54,6 +57,9 @@ export function OrganizationPanel({
       </div>
     );
   const { nodes, people, sources, history, version } = data;
+  const roots = data.roots || [{ id: "default", name: "同舟供应链" }];
+  const root = roots.find((item) => item.id === selected);
+  const editing = !!draft || !!rootDraft;
   const index = new Map(nodes.map((n) => [n.id, n]));
   const accounts = new Map(people.map((p) => [p.id, p]));
   const who = (id: string) => {
@@ -71,7 +77,39 @@ export function OrganizationPanel({
     for (let p = index.get(n.parentId); p && !ids.includes(p.id); p = index.get(p.parentId)) ids.unshift(p.id);
     return ids;
   };
-  const breadcrumb = (n: OrgNode) => ["同舟供应链", ...path(n).map((id) => index.get(id)?.name)].join(" / ");
+  const owner = (n: OrgNode) => {
+    const first = index.get(path(n)[0]) || n;
+    return roots.find((item) => item.id === (first.parentId || "default"));
+  };
+  const breadcrumb = (n: OrgNode) => [owner(n)?.name, ...path(n).map((id) => index.get(id)?.name)].filter(Boolean).join(" / ");
+  const inRoot = (n: OrgNode) => !root || owner(n)?.id === root.id;
+  const available = departments.filter(inRoot);
+  const parentOfRoot = root && root.id !== "default" ? root.id : "";
+  function editRoot(item: OrgRoot) {
+    report("");
+    notify("");
+    review(false);
+    setRootDraft(item);
+  }
+  async function saveRoot() {
+    if (!rootDraft || busy) return;
+    setBusy(true);
+    report("");
+    try {
+      const result = await saveOrganizationRoot(rootDraft, version);
+      setData(result);
+      select(result.savedId || "default");
+      setRootDraft(undefined);
+      review(false);
+      search("");
+      notify("一级组织已保存。");
+    } catch (e) {
+      report(e instanceof Error ? e.message : "保存失败");
+      review(false);
+    } finally {
+      setBusy(false);
+    }
+  }
   function begin(node: OrgNode) {
     edit({
       ...node,
@@ -94,8 +132,8 @@ export function OrganizationPanel({
         current?.kind === "department" && current.status === "active"
           ? current.id
           : kind === "project"
-            ? current?.parentId || (departments.length === 1 ? departments[0].id : "")
-            : "",
+            ? (current?.kind === "project" && index.has(current.parentId) ? current.parentId : available.length === 1 ? available[0].id : "")
+            : root ? parentOfRoot : current?.parentId || "",
       status: kind === "project" ? "draft" : "active",
       name: source?.name || "",
       leaderId: "",
@@ -111,33 +149,6 @@ export function OrganizationPanel({
     select(id);
     report("");
     notify("");
-  }
-  function tree(parent: string, level = 0): React.ReactNode {
-    return nodes
-      .filter((n) => n.parentId === parent)
-      .map((n) => {
-        const matches = [n.name, who(n.leaderId), ...n.memberIds.map(who)]
-          .join(" ")
-          .toLowerCase()
-          .includes(query.trim().toLowerCase());
-        return (
-          <React.Fragment key={n.id}>
-            {matches && (
-              <button
-                className={selected === n.id ? "chosen" : ""}
-                disabled={!!draft}
-                style={{ paddingLeft: 12 + Math.min(level, 5) * 14 }}
-                onClick={() => choose(n.id)}
-              >
-                {n.kind === "department" ? <Building2 size={16} /> : <FolderKanban size={16} />}
-                <span>{n.name}</span>
-                {n.status !== "active" && <small>{states[n.status]}</small>}
-              </button>
-            )}
-            {tree(n.id, level + 1)}
-          </React.Fragment>
-        );
-      });
   }
   async function save() {
     if (!draft || busy) return;
@@ -181,17 +192,21 @@ export function OrganizationPanel({
           <h2>组织架构</h2>
           <p>这里只登记组织关系。任命、交接和关联来源都不会改变业务权限或企微通知。</p>
         </div>
-        <button disabled={busy || !!draft} onClick={() => refresh(revision + 1)}>
+        <button disabled={busy || editing} onClick={() => refresh(revision + 1)}>
           <RefreshCw size={14} />
           刷新
         </button>
-        <button disabled={busy || !!draft} onClick={() => create("department")}>
+        <button disabled={busy || editing} onClick={() => editRoot({ id: "", name: "" })}>
+          <Plus size={15} />
+          新增一级组织
+        </button>
+        <button disabled={busy || editing} onClick={() => create("department")}>
           <Plus size={15} />
           新建部门
         </button>
         <button
           className="primary"
-          disabled={busy || !!draft || !departments.length}
+          disabled={busy || editing || !available.length}
           onClick={() => create("project")}
         >
           <Plus size={15} />
@@ -199,6 +214,7 @@ export function OrganizationPanel({
         </button>
       </header>
       <div className="org-counts">
+        <span>一级组织 <b>{roots.length}</b></span>
         <span>
           启用部门 <b>{departments.length}</b>
         </span>
@@ -214,7 +230,14 @@ export function OrganizationPanel({
       </div>
       {error && <div role="alert">{error}</div>}
       {message && <div role="status">{message}</div>}
-      <div className="org-layout">
+      <div className="org-switch">
+        <div role="group" aria-label="组织视图">
+          <button aria-pressed={!chart} onClick={() => setChart(false)}><List size={15} />列表</button>
+          <button aria-pressed={chart} onClick={() => setChart(true)}><Network size={15} />流程图</button>
+        </div>
+        <button disabled={editing} onClick={() => { choose(""); search(""); }}>全部组织总览</button>
+      </div>
+      <div className={"org-layout" + (chart ? " with-chart" : "")}>
         <aside>
           <input
             type="search"
@@ -223,15 +246,39 @@ export function OrganizationPanel({
             value={query}
             onChange={(e) => search(e.target.value)}
           />
-          <button className={!current ? "chosen" : ""} disabled={!!draft} onClick={() => choose("")}>
-            <Network size={16} />
-            同舟供应链
-          </button>
-          {tree("")}
-          {!nodes.length && <p>先新建部门，再在部门下建立项目组。</p>}
+          <OrganizationTree roots={roots} nodes={nodes} people={people} query={query}
+            chart={chart} selected={selected} disabled={editing} choose={choose} />
         </aside>
         <article>
-          {draft ? (
+          {rootDraft ? (
+            <form onSubmit={(e) => {
+              e.preventDefault();
+              if (!rootDraft.name.trim() || busy) return;
+              if (preview) void saveRoot();
+              else review(true);
+            }}>
+              <h3>{preview ? "确认变更" : rootDraft.id ? "编辑一级组织" : "新增一级组织"}</h3>
+              {preview ? (
+                <div className="org-review">
+                  <strong>{rootDraft.id && root ? root.name + " → " : ""}{rootDraft.name.trim()}</strong>
+                  <p>{rootDraft.id ? "下属部门、项目组及成员关系将保持不变。" : "保存后即可在该组织下新建部门。"}</p>
+                </div>
+              ) : (
+                <label className="org-reason">
+                  一级组织名称
+                  <input autoFocus required maxLength={80} value={rootDraft.name} placeholder="输入公司或组织名称"
+                    onChange={(e) => setRootDraft({ ...rootDraft, name: e.target.value })} />
+                </label>
+              )}
+              <div className="org-actions">
+                <button type="button" disabled={busy} onClick={() => { setRootDraft(undefined); report(""); review(false); }}>取消</button>
+                {preview && <button type="button" disabled={busy} onClick={() => review(false)}>返回编辑</button>}
+                <button type="submit" className="primary" disabled={busy || !rootDraft.name.trim() || rootDraft.name.trim() === roots.find((r) => r.id === rootDraft.id)?.name}>
+                  {busy ? "保存中…" : preview ? "确认保存" : "预览变更"}
+                </button>
+              </div>
+            </form>
+          ) : draft ? (
             <>
               <h3>{preview ? "确认变更" : (prior ? "编辑" : "新建") + kindName[draft.kind]}</h3>
               {preview ? (
@@ -280,7 +327,9 @@ export function OrganizationPanel({
                         value={draft.parentId}
                         onChange={(e) => change({ parentId: e.target.value })}
                       >
-                        <option value="">{project ? "请选择部门" : "同舟供应链"}</option>
+                        {project ? <option value="">请选择部门</option> : roots.map((item) => (
+                          <option key={item.id} value={item.id === "default" ? "" : item.id}>{item.name}（一级组织）</option>
+                        ))}
                         {departments
                           .filter((n) => n.id !== draft.id && !path(n).includes(draft.id))
                           .map((n) => (
@@ -506,14 +555,39 @@ export function OrganizationPanel({
             </>
           ) : (
             <>
+              {root && (
+                <>
+                  <div className="org-bar">
+                    <div><h3>{root.name}</h3><p>一级组织 · {available.length} 个启用部门</p></div>
+                    <button className="primary" disabled={busy} onClick={() => editRoot(root)}>
+                      <Pencil size={14} />编辑一级组织
+                    </button>
+                  </div>
+                  <h4>直属部门</h4>
+                  {nodes.filter((n) => n.parentId === parentOfRoot).map((n) => (
+                    <div className="org-row" key={n.id}>
+                      <span>{n.name}<small>{states[n.status]} · {n.memberIds.length} 人</small></span>
+                      <button onClick={() => choose(n.id)}>查看档案</button>
+                    </div>
+                  ))}
+                  {!nodes.some((n) => n.parentId === parentOfRoot) && <p>暂无直属部门</p>}
+                  <details>
+                    <summary>一级组织变更记录</summary>
+                    {history.filter((h) => h.nodeId === root.id).map((h) => (
+                      <p key={h.at}>{stamp(h.at)} · {h.actor} · {h.previous ? h.previous.name + " → " : ""}{h.current.name}</p>
+                    ))}
+                    {!history.some((h) => h.nodeId === root.id) && <p>暂无变更记录</p>}
+                  </details>
+                </>
+              )}
               <h3>项目组负责人总览</h3>
-              {!departments.length && (
+              {!available.length && (
                 <p className="org-caution">
                   先新建部门，之后可以把下方来源关联到新项目组。已有项目组可在编辑时选择关联来源。
                 </p>
               )}
               {projects
-                .filter((n) => n.status !== "archived")
+                .filter((n) => n.status !== "archived" && inRoot(n))
                 .sort((a, b) => Number(b.status === "vacant") - Number(a.status === "vacant"))
                 .map((n) => (
                   <div className="org-row" key={n.id}>
@@ -538,7 +612,7 @@ export function OrganizationPanel({
                     {s.name} · {title(s)}
                     <small>{sourceInfo(s)}</small>
                   </span>
-                  <button disabled={!departments.length || busy} onClick={() => create("project", s)}>
+                  <button disabled={!available.length || busy} onClick={() => create("project", s)}>
                     登记项目组
                   </button>
                 </div>

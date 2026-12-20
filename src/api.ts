@@ -8705,19 +8705,27 @@ export type OrgNode = {
   sourceKeys: string[];
   updatedAt?: string;
 };
+export type OrgRoot = { id: string; name: string; updatedAt?: string };
 export type OrgSnapshot = {
   version: string;
   savedId?: string;
+  roots: OrgRoot[];
   nodes: OrgNode[];
   people: Array<{id:string;username:string;displayName:string}>;
   sources: Array<{key:string;name:string;type:"shop"|"wecom";enabled?:boolean;shops:number;leaders:string[];members:string[]}>;
-  history: Array<{nodeId:string;subject?:string;action:string;at:string;actor:string;reason:string;previous:OrgNode|null;current:OrgNode}>;
+  history: Array<{nodeId:string;subject?:string;action:string;at:string;actor:string;reason:string;previous:Pick<OrgNode,"name"|"leaderName">|null;current:Pick<OrgNode,"name"|"leaderName">}>;
 };
 export function fetchOrganization(signal?: AbortSignal) {
   return requestJson<OrgSnapshot>("/api/organization",{signal});
 }
 export function saveOrganization(node:OrgNode,version:string,reason:string) {
   return requestJson<OrgSnapshot>("/api/organization",{method:"POST",body:JSON.stringify({...node,version,reason})});
+}
+
+export function saveOrganizationRoot(root: OrgRoot, version: string) {
+  return requestJson<OrgSnapshot>("/api/organization", {
+    method: "POST", body: JSON.stringify({ operation: "saveRoot", id: root.id, name: root.name, version }),
+  });
 }
 
 export type AssignmentChange = {

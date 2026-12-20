@@ -65,15 +65,22 @@ export function organization({ cacheDir, users, settings, teams, actor, command 
   const active = new Map(people.map((person) => [person.id, person]));
   const directory = sources(settings, teams);
   const nodes = state.nodes;
+  // Existing departments use "" as the parent for the original company.
+  // Keep that wire format and keep companies out of assignable memberships.
+  const roots = state.roots ?? [{ id: "default", name: "同舟供应链" }];
+  if (!Array.isArray(roots) || !roots.some((root) => root.id === "default")) {
+    reject("一级组织档案读取失败，请检查备份。", 500);
+  }
   const status = (node) =>
     node.status === "active" && node.kind === "project" && !active.has(node.leaderId) ? "vacant" : node.status;
   const version = () =>
     createHash("sha256")
-      .update(JSON.stringify([nodes, people, directory]))
+      .update(JSON.stringify([roots, nodes, people, directory]))
       .digest("hex");
   const snapshot = () => ({
     ok: true,
     version: version(),
+    roots,
     people,
     sources: directory,
     nodes: nodes.map((node) => ({ ...node, status: status(node) })),
@@ -82,9 +89,15 @@ export function organization({ cacheDir, users, settings, teams, actor, command 
   if (command === undefined) return snapshot();
   if (command?.version !== version()) reject("组织、账号或来源已变化，请取消编辑并刷新后重新核对。", 409);
   const label = (person) => [person?.displayName, person?.username].filter(Boolean).join(" · ");
-  const events = ["transfer", "offboard"].includes(command.operation)
-    ? changeAssignments(nodes, users, active, command, actor, label)
-    : [editNode(nodes, active, directory, command, actor, label)];
+  let events;
+  if (command.operation === "saveRoot") {
+    events = [editRoot(roots, command, actor, label)];
+    state.roots = roots;
+  } else if (["transfer", "offboard"].includes(command.operation)) {
+    events = changeAssignments(nodes, users, active, command, actor, label);
+  } else {
+    events = [editNode(nodes, roots, active, directory, command, actor, label)];
+  }
   state.history.unshift(...events);
   // One synchronous read/check/rename per command in the single API process.
   // Persist the appointment and the history as a unit, never update users or teams.
@@ -104,7 +117,25 @@ export function organization({ cacheDir, users, settings, teams, actor, command 
   return { ...snapshot(), savedId: events[0].nodeId, changedIds: events.map((e) => e.nodeId) };
 }
 
-function editNode(nodes, active, directory, command, actor, label) {
+function editRoot(roots, command, actor, label) {
+  const { id, name } = command;
+  const previous = roots.find((root) => root.id === id);
+  if (id !== "" && !previous) reject("一级组织不存在。", 404);
+  if (typeof name !== "string" || !name.trim() || name.trim().length > 80) reject("请输入 1 到 80 字的一级组织名称。");
+  if (roots.some((root) => root.id !== id && root.name.toLowerCase() === name.trim().toLowerCase())) {
+    reject("已有同名一级组织。", 409);
+  }
+  const now = new Date().toISOString();
+  const current = { id: previous?.id || randomUUID(), name: name.trim(), updatedAt: now };
+  if (previous) roots[roots.indexOf(previous)] = current;
+  else roots.push(current);
+  return {
+    nodeId: current.id, action: previous ? "修改一级组织" : "新建一级组织", at: now,
+    actorId: actor.id, actor: label(actor), previous: previous || null, current, reason: "",
+  };
+}
+
+function editNode(nodes, roots, active, directory, command, actor, label) {
   const { id, name, kind, parentId, leaderId, memberIds, deputyIds, sourceKeys } = command;
   const previous = nodes.find((node) => node.id === id);
   if (id !== "" && !previous) reject("组织节点不存在。", 404);
@@ -124,6 +155,10 @@ function editNode(nodes, active, directory, command, actor, label) {
   if (typeof parentId !== "string" || (kind === "project" && !parentId)) reject("请选择归属部门。");
   const visited = new Set([id]);
   for (let cursor = parentId; cursor; ) {
+    if (roots.some((root) => root.id !== "default" && root.id === cursor)) {
+      if (kind === "project" && cursor === parentId) reject("项目组必须归属部门。");
+      break;
+    }
     if (visited.has(cursor)) reject("不能将部门移动到自己或下属部门。");
     visited.add(cursor);
     const parent = nodes.find((n) => n.id === cursor);
