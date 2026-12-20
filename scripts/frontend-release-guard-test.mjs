@@ -46,6 +46,24 @@ try {
   const passing = spawnSync(process.execPath, [verifier, "--candidate", good, "--baseline", good, "--contract", contractPath], { encoding: "utf8" });
   assert.equal(passing.status, 0, passing.stderr || passing.stdout);
 
+  const logo = path.join(good, "logo.png");
+  const manifest = path.join(temporaryRoot, "manifest.json");
+  const verify = () => spawnSync(process.execPath, [verifier, "--candidate", good, "--contract", contractPath,
+    "--write-manifest", manifest], { encoding: "utf8" });
+  fs.writeFileSync(logo, "");
+  assert.match(verify().stderr, /资源为空文件.*logo.png/);
+  fs.writeFileSync(logo, "test image");
+  if (process.platform !== "win32") {
+    fs.chmodSync(logo, 0o600);
+    assert.match(verify().stderr, /无法读取静态资源.*logo.png/);
+    fs.chmodSync(logo, 0o644);
+    fs.chmodSync(path.join(good, "assets"), 0o700);
+    assert.match(verify().stderr, /无法进入静态目录.*assets/);
+    fs.chmodSync(path.join(good, "assets"), 0o755);
+  }
+  assert.equal(verify().status, 0);
+  assert.ok(JSON.parse(fs.readFileSync(manifest, "utf8")).assets.some((asset) => asset.path === "logo.png"));
+
   const failing = spawnSync(process.execPath, [verifier, "--candidate", bad, "--baseline", good, "--contract", contractPath], { encoding: "utf8" });
   assert.notEqual(failing.status, 0, "缺少受保护功能的候选包必须被拒绝");
   assert.match(`${failing.stdout}\n${failing.stderr}`, /缺少关键标记：汇率/);

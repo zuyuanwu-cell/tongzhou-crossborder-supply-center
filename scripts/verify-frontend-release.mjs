@@ -34,15 +34,25 @@ function readJson(filePath, label) {
   }
 }
 
-function walkFiles(rootDirectory) {
+function walkFiles(rootDirectory, checkAccess) {
   const output = [];
   const pending = [rootDirectory];
   while (pending.length) {
     const directory = pending.pop();
+    if (checkAccess && process.platform !== "win32" && !(fs.statSync(directory).mode & 0o001)) {
+      fail("Web 服务无法进入静态目录：" + directory);
+    }
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       const absolutePath = path.join(directory, entry.name);
       if (entry.isDirectory()) pending.push(absolutePath);
-      else if (entry.isFile()) output.push(absolutePath);
+      else if (entry.isFile()) {
+        if (checkAccess) {
+          const stat = fs.statSync(absolutePath);
+          if (process.platform !== "win32" && !(stat.mode & 0o004)) fail("Web 服务无法读取静态资源：" + absolutePath);
+          if (stat.size === 0) fail("资源为空文件：" + absolutePath);
+        }
+        output.push(absolutePath);
+      } else if (checkAccess) fail("静态目录中存在链接或特殊文件：" + absolutePath);
     }
   }
   return output;
@@ -63,8 +73,10 @@ function countOccurrences(text, marker) {
   return count;
 }
 
-function inspectDistribution(directory) {
+function inspectDistribution(directory, checkAccess = false) {
   const root = path.resolve(directory);
+  if (checkAccess && !fs.lstatSync(root).isDirectory()) throw new Error("候选包必须是实际目录");
+  const files = walkFiles(root, checkAccess);
   const indexPath = path.join(root, "index.html");
   if (!fs.existsSync(indexPath)) throw new Error(`缺少 index.html：${indexPath}`);
 
@@ -112,7 +124,6 @@ function inspectDistribution(directory) {
     }
   }
 
-  const files = walkFiles(root);
   const jsFiles = [...reachableAssets].filter((filePath) => filePath.endsWith(".js"));
   const cssFiles = [...reachableAssets].filter((filePath) => filePath.endsWith(".css"));
   const jsText = jsFiles.map((filePath) => fs.readFileSync(filePath, "utf8")).join("\n");
@@ -152,7 +163,7 @@ let baseline = null;
 
 try {
   contract = readJson(contractPath, "前端契约");
-  candidate = inspectDistribution(candidateDirectory);
+  candidate = inspectDistribution(candidateDirectory, true);
   if (args.baseline) baseline = inspectDistribution(args.baseline);
 } catch (error) {
   fail(error.message);
@@ -215,7 +226,6 @@ const manifest = {
     totalCssBytes: candidate.totalCssBytes,
   },
   assets: candidate.files
-    .filter((filePath) => /\.(?:html|js|css)$/i.test(filePath))
     .map((filePath) => ({
       path: path.relative(candidate.root, filePath).replaceAll(path.sep, "/"),
       bytes: fs.statSync(filePath).size,

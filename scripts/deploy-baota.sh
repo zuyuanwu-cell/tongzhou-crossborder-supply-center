@@ -182,6 +182,12 @@ if (( BUILD_FRONTEND )); then
       test -z "$(git status --porcelain)")
   fi
   test -s "$STAGING_DIR/dist/index.html"
+  # Vite preserves public/ file modes, including 0600 from private checkouts.
+  # Only normalize standalone public media in the staging copy. Never touch the source or live tree.
+  test ! -L "$STAGING_DIR/dist"
+  find "$STAGING_DIR/dist" -type d -exec chmod a+rx -- {} +
+  find "$STAGING_DIR/dist" -regextype posix-extended -type f -links 1 \
+    -iregex '.*\.(png|jpe?g|gif|webp|avif|svg|ico|mp4|webm|woff2?)' -exec chmod a+r -- {} +
 
   echo "__FRONTEND_CONTRACT__"
   node "$PINNED_GUARD_DIR/verify-frontend-release.mjs" \
@@ -249,6 +255,7 @@ if (( BUILD_FRONTEND )); then
   echo "__EXTERNAL_FRONTEND_HEALTH__"
   curl -fsS --max-time 20 "$EXTERNAL_URL/" >/dev/null
   curl -fsS --max-time 20 "$EXTERNAL_URL/__edge/health" >/dev/null
+  curl -fsS --max-time 25 "$EXTERNAL_URL/tongzhou-logo.png" | cmp - "$PROJECT_DIR/dist/tongzhou-logo.png"
 
   echo "__AUTHENTICATED_UI_SMOKE__"
   DEPLOY_UI_BASE_URL="$EXTERNAL_URL" \
