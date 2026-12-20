@@ -80,7 +80,7 @@ export function OrganizationTree({ roots, nodes, people, selected, disabled, que
             title={item.name}
           >
             <span className="org-item-title"><Icon size={16} /><strong>{item.name}</strong></span>
-            {chart && <span className="org-meta">{label} · {node ? node.memberIds.length + " 人" : group.length + " 个直属部门"}</span>}
+            {chart && <span className="org-meta">{label} · {node ? node.memberIds.length + " 人" : group.length + " 个部门"}</span>}
             {chart && node && <span className="org-meta">负责人　{leader?.displayName || leader?.username || (node.leaderId ? "已失效" : "未指定")}</span>}
             {node && node.status !== "active" && <span className="org-state">{states[node.status]}</span>}
           </button>
