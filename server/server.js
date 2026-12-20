@@ -776,6 +776,18 @@ const ozonIntegrationService = createOzonIntegrationService({
 function publicAccessUser(user) {
   return publicUser(user, cachedUsers.roles || []);
 }
+
+// Use the same verified shop assignments as the reporting APIs. This is a
+// navigation hint only. Every dataset still checks its own permission and scope.
+function workbenchUser(user) {
+  const account = publicAccessUser(user);
+  if (!account?.id || !["admin", "direct"].includes(account.role)) return account;
+  const { leaderGroups } = resolveShopScope({
+    user: account, directory: { shops: [], projectGroupTeams: cachedOrderAnalysisSettings.projectGroupTeams },
+    accounts: cachedUsers.users || [],
+  });
+  return { ...account, leaderGroups };
+}
 const stockupPackingDraftApi = createStockupPackingDraftApi({
   store: stockupCollaborationStore,
   getRequest: (id, context) => stockupCollaborationService.getRequest(id, context),
@@ -11264,7 +11276,7 @@ async function handleRequest(req, res) {
       catalogPrivateHeaders(res);
       writeCatalogImageCookie(res, user);
       sendJson(res, 200, {
-        ok: true, user: publicAccessUser(user),
+        ok: true, user: workbenchUser(user),
         reportWatermarkEnabled: Boolean(user && cachedUsers.systemPreferences.reportWatermarkEnabled),
       });
       return;
@@ -17996,7 +18008,7 @@ async function handleRequest(req, res) {
         });
         if (channel === "web") writeCatalogImageCookie(res, user);
         sendJson(res, 200, {
-          ok: true, token, user: publicAccessUser(user),
+          ok: true, token, user: workbenchUser(user),
           reportWatermarkEnabled: cachedUsers.systemPreferences.reportWatermarkEnabled,
         });
       } catch (error) {

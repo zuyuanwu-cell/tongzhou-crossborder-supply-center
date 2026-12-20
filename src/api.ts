@@ -356,6 +356,7 @@ export type PermissionDefinition = {
 };
 
 export type AuthUser = {
+  leaderGroups?: string[];
   id?: string;
   username?: string;
   displayName?: string;

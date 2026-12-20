@@ -1,0 +1,40 @@
+.role-home {display:grid;gap:18px;min-width:0;color:#173451;grid-template-columns:minmax(0,1fr)}
+.role-home :is(h2,h3,p) {margin:0}
+.role-home h2 {font-size:clamp(22px,2vw,29px);line-height:1.4;margin:8px 0;color:inherit}
+.role-home h3 {font-size:17px;color:#10345f}
+.role-home p {font-size:13px;line-height:1.6;margin-top:5px;color:#5b728e}
+.role-home header,.role-home nav,.rh-controls,.rh-hero header span,.role-home a,.role-home button {display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.role-home header {justify-content:space-between;gap:18px}
+.rh-hero {padding:24px;border-radius:18px;background:#10335e;color:white}
+.rh-hero header span {font-size:13px;color:#b9d9ff}
+.rh-hero p {color:#d1dfef}
+.rh-controls {max-width:100%}
+.rh-controls :is(select,button),.role-home nav a {border:1px solid #d8e4f2;border-radius:9px;background:#fff;font-size:13px;color:#184878;min-height:36px;padding:8px 12px;max-width:100%;cursor:pointer}
+.rh-controls button:disabled {opacity:.8;cursor:wait}
+.role-home a {text-decoration:none;font-weight:600;font-size:13px;color:#135cb8}
+.role-home a:hover {color:#0044a2;background:#f0f6ff}
+.rh-metrics {margin-top:24px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-top:1px solid #ffffff36;padding-top:20px;gap:16px}
+.rh-metrics>div {border-left:1px solid #ffffff36;padding-left:22px}
+.rh-metrics>div:first-child {border-left:0;padding-left:0}
+.rh-metrics span {font-size:13px;color:#d4e4f8}
+.rh-metrics strong {display:block;margin-top:6px;line-height:1.15;font-size:clamp(22px,2vw,32px);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.rh-panel {background:#fff;border:1px solid #d8e4f2;border-radius:16px;overflow:hidden}
+.rh-panel header,.rh-panel>p {padding:18px 20px}
+.rh-table {overflow:auto;max-height:465px}
+.rh-table table {width:100%;border-collapse:collapse;font-size:13px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.rh-table :is(th,td) {padding:14px 20px;border-top:1px solid #e6edf5;text-align:right}
+.rh-table :is(th,td):is(:first-child,:nth-child(2)) {text-align:left}
+.rh-table th {position:sticky;top:0;background:#f4f8fc;color:#49637e}
+.role-home em {color:#ad5106;font-style:normal}
+.rh-panel a.rh-task {display:grid;grid-template-columns:20px minmax(0,1fr) auto 16px;border-top:1px solid #e6edf5;padding:14px 20px;color:#19446b}
+.rh-task strong {overflow-wrap:anywhere}
+.rh-task p {font-weight:400;font-size:12px}
+.rh-task>span {color:#865119;font-size:12px}
+.role-home [role=alert] {padding:12px;background:#fff5e8;color:#913f0e;border-radius:8px}
+@media(max-width:760px){
+  .rh-hero {padding:18px}
+  .rh-metrics {grid-template-columns:1fr 1fr}
+  .rh-metrics>div:nth-child(odd) {padding-left:0;border-left:none}
+  .rh-panel header,.rh-panel>p,.rh-panel a.rh-task,.rh-table :is(th,td) {padding:12px}
+  .rh-controls select {max-width:180px}
+}

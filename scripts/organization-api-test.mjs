@@ -251,6 +251,20 @@ try {
   await save({ ...exit, userId: two, successors: { [other.id]: one } });
   assert.equal(data.nodes.find((n) => n.id === other.id).leaderId, one);
   assert.equal(data.nodes.find((n) => n.id === next.id).status, "archived");
+  const me = async () => (await jsonRequest("/api/me", { token: staff })).payload.user;
+  const original = await me();
+  assert.deepEqual(original.leaderGroups, []);
+  const teams = "/api/shop-directory/project-group-teams";
+  assert.equal((await request(teams, { teams: [
+    { name: "负责项目", leaderIds: [one] }, { name: "参与项目", memberIds: [one] },
+  ] })).response.status, 200);
+  const leader = await me();
+  assert.deepEqual(leader.leaderGroups, ["负责项目"]);
+  assert.deepEqual(leader.permissions, original.permissions);
+  const fresh = await jsonRequest("/api/login", { method: "POST", body: { username: "owner01", password: "seat12345" } });
+  assert.deepEqual(fresh.payload.user.leaderGroups, leader.leaderGroups);
+  await request(teams, { teams: [] });
+  assert.deepEqual((await me()).leaderGroups, []);
   console.log("organization API tests passed");
 } finally {
   await stopServer();

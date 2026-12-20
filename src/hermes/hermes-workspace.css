@@ -388,3 +388,95 @@
   .hermes-partner-search { width: 100%; margin: 8px 0 0; }
   .hermes-partner-organizations > header { flex-wrap: wrap; }
 }
+
+/* Keep the transcript, history and evidence independently scrollable. */
+.hermes-workspace {
+  min-height: 515px;
+  height: calc(100dvh - 130px);
+  gap: 0;
+  background: white;
+  border: 1px solid #d9e3ef;
+  border-radius: 16px;
+  overflow: hidden;
+}
+.hermes-workspace .hermes-workspace-hero {
+  min-height: 58px;
+  padding: 9px 16px;
+  gap: 10px;
+  border: none;
+  border-bottom: 1px solid var(--hermes-line);
+  border-radius: 0;
+  background: #fff;
+  box-shadow: none;
+}
+.hermes-workspace-hero .hermes-hero-mark {width:34px;height:34px;background:#e8f2fc;color:#12599f;border-radius:10px}
+.hermes-workspace .hermes-workspace-hero h2 {color:#183650;font-size:16px;margin:0;letter-spacing:0}
+.hermes-workspace .hermes-hero-actions {flex-wrap:wrap;gap:6px;align-items:center}
+.hermes-workspace .hermes-runtime-state,.hermes-workspace .hermes-model-settings-button,.hermes-workspace .hermes-runtime-state > button {
+  border:1px solid #dce6ef;background:white;color:#365774;padding:6px 10px;border-radius:9px;min-height:32px
+}
+.hermes-workspace .hermes-runtime-state {border:0;gap:6px}
+.hermes-workspace .hermes-runtime-state :is(small,b) {color:#4a6075;font-size:11px}
+.hermes-workspace .hermes-runtime-state.is-ready svg {color:#14846c}
+.hermes-workspace .hermes-grid {min-height:0;grid-template-rows:minmax(0,1fr);border:none;box-shadow:none;border-radius:0;background:white}
+.hermes-left-panel,.hermes-chat-panel,.hermes-right-panel {min-height:0}
+.hermes-left-panel {background:#f5f7fa;padding:12px;gap:12px;overflow:auto}
+.hermes-left-panel .hermes-new {
+  display:flex;align-items:center;justify-content:center;gap:6px;
+  border:0;min-height:39px;background:#174d83;color:white;font-size:14px;font-weight:600;border-radius:11px;cursor:pointer
+}
+.hermes-new:disabled {opacity:.55}
+.hermes-workspace .hermes-find {width:100%;min-width:0;min-height:37px;border:1px solid #dae2eb;border-radius:10px;background:white;padding:8px 12px;color:#183650;font-size:13px}
+.hermes-side-tabs {display:grid;grid-template-columns:1fr 1fr;padding:3px;background:#e9eef4;border-radius:9px}
+.hermes-side-tabs button {padding:7px 0;background:none;color:#52657c;font-size:12px;border:none;border-radius:7px;cursor:pointer}
+.hermes-side-tabs [aria-pressed=true] {color:#14395f;background:white;font-weight:700;box-shadow:0 1px 4px #223e5712}
+.hermes-left-panel .hermes-conversation-list,.hermes-left-panel .hermes-case-list {padding:0;max-height:none;flex:1;overflow-y:auto}
+.hermes-left-panel .hermes-conversation-list button {padding:11px 10px;margin-bottom:3px;border-radius:9px}
+.hermes-left-panel .hermes-conversation-list button strong {font-size:13px;line-height:1.6;font-weight:550}
+.hermes-left-panel .hermes-conversation-list button:hover {background:#e8eff7}
+.hermes-left-panel .hermes-panel-heading {min-height:40px;padding:0 4px;background:none}
+.hermes-left-panel .hermes-case-filters {padding:0}
+.hermes-chat-panel .hermes-chat-header {min-height:48px;gap:8px;flex-wrap:nowrap;border:0}
+.hermes-chat-panel .hermes-chat-header>div {flex:1}
+.hermes-chat-header small {display:none}
+.hermes-chat-header .hermes-toggle-evidence {border-color:#dce4ed;color:#395c7c;background:#fff}
+.hermes-chat-panel .hermes-messages {scrollbar-gutter:stable;padding:14px 24px 18px;overscroll-behavior:contain;background:white}
+.hermes-messages .hermes-message {max-width:800px;margin-bottom:24px}
+.hermes-messages .hermes-message>div {font-size:15px;line-height:1.8;overflow-wrap:anywhere}
+.hermes-messages .hermes-message.assistant>div {border:none;padding:0 4px;background:none;flex:1}
+.hermes-messages .hermes-message.user>div {max-width:82%;background:#eef3f8;color:#163652;border:0;padding:10px 17px;border-radius:20px}
+.hermes-messages .hermes-message.user>i {display:none}
+.hermes-messages .hermes-welcome {margin:clamp(28px,12vh,128px) auto 20px;max-width:620px}
+.hermes-messages .hermes-welcome h3 {font-size:clamp(20px,2vw,28px);line-height:1.4;letter-spacing:-.02em}
+.hermes-welcome>div button {padding:10px 14px;border-radius:22px;font-size:13px}
+.hermes-chat-panel .hermes-composer {
+  width:min(800px,calc(100% - 40px));align-self:end;justify-self:center;
+  border:1px solid #d5e0ea;border-radius:22px;box-shadow:0 5px 18px #1333510c;
+  padding:12px 14px 10px;margin:6px auto 18px;align-items:center;background:white
+}
+.hermes-chat-panel .hermes-composer:focus-within {border-color:#6696c9;box-shadow:0 0 0 3px #296eb80d}
+.hermes-chat-panel .hermes-composer textarea {border:0;min-height:48px;max-height:145px;field-sizing:content;resize:none;padding:5px 4px;font-size:15px;line-height:1.5;outline:0;box-shadow:none;background:white}
+.hermes-chat-panel .hermes-composer > button {width:38px;height:38px;border-radius:50%;background:#103e70}
+.hermes-chat-panel .hermes-composer > button:disabled {background:#c9d3de}
+.hermes-chat-panel .hermes-composer > small {font-size:11px;color:#65788d}
+@media(min-width:981px) {
+  .hermes-workspace .hermes-grid {grid-template-columns:clamp(217px,18vw,280px) minmax(0,1fr)}
+  .hermes-workspace.with-evidence .hermes-grid {grid-template-columns:clamp(205px,17vw,270px) minmax(0,1fr) clamp(232px,21vw,325px)}
+  .hermes-workspace:not(.with-evidence) .hermes-right-panel {display:none}
+}
+@media(max-width:980px) {
+  .hermes-workspace {height:calc(100dvh - 120px);min-height:455px}
+  .hermes-workspace .hermes-mobile-tabs {border-radius:0;grid-template-columns:1.4fr 1fr 1fr;border-width:0 0 1px}
+  .hermes-workspace .hermes-grid {overflow:hidden;flex:1}
+  .hermes-workspace .hermes-grid> :is(aside,main) {height:100%;min-height:0}
+  .hermes-workspace .hermes-toggle-evidence {display:none}
+  .hermes-workspace .hermes-workspace-hero {grid-template-columns:minmax(0,1fr);padding:5px 8px;min-height:40px}
+  .hermes-workspace .hermes-workspace-hero>div:not(.hermes-hero-actions) {display:none}
+  .hermes-workspace .hermes-model-settings-button {padding:5px;font-size:11px;min-height:28px}
+  .hermes-workspace .hermes-runtime-state {min-width:0;padding:3px;flex:1}
+  .hermes-workspace .hermes-runtime-state small {display:none}
+  .hermes-chat-panel .hermes-messages {padding:10px}
+  .hermes-chat-panel .hermes-composer {width:calc(100% - 20px);margin:0 auto 9px;padding:8px 10px;gap:4px}
+  .hermes-messages .hermes-welcome {margin-top:20px}
+  .hermes-workspace .hermes-message>div {font-size:14px}
+}

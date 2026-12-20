@@ -14,10 +14,10 @@ export function handoffToHermes(context: HermesContext, prompt?: string) {
   window.location.hash = "#hermes-agent";
 }
 
-export function consumeHermesHandoff(): HermesHandoff | null {
+export function consumeHermesHandoff(clear = true): HermesHandoff | null {
   try {
     const raw = sessionStorage.getItem(HERMES_HANDOFF_KEY);
-    sessionStorage.removeItem(HERMES_HANDOFF_KEY);
+    if (clear) sessionStorage.removeItem(HERMES_HANDOFF_KEY);
     if (!raw) return null;
     const value = JSON.parse(raw);
     if (!value?.context?.route) return null;

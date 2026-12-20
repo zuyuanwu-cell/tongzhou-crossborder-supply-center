@@ -285,6 +285,7 @@ import { MiaoshouReconciliationDetails } from "./miaoshou/ReconciliationDetails"
 import { PartnerCollaborationWorkspace } from "./PartnerCollaborationWorkspace";
 import ReviewCenter from "./ReviewCenter";
 import QualificationCoveragePage from "./QualificationCoveragePage";
+import { RoleHome, roleHomeLabel } from "./RoleHome";
 import { I18nProvider, LegacyUiTranslator, localeOptions, normalizeUiLocale, translate, useI18n } from "./i18n";
 import { getQualificationExpiryInfo, qualificationExpiryRank, type QualificationExpiryStatus } from "./qualification-expiry";
 import { handoffToHermes } from "./hermes/handoff";
@@ -476,6 +477,9 @@ const navSections = [
 ];
 
 const navItems = [
+  { label: "项目负责人工作台", icon: LayoutDashboard, hash: "#project-home", section: "workbench", permission: "" },
+  { label: "直营运营工作台", icon: LayoutDashboard, hash: "#operations-home", section: "workbench", permission: "" },
+  { label: "海外仓工作台", icon: WarehouseIcon, hash: "#warehouse-home", section: "workbench", permission: "" },
   { label: "经营总览", icon: LayoutDashboard, hash: "#dashboard", section: "workbench", permission: "dashboard" },
   { label: "智能体工作台", icon: Bot, hash: "#hermes-agent", section: "workbench", beta: true, permission: "hermes_agent_use" },
   { label: "产品库", icon: ShoppingBag, hash: "#products", section: "catalog", permission: "product_view" },
@@ -555,6 +559,9 @@ function hashForView(view: string) {
 
 function authorizedNavItems(user: AuthUser, includeHidden = false) {
   const allowedItems = navItems.filter((item) => {
+    if (item.hash === "#project-home") return !!user.leaderGroups?.length && ["direct", "admin"].includes(user.role);
+    if (item.hash === "#operations-home") return user.role === "direct";
+    if (item.hash === "#warehouse-home") return user.role === "warehouse";
     if (!includeHidden && "hidden" in item && item.hidden) return false;
     if ("adminOnly" in item && item.adminOnly && user.role !== "admin") return false;
     if (item.label === "店铺日报") return canViewShopDaily(user);
@@ -1180,7 +1187,7 @@ function App() {
   const [productSearchKeyword, setProductSearchKeyword] = React.useState("");
   const [confirmRequest, setConfirmRequest] = React.useState<ConfirmRequest | null>(null);
   const internal = canViewInternalCatalog(currentUser);
-  const permissionSignature = [...(currentUser.permissions || [])].sort().join("|");
+  const permissionSignature = JSON.stringify([currentUser.id, currentUser.role, currentUser.leaderGroups, currentUser.dataScopes, [...(currentUser.permissions || [])].sort()]);
 
   const catalog = payload?.catalog?.length ? payload.catalog : fallbackCatalog;
   const totalInventory = dashboardSummary?.counts.totalInventory ?? catalog.reduce((sum, product) => sum + (product.stockQty || 0), 0);
@@ -1220,10 +1227,10 @@ function App() {
   }, [authReady]);
 
   React.useEffect(() => {
-    const syncViewFromHash = () => setActiveView(getInitialView());
+    const syncViewFromHash = () => setActiveView(!window.location.hash ? roleHomeLabel(currentUser) : getInitialView());
     window.addEventListener("hashchange", syncViewFromHash);
     return () => window.removeEventListener("hashchange", syncViewFromHash);
-  }, []);
+  }, [permissionSignature]);
 
   React.useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: "auto" });
@@ -1300,6 +1307,7 @@ function App() {
       const data = await fetchCurrentUser();
       if (data.user.id && data.user.role !== "guest") {
         if (window.location.pathname === "/login") window.history.replaceState(null, "", "/" + window.location.hash);
+        if (!window.location.hash && !options.preserveOnError) setActiveView(roleHomeLabel(data.user));
         setCurrentUser(data.user);
         setReportWatermarkEnabled(data.reportWatermarkEnabled === true);
       } else if (hasInternalToken()) {
@@ -1326,7 +1334,7 @@ function App() {
       const data = await fetchProducts(productDetailLoaded ? "detail" : "list");
       setPayload(data);
       setProductDetailLoaded(data.mode === "detail");
-      if (data.user) setCurrentUser(data.user);
+      if (data.user) setCurrentUser((current) => current.id === data.user?.id ? { ...current, ...data.user } : current);
     } catch (requestError) {
       if (!silent) setError(requestError instanceof Error ? requestError.message : "产品数据读取失败");
     } finally {
@@ -1344,7 +1352,7 @@ function App() {
         const data = await fetchProducts("detail");
         setPayload(data);
         setProductDetailLoaded(true);
-        if (data.user) setCurrentUser(data.user);
+        if (data.user) setCurrentUser((current) => current.id === data.user?.id ? { ...current, ...data.user } : current);
       } catch (requestError) {
         setError(requestError instanceof Error ? requestError.message : "产品详情数据读取失败");
       } finally {
@@ -1992,7 +2000,7 @@ function App() {
   async function activateLoggedInUser(user: AuthUser, targetView = blockedView) {
     setCurrentUser(user);
     setBlockedView("");
-    const requestedView = targetView || getInitialView();
+    const requestedView = targetView || (window.location.hash ? getInitialView() : roleHomeLabel(user));
     const allowed = authorizedNavItems(user, true).some(item => item.label === requestedView);
     const view = allowed ? requestedView : visibleNavItems(user)[0]?.label || "经营总览";
     const hash = allowed && getInitialView() === view && window.location.hash ? window.location.hash : hashForView(view);
@@ -2034,7 +2042,7 @@ function App() {
     setCurrentUser({ ...previousUser, locale: normalizedLocale });
     try {
       const result = await updateCurrentUserPreferences({ locale: normalizedLocale });
-      setCurrentUser(result.user);
+      setCurrentUser({ ...previousUser, ...result.user });
     } catch (requestError) {
       setCurrentUser(previousUser);
       setError(requestError instanceof Error ? requestError.message : translate(normalizeUiLocale(previousUser.locale), "语言偏好保存失败，请重试。"));
@@ -2181,6 +2189,10 @@ function App() {
               <span>系统确认账号权限后再读取页面数据，避免无权限接口被提前请求。</span>
             </div>
           </section>
+        ) : ["项目负责人工作台", "直营运营工作台", "海外仓工作台"].includes(activeView) ? (
+          <RoleHome key={JSON.stringify([activeView, permissionSignature])} user={currentUser}
+            view={activeView} dailyAllowed={canViewShopDaily(currentUser)}
+            allowed={visibleNavItems(currentUser).map((item) => item.hash)} />
         ) : activeView === "智能体工作台" ? (
           <React.Suspense fallback={<div className="loading-screen"><LoaderCircle className="spinning" size={24} /><span>正在加载智能体工作台…</span></div>}>
             <HermesAgentWorkspace currentUser={currentUser} />
