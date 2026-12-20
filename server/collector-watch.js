@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import http from "node:http";
 import https from "node:https";
+import { recentCollectorOutage } from "./collector-center.js";
 
 const minute = 60000;
 const localDay = ms => new Date(ms + 8 * 3600000).toISOString().slice(0, 10);
@@ -71,6 +72,8 @@ export function assess(node, quality, now, apiOk = true) {
       issues.schedule = "14:30 定时采集未启动，请检查任务队列";
     if (health.nodeFailure && !issues.bridge && age(now, health.nodeFailure.at) < 30 * minute)
       issues.paused = "采集暂停，请检查 " + clean(health.nodeFailure.stage);
+    const outage = recentCollectorOutage(node, now);
+    if (outage && !issues.bridge && !issues.paused) issues.paused = outage.message;
     if (health.recovery && !issues.guardian && age(now, String(health.recovery).split(" ")[0]) < 30 * minute)
       issues.restart = "自动恢复记录 " + clean(health.recovery);
     if (blockers.length) issues.manual = "待人工处理 " + blockers.length + " 家\n" + blockers.slice(0, 12).join("\n");

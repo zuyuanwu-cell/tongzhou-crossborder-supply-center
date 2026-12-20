@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCollectorCenter, normalizeSchedule } from "../server/collector-center.js";
+import { assess } from "../server/collector-watch.js";
 
 let clock = Date.parse("2026-11-09T06:00:00Z");
 const dir = mkdtempSync(join(tmpdir(), "collector-center-"));
@@ -207,4 +208,37 @@ assert.throws(() => capacity.createCommand(busyNode), /队列已满/);
 capacity.ackCommand(busyNode, capacity.activeCommands(busyNode).at(-1).id, { status: "rejected" });
 capacity.createCommand(busyNode);
 assert.equal(capacity.activeCommands(busyNode)[0].id, oldest.id, "收缩命令历史时保留已排队任务");
+{
+  const flow = createCollectorCenter({ now: () => clock });
+  const id = flow.pairNode({ hostname: "cloud" }).node.id;
+  const stores = ["a", "b"].map(storeId => ({ storeId, platform: "shopee", enabled: true }));
+  const probe = bridge => flow.heartbeat(id, { managed: true, health: { bridge }, stores });
+  probe("checking");
+  assert.equal(flow.storeIndex()[0].bridgeDown, true);
+  probe("ok");
+  const runs = [];
+  function sample(storeId, stage = "window_open", failureCategory = "window", status = "failed") {
+    clock += 60000;
+    const run = { id: "batch-" + clock, status, finishedAt: new Date(clock).toISOString(),
+      stores: [{ storeId, stage, failureCategory, status }] };
+    runs.push(run);
+    flow.recordRun(id, run);
+  }
+  sample("a"); sample("a"); sample("a");
+  assert.equal(flow.storeIndex()[0].nodeFailure, null, "一家店多次异常不暂停其他店");
+  sample("b", "bridge_preflight", "deferred");
+  assert.ok(flow.storeIndex().every(store => store.nodeFailure?.failureCategory === "bridge"));
+  const snapshot = { lastSeenAt: new Date(clock).toISOString(), status: { managed: true, stores }, runs };
+  assert.match(assess(snapshot, {}, clock).issues.paused, /云电脑负载/);
+  probe("ok");
+  assert.ok(flow.storeIndex()[0].nodeFailure, "一次探测成功不足以证明店铺窗口可用");
+  clock += 15 * 60000;
+  assert.equal(flow.storeIndex()[0].nodeFailure, null);
+  sample("a"); sample("a"); sample("b", "page_ready", "manual_verification");
+  assert.equal(flow.storeIndex()[0].nodeFailure, null);
+  sample("a"); sample("a"); sample("b");
+  assert.ok(flow.storeIndex()[0].nodeFailure);
+  sample("b", "finished", "", "ok");
+  assert.equal(flow.storeIndex()[0].nodeFailure, null);
+}
 console.log("collector center tests passed");

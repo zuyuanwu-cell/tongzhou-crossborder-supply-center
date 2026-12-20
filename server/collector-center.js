@@ -18,6 +18,32 @@ const COMMAND_FINAL_STATUSES = new Set(["done", "failed", "rejected", "expired"]
 const COMMAND_TYPES = new Set(["collect", "refresh-stores", "collect-rebates"]);
 const NODE_FAILURE_COOLDOWN_MS = 15 * 60 * 1000;
 
+// The CLI can answer one probe between process-list timeouts. Avoid sending
+// another automatic batch just because the node still has a heartbeat.
+export function recentCollectorOutage(node, nowMs) {
+  if (!node?.status?.managed) return null;
+  const recent = (node.runs || []).filter(run => run.finishedAt)
+    .sort((a, b) => Date.parse(b.finishedAt) - Date.parse(a.finishedAt)).slice(0, 3);
+  if (recent.length !== 3) return null;
+  const newest = Date.parse(recent[0].finishedAt);
+  if (!(newest <= nowMs && nowMs - newest < NODE_FAILURE_COOLDOWN_MS)) return null;
+  const stores = new Set();
+  for (const run of recent) {
+    const elapsed = newest - Date.parse(run.finishedAt);
+    if (!(elapsed >= 0 && elapsed < NODE_FAILURE_COOLDOWN_MS) ||
+        run.status !== "failed" || run.rowCount || !run.stores?.length) return null;
+    for (const store of run.stores) {
+      if (!store.storeId || store.rowCount ||
+          !(store.stage === "bridge_preflight" && ["deferred", "bridge"].includes(store.failureCategory) ||
+            store.stage === "window_open" && ["window", "bridge", "browser_session"].includes(store.failureCategory))) return null;
+      stores.add(store.storeId);
+    }
+  }
+  if (stores.size < 2) return null;
+  return { at: recent[0].finishedAt, stage: "window_open", failureCategory: "bridge",
+    message: "多家店连续三批无法连接紫鸟或打开窗口，暂缓自动补采，请检查云电脑负载和紫鸟连接。" };
+}
+
 function text(value, max = 200) {
   return String(value ?? "").trim().slice(0, max);
 }
@@ -652,6 +678,10 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
       const list = [];
       for (const node of Object.values(state.nodes)) {
         const summary = publicNode(node);
+        const at = now();
+        const failure = summary.health?.nodeFailure;
+        const nodeFailure = failure && at - Date.parse(failure.at) < NODE_FAILURE_COOLDOWN_MS
+          ? failure : recentCollectorOutage(node, at);
         for (const store of node.status?.stores || []) {
           list.push({
             ...store,
@@ -661,9 +691,9 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
             disabled: summary.disabled,
             running: summary.running,
             managed: node.status?.managed === true,
-            bridgeDown: ["down", "login", "missing"].includes(summary.health?.bridge),
+            bridgeDown: ["down", "login", "missing", "checking"].includes(summary.health?.bridge),
             scopedShopCommands: node.status?.scopedShopCommands === true,
-            nodeFailure: summary.health?.nodeFailure && now() - Date.parse(summary.health.nodeFailure.at) < NODE_FAILURE_COOLDOWN_MS ? summary.health.nodeFailure : null,
+            nodeFailure,
             lastSeenAt: summary.lastSeenAt,
           });
         }
