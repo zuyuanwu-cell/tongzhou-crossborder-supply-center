@@ -19,6 +19,10 @@ CREATE TABLE IF NOT EXISTS public.tiktok_review_notes (
   PRIMARY KEY(shop_key,day_from,day_to,product_id,author_id),
   FOREIGN KEY(shop_key,day_from,day_to) REFERENCES public.tiktok_review_periods(shop_key,day_from,day_to)
 );
+-- PostgreSQL requires UPDATE on one column for SELECT ... FOR UPDATE.
+-- Keep identity columns immutable to the application role.
+ALTER TABLE public.tiktok_review_shops ADD COLUMN IF NOT EXISTS checked_at timestamptz;
+GRANT UPDATE(checked_at) ON public.tiktok_review_shops TO tz_daily_runtime;
 GRANT SELECT,INSERT ON public.tiktok_review_shops TO tz_daily_runtime;
 GRANT SELECT,INSERT,UPDATE ON public.tiktok_review_periods,public.tiktok_review_notes TO tz_daily_runtime;
 COMMIT;
