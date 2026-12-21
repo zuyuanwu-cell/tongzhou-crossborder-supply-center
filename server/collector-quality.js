@@ -176,7 +176,10 @@ export function evaluateCell({ metric = null, evidence = null, system = null, hi
   // A legacy template's page match says nothing about fields it never
   // collected. Use today's contract for primary Shopee bindings on rechecks.
   const hasShopeeAnalytics = (watched || Number(evidence?.templateVersion) >= 4) && !/tiktok/i.test(String(metric.platform || ""));
-  const required = hasShopeeAnalytics ? QUALITY_FIELDS : BASE_QUALITY_FIELDS;
+  const shopOverview = metric.definitionVersion === "tiktok-shop-overview-v3" &&
+    metric.salesChannel === "TIKTOK_SHOP" && /tiktok/i.test(metric.platform);
+  const required = shopOverview ? ["payAmount", "orderCount", "visitors", "impressions"]
+    : hasShopeeAnalytics ? QUALITY_FIELDS : BASE_QUALITY_FIELDS;
   const collectedFields = required.filter((field) => sources[field] === "ziniao");
   const missingFields = required.filter((field) => num(metric[field]) === null);
   const notReady = new Set(Array.isArray(evidence?.notReady) ? evidence.notReady : []);
@@ -325,6 +328,10 @@ export function createCollectorQuality({ dir, primaryNodeId = "", now = () => Da
         storeName: text(evidence.storeName, 120),
         site: siteOf(evidence.site) || text(evidence.site, 8),
         templateVersion: Number(evidence.templateVersion) || 1,
+        ...(evidence.tiktokProof ? { orderVerification: {
+          hits: Number(evidence.tiktokProof.hits), days: Number(evidence.tiktokProof.days),
+          sample: Number(evidence.tiktokProof.sample), miaoshouShopId: text(evidence.tiktokProof.miaoshouShopId, 40),
+        } } : {}),
         collectedAt: text(evidence.collectedAt, 40) || isoNow(),
         values,
         missing: Array.isArray(evidence.missing) ? evidence.missing.filter((field) => QUALITY_FIELDS.includes(field)) : [],
@@ -429,6 +436,11 @@ export function createCollectorQuality({ dir, primaryNodeId = "", now = () => Da
     const settings = state.settings;
     const nowMs = now();
     const metricMap = new Map(metrics.map((row) => [cellKey(row.shopKey, row.date), row]));
+    for (const row of metrics) {
+      if (row.salesChannel === "TIKTOK_SHOP" && row.definitionVersion === "tiktok-shop-overview-v3") {
+        metricMap.set(cellKey(row.shopKey, row.date), row);
+      }
+    }
     const systemMap = new Map(systemDaily.map((row) => [cellKey(row.shopKey, row.date), row]));
     const shops = new Map();
     const ensure = (shopKey, seed = {}) => {
@@ -446,7 +458,8 @@ export function createCollectorQuality({ dir, primaryNodeId = "", now = () => Da
       if (!store.enabled || store.disabled) continue;
       const mapped = state.storeKeys[`${store.nodeId}|${store.storeId}`];
       // A historical name is not an active Shopee binding.
-      const shopKey = isShopee(store) ? (store.matched ? store.shopKey : "") : store.shopKey || mapped?.shopKey || "";
+      const shopKey = isShopee(store) || /tiktok/i.test(store.platform)
+        ? (store.matched ? store.shopKey : "") : store.shopKey || mapped?.shopKey || "";
       if (isShopee(store) && activeKeys.has(shopKey) && store.nodeId !== primaryNodeId) continue;
       if (isShopee(store) && shopKey && candidates.some(other => other !== store && other.nodeId === store.nodeId &&
         (other.shopKey === shopKey || other.storeId === store.storeId))) {
@@ -462,7 +475,7 @@ export function createCollectorQuality({ dir, primaryNodeId = "", now = () => Da
     const oldest = addDays(new Date(nowMs).toISOString().slice(0, 10), -(settings.legacyRefreshDays + 2));
     for (const summary of Object.values(state.evidence)) {
       if (summary.date < oldest) continue;
-      if (/\|shopee\|/i.test(summary.shopKey) || storeIndex.some(store => isShopee(store) &&
+      if (/\|(?:shopee|tiktok)\|/i.test(summary.shopKey) || storeIndex.some(store => isShopee(store) &&
         store.nodeId === summary.nodeId && store.storeId === summary.storeId)) continue;
       const shop = ensure(summary.shopKey, { shopName: summary.shopName, site: summary.site });
       if (!shop.owners.length) {

@@ -1,3 +1,4 @@
+import { mergeTikTokPins } from "./tiktok-order-proof.js";
 import { openRowStore } from "./storage-projection.js";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
@@ -241,13 +242,22 @@ export async function initShopDailyReportStore(dbPath) {
    * 合并写入：只覆盖本次提供的字段，未提供的字段保留原值。
    * 这样流量（紫鸟）和推广费（人工）可以分别写入同一店铺同一天。
    */
-  function upsertMetrics(rows = [], { source = "import", updatedBy = "", preserveAdRebate = false } = {}) {
+  function tikTokPins() {
+    return JSON.parse(getMeta("tiktokZiniaoBindingsV1") || "[]");
+  }
+
+  function upsertMetrics(rows = [], { source = "import", updatedBy = "", preserveAdRebate = false, tikTokProofs = [] } = {}) {
     const now = new Date().toISOString();
     let written = 0;
     let dateFrom = "";
     let dateTo = "";
     db.run("BEGIN");
     try {
+      if (tikTokProofs.length) {
+        const previous = tikTokPins();
+        const next = mergeTikTokPins(previous, tikTokProofs);
+        if (next.length !== previous.length) setMeta("tiktokZiniaoBindingsV1", JSON.stringify(next));
+      }
       for (const input of Array.isArray(rows) ? rows : []) {
         let row = input;
         const shopKey = text(row.shopKey);
@@ -564,6 +574,7 @@ export async function initShopDailyReportStore(dbPath) {
     getFeeRules,
     setFeeRules,
     listMetrics,
+    tikTokPins,
     upsertMetrics,
     deleteMetric,
     listImportLog,

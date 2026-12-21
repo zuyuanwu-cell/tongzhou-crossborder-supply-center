@@ -127,6 +127,7 @@ import { createPerformanceAnalyticsQueryService } from "./performance-query-serv
 import { miaoshouBusinessDate, normalizeMiaoshouRevenueBasis, MIAOSHOU_REVENUE_BASES } from "./miaoshou-performance.js";
 import { formatDailyRow, buildShopDailyReport, normalizeShopFeeRule, parseShopDailyImport, prepareShopDailyMetrics, validateShopFeeRule, METRIC_FIELDS as SHOP_DAILY_METRIC_FIELDS } from "./shop-daily-report.js";
 import { buildShopDailyCoverage, dateTime as shopDailyDateTime, selectShopDailyRecollect } from "./shop-daily-coverage.js";
+import { verifyTikTokOrders, validateTikTokUpload } from "./tiktok-order-proof.js";
 import { loadShopeeBindings } from "./shopee-bindings.js";
 import { initShopDailyReportStore } from "./shop-daily-report-db.js";
 import { projectShopDailyRow, projectShopDailyTikTok, projectShopReviewOrder, shopDailyPermissions } from "./shop-daily-access.js";
@@ -7421,7 +7422,7 @@ async function calculateDailySnapshot(params, auth, t, permissions, range, prepa
 }
 
 
-async function importShopDailyMetrics({ rows = [], source = "import", dryRun = false, auth = directAuth, errors: parseErrors = [], skipped = 0, columns = [], preserveAdRebate = false, pinIdentities } = {}) {
+async function importShopDailyMetrics({ rows = [], source = "import", dryRun = false, auth = directAuth, errors: parseErrors = [], skipped = 0, columns = [], preserveAdRebate = false, pinIdentities, collectorInput } = {}) {
   const context = await shopDailyContext(auth, { scopeOnly: true });
   if (pinIdentities) {
     const directory = new Map(context.shops.map(shop => [shop.key, shop]));
@@ -7432,11 +7433,24 @@ async function importShopDailyMetrics({ rows = [], source = "import", dryRun = f
       }
     }
   }
+  const tikTokProofs = collectorInput && rows.some(row => /tiktok|tokopedia/i.test(row.platform + "|" + row.shopKey) ||
+    collectorInput.raw[row.line - 1]?.evidence?.tiktokProof) ? validateTikTokUpload({
+      ...collectorInput, rows, directory: context.shops, master: miaoshouAutomation.shopDirectoryContext().shops || [],
+      pins: shopDailyReportStore.tikTokPins(), secret: sessionSecret, countryKey: normalizedCountryKey,
+    }) : [];
   const prepared = prepareShopDailyMetrics(rows, context.shops);
   const visibleRows = context.visibleShopKeys === null
     ? prepared.rows
     : prepared.rows.filter((row) => dailyRecordVisible(context, row));
   const scopeRejected = prepared.rows.length - visibleRows.length;
+  if (collectorInput?.node && visibleRows.some(row => /tiktok/i.test(row.platform) &&
+      row.lines.some(line => !collectorInput.raw[line - 1]?.evidence?.tiktokProof))) {
+    throw Object.assign(Error("TikTok 店铺缺少订单核验凭据，整批未写入。"), { code: "STORE_MAPPING_REQUIRED" });
+  }
+  if (tikTokProofs.length && (scopeRejected || prepared.errors.length || visibleRows.length !== rows.length ||
+      visibleRows.some(row => row.shopKey !== collectorInput.raw[row.lines[0] - 1]?.shopKey))) {
+    throw Object.assign(Error("TikTok 店铺归属或日期有冲突，整批未写入。"), { code: "STORE_MAPPING_REQUIRED" });
+  }
   const errors = [...parseErrors, ...prepared.errors];
   if (scopeRejected) errors.push({ line: 0, message: `${scopeRejected} 行属于当前账号无权查看的店铺，已忽略。` });
   const preview = {
@@ -7457,7 +7471,7 @@ async function importShopDailyMetrics({ rows = [], source = "import", dryRun = f
     return preview;
   }
   pinIdentities?.();
-  const result = shopDailyReportStore.upsertMetrics(visibleRows, { source, updatedBy: shopDailyActor(auth) || source, preserveAdRebate });
+  const result = shopDailyReportStore.upsertMetrics(visibleRows, { source, updatedBy: shopDailyActor(auth) || source, preserveAdRebate, tikTokProofs });
   // resolved：每行最终写入的店铺（采集证据按它归档）；调用方用完后不返回给客户端。
   return { ...preview, written: result.written, resolved: visibleRows.map((row) => ({ shopKey: row.shopKey, shopName: row.shopName, date: row.date, lines: row.lines || [] })) };
 }
@@ -15816,6 +15830,21 @@ async function handleRequest(req, res) {
           sendJson(res, 200, { ok: true, ...beat, quality: collectorQuality.nodeSettings(), miaoshou: miaoshouRuleSchedule.report(node.id, body?.miaoshou), miaoshouReviewSync: miaoshouReviewSync.assigned(node.id), update: collectorReleases.targetFor(node, collectorCenter.listNodes()) });
           return;
         }
+        if (url.pathname === "/api/collector/agent/tiktok-order-proof" && req.method === "POST") {
+          const input = await parseRequestBody(req, 8192);
+          try {
+            const context = await shopDailyContext(directAuth, { scopeOnly: true });
+            const result = verifyTikTokOrders({ node, input, directory: context.shops,
+              findOrders: performanceAnalyticsStore.findMiaoshouOrdersByPlatformOrderSns,
+              master: miaoshouAutomation.shopDirectoryContext().shops || [],
+              pins: shopDailyReportStore.tikTokPins(), secret: sessionSecret });
+            sendJson(res, 200, { ok: true, ...result });
+          } catch (error) {
+            if (error.code !== "STORE_MAPPING_REQUIRED") throw error;
+            sendJson(res, 409, { ok: false, code: error.code, message: error.message });
+          }
+          return;
+        }
         if (url.pathname === "/api/collector/agent/miaoshou-review-orders" && req.method === "POST") {
           if (!miaoshouReviewSync.assigned(node.id)) {
             sendJson(res, 403, { ok: false, message: "此节点未配置妙手测评订单同步。" });
@@ -16233,7 +16262,7 @@ async function handleRequest(req, res) {
             return;
           }
         }
-        const { resolved, ...result } = await importShopDailyMetrics({ rows, source: source === "shopee_ad_history" ? "ziniao" : source, dryRun: Boolean(body.dryRun), auth: directAuth, preserveAdRebate: source === "shopee_ad_history", pinIdentities });
+        const { resolved, ...result } = await importShopDailyMetrics({ rows, source: source === "shopee_ad_history" ? "ziniao" : source, dryRun: Boolean(body.dryRun), auth: directAuth, preserveAdRebate: source === "shopee_ad_history", pinIdentities, collectorInput: { node: ingestNode, raw: inputRows } });
         if (!result.dryRun && result.written) {
           appendActionLog(directAuth, "采集写入店铺日报", "shop_daily_report", `${result.dateFrom}~${result.dateTo}`, { rows: result.written, source });
           if (ingestNode && source !== "shopee_ad_history" && Array.isArray(resolved)) {
