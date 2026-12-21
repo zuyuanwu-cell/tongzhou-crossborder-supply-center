@@ -127,6 +127,8 @@ import { createPerformanceAnalyticsQueryService } from "./performance-query-serv
 import { miaoshouBusinessDate, normalizeMiaoshouRevenueBasis, MIAOSHOU_REVENUE_BASES } from "./miaoshou-performance.js";
 import { formatDailyRow, buildShopDailyReport, normalizeShopFeeRule, parseShopDailyImport, prepareShopDailyMetrics, validateShopFeeRule, METRIC_FIELDS as SHOP_DAILY_METRIC_FIELDS } from "./shop-daily-report.js";
 import { buildShopDailyCoverage, dateTime as shopDailyDateTime, selectShopDailyRecollect } from "./shop-daily-coverage.js";
+import { createReviewStore as createTikTokReviewStore, prepareReview, serveReviews } from "./tiktok-link-reviews.js";
+import { sendTikTokReviewPage } from "./tiktok-review-page.js";
 import { verifyTikTokOrders, validateTikTokUpload } from "./tiktok-order-proof.js";
 import { loadShopeeBindings } from "./shopee-bindings.js";
 import { initShopDailyReportStore } from "./shop-daily-report-db.js";
@@ -463,6 +465,7 @@ const monthlyValuationStore = await initMonthlyValuationStore(resolve(cacheDir, 
 const monthlyValuationReport = createMonthlyValuationReport(monthlyValuationStore);
 const performanceAnalyticsStore = await initPerformanceAnalyticsStore(performanceAnalyticsDbPath);
 const shopDailyReportStore = await initShopDailyReportStore(shopDailyReportDbPath);
+const tikTokReviews = createTikTokReviewStore(storageUrl("daily", shopDailyReportDbPath));
 const miaoshouReviewSync = createMiaoshouReviewSync({
   env: process.env,
   getShops: () => buildShopDirectory({
@@ -11142,6 +11145,12 @@ async function handleRequest(req, res) {
     if (await productLaunchApi(req, res, url)) return;
     if (await catalogShareApi(req, res, url)) return;
 
+    // Only a static, data-free login shell. All reads and notes go through daily ACLs below.
+    if (req.method === "GET" && url.pathname === "/api/shop-daily-report/tiktok-review") {
+      sendTikTokReviewPage(res);
+      return;
+    }
+
     if (url.pathname.startsWith(catalogImagePrefix)) {
       catalogPrivateHeaders(res);
       if (url.pathname === catalogImagePrefix + "logout" && req.method === "POST") {
@@ -15661,6 +15670,26 @@ async function handleRequest(req, res) {
       return;
     }
 
+    if (url.pathname === "/api/shop-daily-report/tiktok-links" && ["GET","POST"].includes(req.method)) {
+      const auth = getAuth(req);
+      const permissions = shopDailyPermissions(auth);
+      res.setHeader("Cache-Control","private, no-store");
+      if (!permissions.view) { sendJson(res,403,{ok:false,message:"该账号没有查看店铺日报的权限。"});return; }
+      const writing=req.method==="POST";
+      try {
+        if(writing)req.setEncoding("utf8");
+        const input=writing?await parseRequestBody(req, 8192):Object.fromEntries(url.searchParams);
+        const context=await shopDailyContext(auth, {scopeOnly:true, dateFrom:qualityAddDays(new Date(Date.now()+28800000).toISOString().slice(0,10),-127), dateTo:new Date(Date.now()+28800000).toISOString().slice(0,10)});
+        const result=await serveReviews({store:tikTokReviews,context,permissions,actor:auth.user.id,input,writing,
+          log:(shopKey,start,end,productId)=>appendActionLog(auth,"填写 TikTok 商品核对意见","tiktok_link_review",shopKey,{start,end,productId})});
+        sendJson(res,200,result);
+      } catch(error) {
+        if (!error.reviewCode) throw error;
+        sendJson(res,error.reviewCode,{ok:false,message:error.message});
+      }
+      return;
+    }
+
     if (url.pathname === "/api/shop-daily-report" && req.method === "GET") {
       const auth = getAuth(req);
       if (!shopDailyPermissions(auth).view) {
@@ -15828,6 +15857,22 @@ async function handleRequest(req, res) {
           }
           beat.managed = collectorWatch.primaryNodeId === node.id;
           sendJson(res, 200, { ok: true, ...beat, quality: collectorQuality.nodeSettings(), miaoshou: miaoshouRuleSchedule.report(node.id, body?.miaoshou), miaoshouReviewSync: miaoshouReviewSync.assigned(node.id), update: collectorReleases.targetFor(node, collectorCenter.listNodes()) });
+          return;
+        }
+        if (url.pathname === "/api/collector/agent/tiktok-links" && req.method === "POST") {
+          try {
+            req.setEncoding("utf8");
+            const input=await parseRequestBody(req, 16*1024*1024);
+            const context=await shopDailyContext(directAuth,{scopeOnly:true});
+            const report=prepareReview(input,{node,directory:context.shops,master:miaoshouAutomation.shopDirectoryContext().shops||[],
+              pins:shopDailyReportStore.tikTokPins(),secret:sessionSecret});
+            const receipt=await tikTokReviews.save(report);
+            sendJson(res,200,{ok:true,...receipt});
+          } catch(error) {
+            const status=error.code==="STORE_MAPPING_REQUIRED"?409:error.reviewCode||error.statusCode;
+            if(!status)throw error;
+            sendJson(res,status,{ok:false,message:error.message});
+          }
           return;
         }
         if (url.pathname === "/api/collector/agent/tiktok-order-proof" && req.method === "POST") {

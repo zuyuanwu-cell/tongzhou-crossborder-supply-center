@@ -75,6 +75,17 @@ export function mergeTikTokPins(pins, proofs) {
   return result;
 }
 
+// Link reviews share daily seller proof, but have their own data and lifecycle.
+export function checkTikTokReviewProof({ node, proof, directory, master, pins, secret, now = Date.now() }) {
+  if (!node || !proof || proof.nodeId !== node.id || !Number.isSafeInteger(proof.issuedAt) ||
+      proof.issuedAt > now || now - proof.issuedAt > 7 * 86400000 ||
+      typeof proof.signature !== "string" || !/^[a-f0-9]{64}$/.test(proof.signature) ||
+      !timingSafeEqual(Buffer.from(proof.signature), Buffer.from(sign(secret, proof)))) fail("店铺订单核验凭据无效或已过期。");
+  checkStore(node, proof.storeId, proof.site);
+  checkDirectory(proof, directory, master);
+  mergeTikTokPins(pins, [proof]);
+}
+
 export function validateTikTokUpload({ node, rows, raw, directory, master, pins, secret, countryKey, now = Date.now() }) {
   const proofs = [];
   for (const row of rows) {
