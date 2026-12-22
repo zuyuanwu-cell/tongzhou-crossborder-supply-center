@@ -128,6 +128,7 @@ import { miaoshouBusinessDate, normalizeMiaoshouRevenueBasis, MIAOSHOU_REVENUE_B
 import { formatDailyRow, buildShopDailyReport, normalizeShopFeeRule, parseShopDailyImport, prepareShopDailyMetrics, validateShopFeeRule, METRIC_FIELDS as SHOP_DAILY_METRIC_FIELDS } from "./shop-daily-report.js";
 import { buildShopDailyCoverage, dateTime as shopDailyDateTime, selectShopDailyRecollect } from "./shop-daily-coverage.js";
 import { createReviewStore as createTikTokReviewStore, prepareReview, serveReviews, validDate as validTikTokDate } from "./tiktok-link-reviews.js";
+import { currentTikTok,joinTikTok } from "./tiktok-daily-join.js";
 import { sendTikTokReviewPage } from "./tiktok-review-page.js";
 import { verifyTikTokOrders, validateTikTokUpload } from "./tiktok-order-proof.js";
 import { loadShopeeBindings } from "./shopee-bindings.js";
@@ -558,7 +559,7 @@ const performanceExchangeRateSync = createExchangeRateSyncService({
   endpoint: performanceFxEndpoint,
   intervalMs: performanceFxSyncIntervalMs,
   backfillDays: performanceFxBackfillDays,
-  configuredCurrencies: performanceFxConfiguredCurrencies,
+  configuredCurrencies: [...performanceFxConfiguredCurrencies, "USD"],
 });
 const miaoshouAutomation = await initMiaoshouAutomation({ cacheDir, dbPath: miaoshouTaskDbPath });
 const miaoshouOrderAliasMatcher = createMiaoshouOrderAliasMatcher({
@@ -7236,6 +7237,7 @@ function phaseTimer(timing) {
 // the same calculations. Read permissions and resolve the shop scope on every request.
 const dailyReads = { hits: 0, joined: 0, builds: 0 };
 const dailySnapshots = new Map();
+let tkProductRevision=0;
 const dailyPending = new Map();
 const dailyEpoch = randomBytes(12).toString("hex");
 const dailySnapshotRowLimit = 30000;
@@ -7250,7 +7252,7 @@ async function buildShopDailyReportResponse(params = {}, auth = directAuth, timi
   const { materialization, scopesWithShops } = prepared;
   const revision = shopDailyReportStore.revision;
   const reportVersion = createHash("sha256").update(JSON.stringify([
-    dailyEpoch, revision, materialization.dataVersion, materialization.targetDataVersion, !!materialization.stale,
+    dailyEpoch, revision, tkProductRevision, materialization.dataVersion, materialization.targetDataVersion, !!materialization.stale,
     auth.user?.id, permissions, scopesWithShops, range, params.shopKey, params.projectGroup,
     params.country, params.platform, params.salesChannel,
   ])).digest("hex");
@@ -7293,7 +7295,9 @@ async function buildShopDailyReportResponse(params = {}, auth = directAuth, timi
     const start = (page - 1) * pageSize;
     // Keep indexes local to the authorized snapshot. Never cache formatted fields.
     let matching = rows;
-    if (params.detailShop) {
+    if (params.status==="verified") {
+      matching=rows.filter(row=>row.tkVerified&&(!params.detailShop||row.shopKey===params.detailShop));
+    } else if (params.detailShop) {
       snapshot.byShop ??= indexDailyRows(rows, "shopKey");
       matching = snapshot.byShop.get(params.detailShop) || [];
       if (params.status) matching = matching.filter(row => row.dataStatus === params.status);
@@ -7356,14 +7360,33 @@ async function calculateDailySnapshot(params, auth, t, permissions, range, prepa
   const context = await t.timeAsync("context", () => shopDailyContext(auth, { ...range, reviewOrders }, prepared));
   // 店铺授权由后端统一强制执行；独立导入但未分配的店铺也不能绕过授权范围。
   const visible = (row) => dailyRecordVisible(context, row);
-  const metrics = shopDailyReportStore.listMetrics(range).filter(visible);
+  let metrics = shopDailyReportStore.listMetrics(range).filter(visible);
+  let trials=[];
+  if(!params.platform||/^(tiktok( shop)?|tt|tk|tokopedia)$/i.test(params.platform)){
+    const keys=[...new Set(metrics.filter(m=>currentTikTok(m)&&(!params.shopKey||m.shopKey===params.shopKey)).map(m=>m.shopKey))];
+    if(keys.length){
+      try{
+        const facts=await t.timeAsync("tikTokDays",()=>tikTokReviews.dailyFacts(keys,range));
+        const warehouse=await inventoryLedgerStore.readOrders({sku:"KONGBAO-001",from:range.dateFrom});
+        const joined=joinTikTok({metrics,shops:context.shops,facts:facts.filter(visible),warehouse,
+          lookup:ids=>performanceAnalyticsStore.findMiaoshouOrdersByPlatformOrderSns(ids),
+          registered:shopDailyReportStore.listReviewOrders({}).filter(r=>r.shopKey.includes("|tiktok|")),channel:params.salesChannel});
+        metrics=joined.metrics;
+        trials=joined.trials.filter(visible);
+      } catch(error) {
+        // Keep all formal shop data available and withhold profit on join failure.
+        console.warn("[tiktok-daily] 同步明细暂不可用",error.code||error.name);
+        metrics=metrics.map(m=>currentTikTok(m)?{...m,joinUnavailable:true}:m);
+      }
+    }
+  }
   const scopedReviews = reviewOrders.filter(visible);
   const report = t.time("build", () => buildShopDailyReport({
     deferDetails: true,
     shops: context.shops,
     systemDaily: context.systemDaily,
     metrics,
-    reviewOrders: scopedReviews,
+    reviewOrders: [...scopedReviews,...trials],
     reviewOrderLookup: context.orderLookup,
     rules: shopDailyReportStore.getFeeRules(),
     exchangeRates: context.exchangeRates,
@@ -7397,6 +7420,8 @@ async function calculateDailySnapshot(params, auth, t, permissions, range, prepa
     totals: projectShopDailyRow(report.totals, permissions),
     incompleteTotals: projectShopDailyRow(report.incompleteTotals, permissions),
     shops: (permissions.revenue ? report.shops : [...report.shops].sort(shopOrder)).map((row) => projectShopDailyRow(row, permissions)),
+    verifiedShops: (permissions.revenue?report.verifiedShops:[...report.verifiedShops].sort(shopOrder)).map(row=>projectShopDailyRow(row,permissions)),
+    verifiedRowCount: report.verifiedRowCount,
     incompleteShops: report.incompleteShops.map((row) => projectShopDailyRow(row, permissions)),
     rowCount: report.rows.length,
     completeRowCount: report.quality.completeRows,
@@ -15870,6 +15895,7 @@ async function handleRequest(req, res) {
             const report=prepareReview(input,{node,directory:context.shops,master:miaoshouAutomation.shopDirectoryContext().shops||[],
               pins:shopDailyReportStore.tikTokPins(),secret:sessionSecret});
             const receipt=await tikTokReviews.save(report);
+            if(receipt.written)tkProductRevision++;
             sendJson(res,200,{ok:true,...receipt});
           } catch(error) {
             const status=error.code==="STORE_MAPPING_REQUIRED"?409:error.reviewCode||error.statusCode;

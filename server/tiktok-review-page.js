@@ -25,7 +25,17 @@ function boot(){
       document.body.classList.add("embedded");
     }
     $("dates").hidden=false;$("range").hidden=true;
-    $("day").max=yesterday;$("day").value=yesterday;
+    const query=new URLSearchParams(location.search);
+    const day=query.get("day");
+    $("day").max=yesterday;$("day").value=day&&/^20\d\d-\d\d-\d\d$/.test(day)&&day<=yesterday?day:yesterday;
+    if(!$("day").value)$("day").value=yesterday;
+    active=query.get("shopKey")||"";
+    $("backDaily").hidden=false;
+    $("backDaily").onclick=()=>{
+      const q=new URLSearchParams({platform:"tiktok",day:$("day").value,shopKey:active});
+      if(window.self===window.top)location.href="/#shop-daily?"+q;
+      else window.parent.location.hash="#shop-daily?"+q;
+    };
     const change=n=>{
       const day=shift($("day").value||yesterday,n);
       $("day").value=day>yesterday?yesterday:day;refresh();
@@ -80,6 +90,9 @@ function boot(){
       if(p?.summary.issues.length)add(small,"span","  有提示","pending");
       add(b,"b",s.alias||s.name);if(s.alias&&s.name!==s.alias)add(b,"span",s.name);
       b.onclick=()=>select(s,p);
+    }
+    if(daily&&active&&!list.shops.some(s=>s.key===active)){
+      stamp++;clear();$("empty").textContent="找不到对应的授权店铺，请从左侧选择。";return;
     }
     const selected=shops.find(x=>x.key===active&&(daily||lookup.has(x.key)))||shops.find(x=>lookup.get(x.key)?.overview?.orderCount!=null&&!lookup.get(x.key).summary.noProducts)||shops[0];
     if(selected)select(selected,lookup.get(selected.key));else{stamp++;clear();$("empty").textContent="没有符合条件的店铺。"}
@@ -172,7 +185,7 @@ function boot(){
     if(!rows.length)add(add($("body"),"tr"),"td",mode==="tp"&&!a.channels.products?"Tokopedia 明细待补":mode==="ads"&&a.costTotal==null?"广告待补":"暂无对应记录").colSpan=cols[mode].length+2;
     $("grid").scrollTo(0,0);
     $("help").textContent=(dual?"印尼按渠道区分。Toko 表示 Tokopedia，浏览量与 TikTok 点击分开统计。访客不相加。":"商品单量可能跨商品重复。")+
-      " 横线表示未取得数据。平台原数未扣测评，广告不重复分配。按店铺当地日期统计。"+(c&&a.gap?" 广告账户总额与明细相差 "+fmt(a.gap)+" "+a.adCurrency+"。":"");
+      " 横线表示未取得数据。商品页展示平台原数，测评扣减及利润见店铺日报。按店铺当地日期统计。"+(c&&a.gap?" 广告账户总额与明细相差 "+fmt(a.gap)+" "+a.adCurrency+"。":"");
   }
   $("post").onclick=async()=>{
     const c=$("comment").value.trim();if(!c||!editing)return;
@@ -214,7 +227,7 @@ td:first-child,th:first-child{text-align:left;position:sticky;left:0;box-shadow:
 </style><main><header><div><a href="/" target="_blank" rel="noopener">同舟供应链中台</a>　/　经营分析<h1>TikTok 商品核对</h1></div>
 <div class="tools"><select id="site" aria-label="站点"><option value="">全部站点</option><option value="ID">印尼</option><option value="MY">马来西亚</option><option value="VN">越南</option></select>
 <div id="dates" class="tools" hidden><button id="prev" aria-label="前一天">‹</button><input id="day" aria-label="日报日期" type="date"><button id="next" aria-label="后一天">›</button></div>
-<select id="range" aria-label="统计时段"></select><button id="refresh">刷新</button><a href="/" target="_blank" rel="noopener">登录中台 ↗</a></div></header>
+<select id="range" aria-label="统计时段"></select><button id="backDaily" hidden>查看店铺日报</button><button id="refresh">刷新</button><a href="/" target="_blank" rel="noopener">登录中台 ↗</a></div></header>
 <div id="alert" role="status" hidden></div><div class="workspace"><aside><div class="line"><b>授权店铺</b><span id="progress"></span></div><input type="search" id="findShop" placeholder="搜索店铺或运营别名"><div id="shops"></div></aside>
 <article><div id="empty">正在读取…</div><div id="detail" hidden><h2 id="store"></h2><div id="sub"></div>
 <div id="cards"></div><div class="toolbar"><nav id="tabs"></nav><div class="tools"><input type="search" id="query" placeholder="搜索商品编号或名称"><label><input id="only" type="checkbox"><span id="filterText">只看有订单</span></label><b id="n"></b></div></div>

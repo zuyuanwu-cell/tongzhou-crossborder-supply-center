@@ -272,6 +272,23 @@ function mergeChannelMetrics(rows = []) {
 
 function addSums(target, row) {
   for (const key of Object.keys(target)) target[key] += number(row[key]);
+  if(row.tkVerified){
+    for(const key of ["ttOrders","tokoOrders","ttSalesCny","tokoSalesCny","adAccountUsd","autoTrialCount","ttTrafficOrders"]){
+      if(!(key in target))target[key]=number(row[key]);
+    }
+    target.tkDays=(target.tkDays||0)+1;
+    if(row.productClicks!=null)target.tkClickDays=(target.tkClickDays||0)+1;
+    if(row.addToCart!=null)target.tkCartDays=(target.tkCartDays||0)+1;
+    if(row.tokoOrders!=null)target.tokoDays=(target.tokoDays||0)+1;
+    if(row.ttOrders!=null)target.ttDays=(target.ttDays||0)+1;
+    if(row.adAccountUsd!=null)target.adAccountDays=(target.adAccountDays||0)+1;
+    if(row.productCostCny==null)target.unknownCostDays=(target.unknownCostDays||0)+1;
+    if(row.reviewReceivedCny==null)target.unknownReceiptDays=(target.unknownReceiptDays||0)+1;
+    if(row.adTotalCny==null)target.unknownAdDays=(target.unknownAdDays||0)+1;
+    if(row.profitCny==null)target.unknownProfitDays=(target.unknownProfitDays||0)+1;
+    if(row.visitors==null)target.unknownVisitDays=(target.unknownVisitDays||0)+1;
+    if(row.impressions==null)target.unknownImpressionDays=(target.unknownImpressionDays||0)+1;
+  }
   target.days += 1;
   if (row.adOnsiteLocal !== null) target.adOnsiteKnownDays += 1;
   if (row.adOffsiteLocal !== null) target.adOffsiteKnownDays += 1;
@@ -297,7 +314,8 @@ function withRatios(sums, { singleCurrency = true } = {}) {
   const { shopeeDays, shopeeClickDays, shopeeCancellationDays, unverifiedOrderDays, shopeeImpressions, shopeeOrders,
     adOnsiteKnownDays, adOffsiteKnownDays, ...result } = sums;
   const hasShopee = shopeeDays > 0;
-  result.productClicks = hasShopee && shopeeClickDays === shopeeDays ? sums.productClicks : null;
+  const tkOnly=sums.tkDays>0&&sums.tkDays===sums.days;
+  result.productClicks = (tkOnly&&sums.tkClickDays===sums.days)||(hasShopee&&shopeeDays===sums.days&&shopeeClickDays===shopeeDays) ? sums.productClicks : null;
   result.cancelledOrderCount = hasShopee && shopeeCancellationDays === shopeeDays ? sums.cancelledOrderCount : null;
   result.realOrders = unverifiedOrderDays ? null : sums.realOrders;
   for (const key of Object.keys(result)) {
@@ -313,7 +331,7 @@ function withRatios(sums, { singleCurrency = true } = {}) {
   result.cancellationRate = result.cancelledOrderCount === null ? null : ratio(result.cancelledOrderCount, shopeeOrders);
   result.roi = ratio(sums.realSalesCny, sums.adTotalCny);
   result.costPerVisitorCny = ratio(sums.adOnsiteCny, sums.visitors);
-  result.visitRate = hasShopee
+  result.visitRate = tkOnly ? (result.productClicks==null?null:ratio(result.productClicks,sums.impressions)) : hasShopee
     ? (shopeeDays === sums.days && result.productClicks !== null ? ratio(result.productClicks, shopeeImpressions) : null)
     : ratio(sums.visitors, sums.impressions);
   result.addToCartRate = ratio(sums.addToCart, sums.visitors);
@@ -321,6 +339,27 @@ function withRatios(sums, { singleCurrency = true } = {}) {
   result.aovCny = result.realOrders === null ? null : ratio(sums.realSalesCny, result.realOrders);
   result.aovLocal = singleCurrency && result.realOrders !== null ? ratio(sums.realSalesLocal, result.realOrders) : null;
   result.profitMargin = ratio(sums.profitCny, sums.realSalesCny);
+  if(sums.tkDays){
+    if(!sums.adAccountDays)result.adAccountUsd=null;
+    if(!sums.tokoDays){result.tokoOrders=null;result.tokoSalesCny=null}
+    if(!sums.ttDays){result.ttOrders=null;result.ttSalesCny=null}
+    if(sums.tkCartDays!==sums.tkDays){result.addToCart=null;result.addToCartRate=null}
+    if(sums.unknownVisitDays){result.visitors=null;result.conversionRate=null;result.costPerVisitorCny=null;result.addToCartRate=null}
+    if(sums.unknownImpressionDays){result.impressions=null;result.visitRate=null}
+    if(sums.unknownCostDays){result.productCostCny=null;result.operationFeeCny=null}
+    if(sums.unknownReceiptDays){
+      for(const k of ["reviewReceivedLocal","reviewReceivedCny","reviewCostCny","reviewLossCny"])result[k]=null;
+    }
+    if(tkOnly)result.profitCny=round(Number(sums.profitCny.toFixed(8)));
+    if(sums.unknownProfitDays){result.profitCny=null;result.profitMargin=null;result.platformFeeCny=null}
+    if(sums.unknownAdDays){
+      for(const key of ["adTotalCny","adOnsiteLocal","adOnsiteCny","adNetLocal","roi","costPerVisitorCny"])result[key]=null;
+    }
+    if(tkOnly){
+      if(!adOffsiteKnownDays)result.adOffsiteCny=null;
+      result.conversionRate=result.visitors!==null&&sums.ttDays===sums.days?ratio(sums.ttTrafficOrders,result.visitors):null;
+    }
+  }
   if (!singleCurrency) {
     result.payLocal = null;
     result.realSalesLocal = null;
@@ -364,7 +403,7 @@ export function formatDailyRow(row) {
     realSalesLocal: row.realSalesLocal === null ? null : round(row.realSalesLocal, 0),
     aovLocal: row.realSalesLocal === null ? null : ratios.aovLocal,
     reviewAmountLocal: round(row.reviewAmountLocal, 0),
-    reviewReceivedLocal: round(row.reviewReceivedLocal, 0),
+    reviewReceivedLocal: row.reviewReceivedLocal===null?null:round(row.reviewReceivedLocal, 0),
   };
 }
 
@@ -491,6 +530,11 @@ export function buildShopDailyReport({
       shopRules.set(entry.shopKey, rule);
     }
     const metric = mergeChannelMetrics(matchingMetrics);
+    const tk=metric.tk, tokoOnly=!!tk&&salesChannelFilter==="TOKOPEDIA";
+    const isTk=normalizedPlatform(shop.platform)==="tiktok";
+    const splitCost=!!tk&&(tokoOnly||(salesChannelFilter==="TIKTOK_SHOP"&&tk.id&&(!tk.toko||tk.toko.orders>0||tk.toko.gmv>0)));
+    // Both channels are shop revenue. Traffic and content have different definitions.
+    if(tk&&!tokoOnly)metric.visitors=tk.ttVisitors;
     const system = entry.system || {};
     const currency = text(metric.currency).toUpperCase() || text(system.currency).toUpperCase() || currencyForCountry(shop.country) || "CNY";
     const rateToCny = rule.fixedLocalPerCny > 0 ? 1 / rule.fixedLocalPerCny : marketRateToCny(rateLookup, currency, entry.date);
@@ -501,6 +545,15 @@ export function buildShopDailyReport({
       return numeric === null || rateToCny <= 0 ? null : numeric * rateToCny;
     };
     const flags = [];
+    if(metric.joinUnavailable)flags.push("tk_data_missing");
+    if(isTk&&metric.definitionVersion==="tiktok-daily-v1"&&entry.date>="2026-12-07"&&entry.date<="2026-12-09")flags.push("tk_legacy");
+    if(tk){
+      if(tk.id&&!tk.toko)flags.push("tk_channel_missing");
+      if(splitCost)flags.push("tk_channel_cost");
+      if(tk.discrepancy)flags.push("tk_total_conflict");
+      if(!tokoOnly&&tk.gap)flags.push("tk_ad_gap");
+      if(!tokoOnly&&tk.adZone&&tk.adZone!==(shop.shopKey.startsWith("MY|")?"+08:00":"+07:00"))flags.push("tk_ad_zone");
+    }
     const sourceMissingModules = Array.isArray(metric.missingModules) ? metric.missingModules : [];
     if (text(metric.dataStatus).toUpperCase() === "PARTIAL" || sourceMissingModules.length) flags.push("source_partial");
     if (rateToCny <= 0) {
@@ -541,9 +594,10 @@ export function buildShopDailyReport({
     let reviewReceivedLocal = 0;
     let reviewCount = 0;
     let reviewSource = "none";
-    if (entry.reviews.length) {
+    const appliedReviews=splitCost?[]:entry.reviews;
+    if (appliedReviews.length) {
       reviewSource = "registry";
-      for (const review of entry.reviews) {
+      for (const review of appliedReviews) {
         const lookup = reviewOrderLookup[text(review.orderNo)];
         let amount = nullableNumber(review.amount);
         if (amount === null && lookup && text(lookup.currency).toUpperCase() === currency) amount = number(lookup.amount);
@@ -578,6 +632,7 @@ export function buildShopDailyReport({
         quality.reviewOrdersWithoutReceived += 1;
       }
     }
+    if(tk&&(reviewCount>orderCount||reviewAmountLocal>payLocal))flags.push("tk_review_conflict");
     const reviewAmountCny = toCny(reviewAmountLocal);
     const reviewReceivedCny = toCny(reviewReceivedLocal);
     const reviewLossCny = reviewAmountCny - reviewReceivedCny;
@@ -599,7 +654,13 @@ export function buildShopDailyReport({
     const realOrders = isShopee && cancelledOrderCount === null ? null : feeOrderCount;
 
     // 推广费：外币，含税换算人民币。
-    const adOnsiteLocal = nullableNumber(metric.adOnsite);
+    const accountCost=tk&&!tokoOnly?nullableNumber(tk.cost):null;
+    const adFx=accountCost===null?0:tk.adCurrency===currency?rateToCny:
+      (tk.adCurrency==="CNY"?1:(rateLookup.get(tk.adCurrency)||[]).filter(x=>x.effectiveDate<=entry.date).at(-1)?.rateToCny||0);
+    const adCny=adFx>0?accountCost*adFx:null;
+    if(tk&&!tokoOnly&&accountCost!==null&&!adFx)flags.push("tk_fx_missing");
+    const adOnsiteLocal = adCny!==null&&rateToCny>0 ? adCny/rateToCny : nullableNumber(metric.adOnsite);
+    if(tk&&!tokoOnly&&adOnsiteLocal===null)flags.push("tk_ads_missing");
     const adOffsiteLocal = nullableNumber(metric.adOffsite);
     if (adOnsiteLocal === null && adOffsiteLocal === null) {
       flags.push("missing_ad");
@@ -617,13 +678,15 @@ export function buildShopDailyReport({
     const impressions = isShopee && !validTrafficCount(rawImpressions) ? null : rawImpressions;
     const visitors = nullableNumber(metric.visitors);
     const clickValue = nullableNumber(metric.productClicks);
-    const productClicks = isShopee && validTrafficCount(clickValue) ? clickValue : null;
+    const productClicks = (isShopee||tk&&!tokoOnly) && validTrafficCount(clickValue) ? clickValue : null;
     const addToCart = nullableNumber(metric.addToCart);
-    if (impressions === null || visitors === null || addToCart === null) {
+    if (!tokoOnly&&(impressions === null || visitors === null || addToCart === null || (tk&&productClicks===null))) {
       flags.push("missing_traffic");
       quality.rowsWithoutTraffic += 1;
     }
     if (shop.standalone) flags.push("missing_system_orders");
+    if(tk&&!splitCost&&orderCount>0&&((rule.useSystemProductCost&&metric.productCostCny==null&&!(system.productCostCny>0))||
+      (rule.useSystemOperationFee&&metric.operationFeeCny==null&&system.packagingFeeCny==null)))flags.push("tk_cost_missing");
 
     // 广告费为空可能代表当天确实没有投放，只提示、不阻断完整性。
     // 其余关键原始数据缺失会让成交、流量、测评或利润口径失真，必须从经营合计中隔离。
@@ -635,7 +698,8 @@ export function buildShopDailyReport({
       "review_amount_missing",
       "review_received_missing",
       "missing_system_orders",
-      "source_partial",
+      "source_partial","tk_ads_missing","tk_fx_missing","tk_channel_missing","tk_data_missing","tk_cost_missing",
+      "tk_channel_cost","tk_total_conflict","tk_review_conflict","tk_legacy",
     ].includes(flag)))];
     const dataStatus = incompleteReasons.length ? "incomplete" : "complete";
     quality[dataStatus === "complete" ? "completeRows" : "incompleteRows"] += 1;
@@ -729,7 +793,7 @@ export function buildShopDailyReport({
       sources: {
         revenue: paySource,
         traffic: visitors !== null ? fieldSource(metric, "visitors") : impressions !== null ? fieldSource(metric, "impressions") : "none",
-        ad: adOnsiteLocal !== null ? fieldSource(metric, "adOnsite") : adOffsiteLocal !== null ? fieldSource(metric, "adOffsite") : "none",
+        ad: adCny!==null?"ziniao":adOnsiteLocal !== null ? fieldSource(metric, "adOnsite") : adOffsiteLocal !== null ? fieldSource(metric, "adOffsite") : "none",
         review: reviewSource,
         productCost: productCostSource,
         operationFee: operationFeeSource,
@@ -741,6 +805,24 @@ export function buildShopDailyReport({
       updatedAt: text(metric.updatedAt),
       updatedBy: text(metric.updatedBy),
     };
+    if(tk||metric.joinUnavailable){
+      const hasAd=adOnsiteLocal!==null&&!tokoOnly&&rateToCny>0;
+      Object.assign(row,{
+        tkVerified:true,ttOrders:tokoOnly?null:metric.tk?.ttOrders??metricOrders,
+        ttSalesCny:tokoOnly?null:nullableToCny(tk?.ttPay??metricPay),
+        tokoOrders:salesChannelFilter==="TIKTOK_SHOP"?null:tk?.toko?.orders??null,tokoSalesCny:salesChannelFilter==="TIKTOK_SHOP"?null:nullableToCny(tk?.toko?.gmv),
+        ttTrafficOrders:tokoOnly?null:Math.max(0,(tk?.ttOrders??metricOrders)-reviewCount),
+        autoTrialCount:appliedReviews.filter(x=>x.autoTrial).length,
+        impressions,visitors,addToCart,
+        adAccountUsd:tk?.adCurrency==="USD"?accountCost:null,
+        adsCostCny:adCny,adsGrossRevenueCny:adFx&&tk?.adRevenue!=null?tk.adRevenue*adFx:null,
+        adTotalCny:hasAd?adTotalCny:null,adOnsiteCny:hasAd?adOnsiteCny:null,
+        profitCny:incompleteReasons.length?null:profitCny,platformFeeCny:incompleteReasons.length?null:platformFeeCny,
+        sourceDataStatus:incompleteReasons.length?"PARTIAL":"COMPLETE",
+      });
+      if(splitCost||flags.includes("tk_cost_missing")){row.productCostCny=null;row.operationFeeCny=null}
+      if(flags.includes("review_received_missing")){row.reviewReceivedLocal=null;row.reviewReceivedCny=null;row.reviewCostCny=null;row.reviewLossCny=null}
+    }
     rows.push(row);
   }
 
@@ -780,7 +862,10 @@ export function buildShopDailyReport({
 
   // Summary requests do not need thousands of individual margin and ROI calculations.
   const publicRows = deferDetails ? rows : rows.map(formatDailyRow);
-  const tiktokRows = publicRows.filter(row => normalizedPlatform(row.platform) === "tiktok");
+  const observed=rows.filter(row=>row.tkVerified);
+  const verified=summarize(observed,"verified");
+  const tiktokRows = publicRows.filter(row => row.tkVerified || (normalizedPlatform(row.platform) === "tiktok" &&
+    !row.flags.includes("tk_legacy") && !row.flags.includes("missing_platform_orders") && !row.flags.includes("missing_platform_revenue")));
   const sumTikTok = (field) => {
     // The public daily rows round these two fields before the TikTok rollup.
     const roundDaily = deferDetails && (field === "payCny" || field === "orderCount");
@@ -800,6 +885,9 @@ export function buildShopDailyReport({
   const adsGrossRevenueCny = sumTikTok("adsGrossRevenueCny");
   const tiktok = {
     available: tiktokRows.length > 0,
+    coverage:{days:observed.length,ttOrders:sumTikTok("ttOrders"),tokoOrders:sumTikTok("tokoOrders"),
+      tokoDays:observed.filter(x=>x.tokoOrders!=null).length,idDays:observed.filter(x=>x.shopKey.startsWith("ID|")).length,
+      adDays:observed.filter(x=>x.adsCostCny!=null).length,trials:sumTikTok("autoTrialCount")},
     channels: [...new Set(tiktokRows.flatMap((row) => row.salesChannels?.length ? row.salesChannels : [row.salesChannel]).filter(Boolean))],
     dataStatus: tiktokRows.length && tiktokRows.every((row) => row.sourceDataStatus === "COMPLETE" && !row.missingModules?.length) ? "COMPLETE" : "PARTIAL",
     missingModules: [...new Set(tiktokRows.flatMap((row) => row.missingModules || []))],
@@ -836,6 +924,10 @@ export function buildShopDailyReport({
         return { ...rest, incompleteDays: incomplete.shopSummaries.get(summary.shopKey)?.sums.days || 0, ...withRatios(sums, { singleCurrency: true }) };
       })
       .sort((left, right) => right.realSalesCny - left.realSalesCny || left.shopName.localeCompare(right.shopName, "zh-CN")),
+    verifiedRowCount:observed.length,
+    verifiedShops:[...verified.shopSummaries.values()].map(({sums,...summary})=>({
+      ...summary,incompleteDays:incomplete.shopSummaries.get(summary.shopKey)?.sums.days||0,...withRatios(sums)
+    })).sort((a,b)=>a.shopName.localeCompare(b.shopName,"zh-CN")),
     incompleteShops: [...incomplete.shopSummaries.values()]
       .map((summary) => {
         const { sums, ...rest } = summary;

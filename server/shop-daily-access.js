@@ -24,13 +24,13 @@ export function shopDailyPermissions(authOrUser) {
 }
 
 const REVENUE_FIELDS = [
-  "payLocal", "payCny", "realSalesLocal", "realSalesCny", "aovCny", "aovLocal",
+  "ttSalesCny", "tokoSalesCny", "payLocal", "payCny", "realSalesLocal", "realSalesCny", "aovCny", "aovLocal",
   "systemSalesCny", "reviewAmountLocal", "reviewReceivedLocal", "reviewAmountCny", "reviewReceivedCny",
   "sellerGmvCny", "affiliateGmvCny", "productCardGmvCny", "videoGmvCny", "liveGmvCny", "unattributedGmvCny",
   "adsGrossRevenueCny", "refundAmountCny", "cancelAmountCny", "localPerCny",
 ];
 const COST_FIELDS = [
-  "productCostCny", "operationFeeCny", "platformFeeCny", "reviewCostCny", "reviewLossCny",
+  "adAccountUsd", "adAccountDays", "productCostCny", "operationFeeCny", "platformFeeCny", "reviewCostCny", "reviewLossCny",
   "adOnsiteLocal", "adOffsiteLocal", "adOnsiteCny", "adOffsiteCny", "adTotalCny", "adsCostCny", "costPerVisitorCny",
   "adRebateLocal", "adRebateCny", "adNetLocal", "adRebateEligibleDays", "adRebateKnownDays",
   "ruleId", "ruleMode", "rateSource",
@@ -41,15 +41,19 @@ export function projectShopDailyRow(row, permissions) {
   if (!permissions.revenue) for (const field of REVENUE_FIELDS) delete next[field];
   if (!permissions.cost) for (const field of COST_FIELDS) delete next[field];
   if (!permissions.revenue || !permissions.cost) delete next.roi;
+  if (!permissions.cost) {
+    if(next.flags)next.flags=next.flags.filter(k=>!["tk_ad_zone","tk_ad_gap"].includes(k));
+    if(next.flagCounts){next.flagCounts={...next.flagCounts};delete next.flagCounts.tk_ad_zone;delete next.flagCounts.tk_ad_gap}
+  }
   if (!permissions.profit) delete next.profitCny;
   if (!permissions.profit || !permissions.revenue) delete next.profitMargin;
   return next;
 }
 
-export function projectShopDailyTikTok({ available, channels, dataStatus, missingModules, business, source, content, ads }, permissions) {
+export function projectShopDailyTikTok({ available, channels, dataStatus, missingModules, business, source, content, ads, coverage }, permissions) {
   const { gmvCny, refundCny, cancelCny, ...counts } = business;
   return {
-    available, channels, dataStatus, missingModules,
+    available, channels, dataStatus, missingModules, coverage:coverage?{...coverage,adDays:permissions.cost?coverage.adDays:undefined}:undefined,
     business: permissions.revenue ? business : counts,
     source: permissions.revenue ? source : {},
     content: permissions.revenue ? content : {},

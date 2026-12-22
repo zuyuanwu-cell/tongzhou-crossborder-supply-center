@@ -1,4 +1,5 @@
 import pg from "pg";
+import {readDailyFacts} from "./tiktok-daily-join.js";
 import { checkTikTokReviewProof } from "./tiktok-order-proof.js";
 const codes={ID:"IDR",VN:"VND",MY:"MYR"};
 const counts=["orders","skuOrders","units","impressions","uniqueImpressions","clicks","uniqueClicks","cart","cartUsers","refundedUnits"];
@@ -181,7 +182,7 @@ export function createReviewStore(url){
       [key,start,end,productId,actor,comment.trim(),JSON.stringify([{id:productId}])]);
     if(!result.rowCount)err("未找到对应商品",404);
   }
-  return {save,list,detail,note,close:()=>pool?.end()};
+  return {save,list,detail,note,dailyFacts:(keys,range)=>readDailyFacts(db(),keys,range),close:()=>pool?.end()};
 }
 
 export function periodVisible(context,key,start,end){
