@@ -57,6 +57,8 @@ import { configuredCorsOrigin, corsHeaders, encodeJsonResponseAsync } from "./ht
 import { createMovementRiskCache } from "./movement-risk-cache.js";
 import { createRequestTiming } from "./request-timing.js";
 import { initLoginAuditStore } from "./login-audit-db.js";
+import { openAccessAudit } from "./access-audit-store.js";
+import { browserActivity, observeAccess, recordResponseMeta } from "./access-audit.js";
 import { drainStores, storageStatus, storageUrl } from "./storage-projection.js";
 import { flushAllPersistSchedulers, persistSchedulerStatus, setPersistBlockReporter } from "./sqljs-persist-scheduler.js";
 import { buildStockupPayload } from "./stockup-center.js";
@@ -677,6 +679,10 @@ const loginAudit = await initLoginAuditStore(resolve(cacheDir, "login-audit.sqli
   legacyEntries: cachedActionLog.entries,
   retentionQuarters: Number(process.env.LOGIN_AUDIT_RETENTION_QUARTERS || 1),
   trustedProxies: process.env.LOGIN_AUDIT_TRUSTED_PROXIES,
+});
+const accessAudit = await openAccessAudit(cacheDir, {
+  trustedProxies: process.env.LOGIN_AUDIT_TRUSTED_PROXIES,
+  retentionQuarters: Number(process.env.LOGIN_AUDIT_RETENTION_QUARTERS || 1),
 });
 const catalogShareStore = await createCatalogShareStore({ path: resolve(cacheDir, "catalog-shares.sqlite"), origin: catalogOrigin, secret: sessionSecret });
 const loginSourceThrottle = createRequestThrottle({ limit: 40, windowMs: 60_000 });
@@ -4227,6 +4233,7 @@ function sendJson(res, status, payload) {
     return;
   }
   res.sendJsonPending = true;
+  try { recordResponseMeta(res, status, payload); } catch { console.error("[access-audit] summary unavailable"); }
   let syncError = null;
   encodeJsonResponseAsync(payload, res.requestAcceptEncoding || "", (error, encoded) => {
     if (error) {
@@ -4327,14 +4334,16 @@ function sessionRevoked(user, session) {
 }
 
 function getAuth(req) {
-  return authenticateSession(bearerToken(req));
+  return authenticateSession(bearerToken(req), sessionSecret, req);
 }
 
-function authenticateSession(token, secret = sessionSecret) {
-  const sessionUser = verifySessionToken(token, secret);
+function authenticateSession(token, secret = sessionSecret, request) {
+  const sessionUser = verifySessionToken(token, secret, { includeLoginEventId: true });
   if (sessionUser) {
     const currentUser = (cachedUsers.users || []).find((user) => user.id === sessionUser.id);
     if (!currentUser || currentUser.status === "disabled" || sessionRevoked(currentUser, sessionUser)) return { role: "guest", user: null };
+    if (request) request.accessIdentity = { username: currentUser.username, displayName: currentUser.displayName,
+      userId: currentUser.id, loginId: sessionUser.loginEventId || "" };
     return { role: currentUser.role, user: publicAccessUser(currentUser) };
   }
   return { role: "guest", user: null };
@@ -10897,6 +10906,17 @@ async function handleRequest(req, res) {
   try {
     res.requestAcceptEncoding = req.headers["accept-encoding"] || "";
     const url = new URL(req.url || "/", `http://${req.headers.host}`);
+    const { clientIp } = loginAudit.requestIp(req);
+    if (observeAccess(req, res, url, accessAudit, clientIp)) {
+      res.setHeader("Cache-Control", "no-store");
+      sendJson(res, 403, { ok: false, code: "ip_blocked", message: "当前 IP 已被限制访问，请联系管理员。" });
+      return;
+    }
+    if (url.pathname === "/api/access-gate" && req.method === "GET") {
+      res.writeHead(204, { "Cache-Control": "no-store" });
+      res.end();
+      return;
+    }
     if (req.method === "OPTIONS" && url.pathname !== MCP_PATH) {
       sendJson(res, 200, { ok: true });
       return;
@@ -13391,6 +13411,42 @@ async function handleRequest(req, res) {
         return;
       }
       sendJson(res, 200, buildQuickNavPayload(cachedQuickNav.categories || []));
+      return;
+    }
+
+    if (url.pathname === "/api/access-audit/event" && req.method === "POST") {
+      const auth = getAuth(req);
+      if (!auth.user) { sendJson(res, 401, { ok: false, message: "请先登录。" }); return; }
+      const activity = browserActivity(await parseRequestBody(req, 2048));
+      accessAudit.append({ ...req.accessIdentity, ...activity, ip: clientIp });
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+    if (url.pathname === "/api/access-audit" || url.pathname === "/api/ip-blocklist") {
+      res.setHeader("Cache-Control", "no-store");
+      const auth = getAuth(req);
+      const canManageBlocks = auth.role === "admin" && hasPermission(auth, "users");
+      if (auth.role !== "admin" || !hasPermission(auth, "action_log") ||
+          (req.method !== "GET" && !canManageBlocks)) {
+        sendJson(res, 403, { ok: false, message: "当前账号无权执行此操作。" });
+        return;
+      }
+      if (url.pathname === "/api/access-audit" && req.method === "GET") {
+        const data = await accessAudit.list(Object.fromEntries(url.searchParams));
+        sendJson(res, 200, { ok: true, ...data, clientIp, canManageBlocks });
+        return;
+      }
+      if (url.pathname === "/api/ip-blocklist" && ["GET", "POST"].includes(req.method)) {
+        if (req.method === "POST") {
+          const body = await parseRequestBody(req, 4096);
+          const ip = await accessAudit.change(body?.action, body, auth.user, clientIp);
+          appendActionLog(auth, body.action === "add" ? "封禁 IP" : "解除 IP 封禁", "ip_blocklist", ip,
+            { reason: body.action === "add" ? body.reason : "管理员解除封禁" });
+        }
+        sendJson(res, 200, { ok: true, ...accessAudit.rules(clientIp), canManageBlocks });
+        return;
+      }
+      sendJson(res, 405, { ok: false, message: "请求方式无效。" });
       return;
     }
 
@@ -18063,8 +18119,8 @@ async function handleRequest(req, res) {
           return;
         }
         const user = createInitialAdmin(payload);
-        const token = createSessionToken(user, sessionSecret, undefined, cachedUsers.roles);
-        audit({ user, outcome: "success", reason: "authenticated", httpStatus: 201 });
+        const loginEventId = audit({ user, outcome: "success", reason: "authenticated", httpStatus: 201 });
+        const token = createSessionToken(user, sessionSecret, undefined, cachedUsers.roles, { loginEventId });
         sendJson(res, 201, { ok: true, token, user: publicAccessUser(user), setup: setupStatusPayload() });
       } catch (error) {
         audit({ username, outcome: "failure", reason: "setup_rejected", httpStatus: Number(error.statusCode || 500) });
@@ -18126,6 +18182,7 @@ async function handleRequest(req, res) {
         loginAccountThrottle.clear(accountKey);
         const eventId = audit({ user, outcome: "success", reason: "authenticated", httpStatus: 200 });
         const token = createSessionToken(user, sessionSecret, undefined, cachedUsers.roles, {
+          loginEventId: eventId,
           collectorLoginEventId: channel === "collector" ? eventId : undefined,
         });
         if (channel === "web") writeCatalogImageCookie(res, user);
@@ -18182,7 +18239,9 @@ function shutdownGracefully(signal) {
   } catch (error) {
     console.error("[shutdown] 写盘失败", error);
   }
-  process.exit(0);
+  const deadline = setTimeout(() => process.exit(1), 4000);
+  void accessAudit.close().catch(() => console.error("[access-audit] shutdown flush failed"))
+    .finally(() => { clearTimeout(deadline); process.exit(0); });
 }
 process.once("SIGINT", () => shutdownGracefully("SIGINT"));
 process.once("SIGTERM", () => shutdownGracefully("SIGTERM"));

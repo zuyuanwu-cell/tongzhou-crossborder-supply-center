@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import {mkdtempSync,rmSync} from "node:fs";
+import {join} from "node:path";
+import {tmpdir} from "node:os";
+import {openAccessAudit} from "../server/access-audit-store.js";
+import {recordResponseMeta,browserActivity} from "../server/access-audit.js";
+
+const root=mkdtempSync(join(tmpdir(),"tz-access-audit-"));
+delete process.env.SUPPLY_STORAGE_CONFIG;
+let clock=Date.parse("2026-09-30T15:59:59Z");
+const open=()=>openAccessAudit(root,{now:()=>clock});
+try{
+  const initial=await open();
+  const ip=await initial.change("add",{ip:"2001:0db8:0000::1",reason:"受控测试"},{username:"admin"},"192.0.2.11");
+  assert.equal(ip,"2001:db8::1");
+  const meta={path:"/api/assets"};
+  recordResponseMeta({accessMeta:meta},200,{assets:[{sku:"ABC",assetName:"测试素材",files:[{url:"https://private.test"}],raw:{secret:"forbidden"}}]});
+  assert.deepEqual(meta.items,[["ABC","测试素材",1]]);
+  const denied={path:"/api/products"};
+  recordResponseMeta({accessMeta:denied},403,{catalog:[{name:"forbidden"}]});
+  assert.equal(denied.count,undefined);
+  initial.append({...meta,username:"test",label:"素材库",kind:"read",ip,status:200,loginId:"login-1"});
+  clock+=1000;
+  initial.append({...browserActivity({page:"商品页面",kind:"product",subject:"https://private.test/?token=secret"}),username:"test",ip});
+  for(let i=0;i<55;i++) initial.append({label:"更多",kind:"read",status:200});
+  await initial.close();
+  const store=await open();
+  assert.ok(store.blocked(ip));
+  assert.equal((await store.list({q:"ABC"})).total,1);
+  assert.equal((await store.list({q:"%"})).total,0);
+  assert.equal((await store.list({ip,from:"2026-10-01",to:"2026-10-01"})).total,1);
+  assert.equal((await store.list({page:2})).entries.length,7);
+  assert.doesNotMatch(JSON.stringify(await store.list({ip})),/private.test|forbidden|secret/);
+  const id=store.rules("").entries[0].id;
+  await store.change("remove",{id,ip},{username:"admin"},"192.0.2.11");
+  await store.close();
+  clock=Date.parse("2026-12-31T16:00:00Z");
+  const reopened=await open();
+  assert.equal(reopened.blocked(ip),false);
+  assert.equal((await reopened.list({loginId:"login-1"})).total,0);
+  assert.equal((await reopened.list()).total,56);
+  await reopened.close();
+  console.log("PASS persistence, redaction, paging, IPv6, quarter retention and Beijing day boundaries");
+}finally{rmSync(root,{recursive:true,force:true})}

@@ -211,6 +211,43 @@ try {
   assert.equal((await call(watermarkRoute, { token: admin.token, method: "PATCH", body: { enabled: false } })).data.enabled, false);
   assert.equal((await call("/api/me", { token: operator.data.token })).data.reportWatermarkEnabled, false);
   await setTimeout(1300);
+  const adminReq = { token: signedIn.data.token, headers: { "X-Forwarded-For": "203.0.113.44, 192.0.2.8" } };
+  const ordinary = { token: operator.data.token };
+  for (const endpoint of ["/api/access-audit", "/api/ip-blocklist"]) {
+    assert.equal((await call(endpoint)).status, 401);
+    assert.equal((await call(endpoint, ordinary)).status, 403);
+  }
+  const block = (ip,opts=adminReq) => call("/api/ip-blocklist", { ...opts, body: { action:"add", ip, reason:"安全测试" } });
+  assert.equal((await block("192.0.2.98",ordinary)).status,403);
+  for(const ip of ["203.0.113.44","::ffff:203.0.113.44","192.0.2.8","::1","127.0.0.9","192.0.2.8/24","foo"]) {
+    assert.equal((await block(ip)).status,400,ip);
+  }
+  assert.equal((await call("/api/access-audit/event",{ ...adminReq,body:{kind:"page",page:"资质库",username:"fake",ip:"fake"} })).status,200);
+  assert.equal((await call("/api/qualifications?token=secret-test-value",adminReq)).status,200);
+  assert.equal((await call("/api/unknown-secret-test-value",adminReq)).status,404);
+  const history=await call("/api/access-audit?loginId="+event.id,adminReq);
+  assert.equal(history.status,200);
+  assert.ok(history.data.entries.some(r=>r.kind==="page" && r.label==="资质库" && r.ip===event.clientIp && r.username===event.username));
+  assert.ok(history.data.entries.some(r=>r.kind==="read" && r.path==="/api/qualifications" && r.count===0));
+  assert.ok(history.data.entries.some(r=>r.flagged && r.status===404));
+  assert.doesNotMatch(JSON.stringify(history.data),/secret-test-value|fake|Bearer/);
+  assert.equal((await call("/api/access-audit?from=2026-02-30",adminReq)).status,400);
+  const added=await block("::ffff:198.51.100.92");
+  assert.equal(added.status,200);
+  assert.equal(added.data.entries[0].ip,"198.51.100.92");
+  assert.equal((await block("198.51.100.92")).status,409);
+  const otherIp={...ordinary,headers:{"X-Forwarded-For":"198.51.100.100, 198.51.100.92, 192.0.2.8"}};
+  for(const route of ["/api/me","/api/products","/api/access-gate","/api/ip-blocklist","/api/login"]) {
+    const reply=await call(route,{...otherIp,...(route==="/api/login"?{body:{}}:{})});
+    assert.equal(reply.status,403);
+    assert.equal(reply.data.code,"ip_blocked");
+  }
+  assert.equal((await call("/api/access-audit?kind=blocked&ip=198.51.100.92",adminReq)).data.total,5);
+  const release=id=>call("/api/ip-blocklist",{...adminReq,body:{action:"remove",ip:"198.51.100.92",id}});
+  assert.equal((await release("stale")).status,409);
+  assert.equal((await release(added.data.entries[0].id)).status,200);
+  assert.equal((await call("/api/me",otherIp)).status,200);
+  assert.ok((await call("/api/action-log",adminReq)).data.entries.some(r=>r.targetType==="ip_blocklist"));
   const database = readFileSync(join(cacheDir, "login-audit.sqlite"));
   assert.equal(database.subarray(0, 15).toString(), "SQLite format 3");
   assert.ok(database.includes("Audit QA browser"));

@@ -1,0 +1,14 @@
+.aa-panel{display:grid;gap:16px;min-width:0;padding:20px;overflow:hidden;color:#183858}
+.aa-panel strong{font-size:17px}.aa-panel small{display:block;font-size:12px;color:#57718e;margin-top:4px}
+.aa-line,.aa-context{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.aa-context{background:#eef5fe;border-radius:9px;padding:10px 14px}
+.aa-form{display:grid;grid-template-columns:minmax(165px,1.45fr) minmax(125px,1fr) minmax(125px,1fr) repeat(2,minmax(145px,1fr)) auto auto;gap:10px;align-items:end}
+.aa-form label{display:grid;gap:5px;font-size:13px;color:#476584;min-width:0}
+.aa-form input,.aa-form select{border:1px solid #cfdeed;padding:8px;border-radius:7px;background:white;color:#193858;width:100%;min-width:0;height:38px;font:inherit}
+.aa-form button{height:38px;justify-content:center;white-space:nowrap}.aa-ban{grid-template-columns:minmax(200px,1fr) minmax(200px,2fr) auto}
+.aa-table{min-width:910px}.aa-table td{font-size:13px;overflow-wrap:anywhere}.aa-table td:first-child{white-space:nowrap}.aa-table td:nth-child(4){width:33%}
+.aa-details{margin-top:5px}.aa-details summary{color:#165aaa;font-weight:500}.aa-details p,.aa-details ol{font-size:12px;overflow-wrap:anywhere;margin:6px 0}.aa-details ol{max-height:200px;overflow:auto;padding-left:24px}
+.aa-link{display:inline-block;background:none;border:none;font:inherit;color:#1857a3;cursor:pointer;padding:3px 7px 3px 0;white-space:nowrap}.aa-link:hover{text-decoration:underline}.aa-panel [role=alert],.aa-red,.aa-panel .aa-red{color:#ac2e2e}
+.aa-warning{display:inline-block;background:#fff1d6;color:#935109;padding:2px 7px;border-radius:5px;margin-top:4px;font-size:12px}.aa-stats{font-size:13px}.aa-empty{padding:28px 12px;text-align:center;color:#5c738c}.aa-paging{justify-content:flex-end;font-size:13px}
+@media(max-width:1320px){.aa-form{grid-template-columns:repeat(auto-fit,minmax(145px,1fr))}}
+@media(max-width:740px){.aa-panel{padding:12px}.login-audit-tabs{flex-wrap:wrap}.aa-form{grid-template-columns:repeat(2,minmax(0,1fr))}.aa-ban{grid-template-columns:1fr}}

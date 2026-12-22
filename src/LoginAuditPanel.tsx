@@ -1,6 +1,6 @@
 import React from "react";
 import { RefreshCw } from "lucide-react";
-import { fetchLoginAudit, type LoginAuditFilters, type LoginAuditPayload } from "./api";
+import { fetchLoginAudit, type LoginAuditFilters, type LoginAuditPayload, type LoginAuditEntry } from "./api";
 import "./login-audit.css";
 
 const initial: LoginAuditFilters = { q: "", outcome: "", channel: "", from: "", to: "", page: 1 };
@@ -28,7 +28,7 @@ const dateTime = new Intl.DateTimeFormat("zh-CN", {
   hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
 });
 
-export function LoginAuditPanel() {
+export function LoginAuditPanel({onTrace,onBlock}:{onTrace:(entry:LoginAuditEntry)=>void;onBlock?:(ip:string)=>void}) {
   const [draft, setDraft] = React.useState(initial);
   const [filters, setFilters] = React.useState(initial);
   const [payload, setPayload] = React.useState<LoginAuditPayload | null>(null);
@@ -105,7 +105,11 @@ export function LoginAuditPanel() {
                   <span className={"status-pill " + (entry.outcome === "success" ? "good" : "warning")}>{outcomes[entry.outcome]}</span>
                   <small>{reasons[entry.reason] || entry.reason}</small>
                 </td>
-                <td>{entry.clientIp || "—"}</td>
+                <td>{entry.clientIp || "—"}<div>
+                  {entry.outcome==="success" && ["web","setup","collector"].includes(entry.channel) &&
+                    <button type="button" className="aa-link" onClick={()=>onTrace(entry)}>访问轨迹</button>}
+                  {entry.clientIp && onBlock && <button type="button" className="aa-link aa-red" onClick={()=>onBlock(entry.clientIp)}>封禁 IP</button>}
+                </div></td>
                 <td><details><summary>查看</summary><dl>
                   <dt>事件编号</dt><dd>{entry.id}</dd>
                   <dt>用户编号</dt><dd>{entry.userId || "—"}</dd>

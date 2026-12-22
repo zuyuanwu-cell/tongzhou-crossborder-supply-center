@@ -20,6 +20,7 @@ import { useMovementPage } from "./useMovementPage";
 import type { RiskExportItem } from "../shared/movement-page.js";
 import React from "react";
 import { LoginAuditPanel } from "./LoginAuditPanel";
+import { AccessAuditPanel, BlocklistPanel, reportActivity, usePageAudit, type Trace } from "./AccessAuditPanel";
 import { CatalogShareDialog, SharedCatalogPage } from "./CatalogShare";
 import { ReportWatermark } from "./ReportWatermark";
 import { UserShopAccessEditor } from "./UserShopAccessEditor";
@@ -2100,6 +2101,7 @@ function App() {
 
   const currentLocale = normalizeUiLocale(currentUser.locale);
   const canRenderActiveView = authReady && authorizedNavItems(currentUser, true).some((item) => item.label === activeView);
+  usePageAudit(canRenderActiveView && currentUser.role !== "guest", navigationDisplayLabel(activeView), currentUser.id || "");
   const currentNavItem = authorizedNavItems(currentUser, true).find((item) => item.label === activeView);
   const currentNavSection = navSections.find((section) => section.id === currentNavItem?.section);
   const activeRoute = hashForView(activeView);
@@ -2483,7 +2485,7 @@ function App() {
         ) : activeView === "采集中心" ? (
           <CollectorCenter />
         ) : activeView === "操作日志" ? (
-          <AdminLogs payload={actionLogPayload} onRefresh={loadActionLog} canViewLoginAudit={currentUser.role === "admin"} />
+          <AdminLogs payload={actionLogPayload} onRefresh={loadActionLog} canViewLoginAudit={currentUser.role === "admin"} canBlock={hasUserPermission(currentUser,"users")} />
         ) : activeView === "系统备份" ? (
           <SystemBackupPage />
         ) : activeView === "用户管理" ? (
@@ -8149,19 +8151,29 @@ function actionLogText(entries: ActionLogEntryItem[]) {
   ].filter(Boolean).join("\n")).join("\n\n");
 }
 
-function AdminLogs({ payload, onRefresh, canViewLoginAudit }: {
+function AdminLogs({ payload, onRefresh, canViewLoginAudit, canBlock }: {
+  canBlock: boolean;
   payload: ActionLogPayload | null;
   onRefresh: () => Promise<void>;
   canViewLoginAudit: boolean;
 }) {
-  const [tab, setTab] = React.useState<"operations" | "login">("operations");
+  const [tab, setTab] = React.useState<"operations" | "login" | "access" | "blocks">("operations");
+  const [trace,setTrace]=React.useState<Trace>();
+  const [address,setAddress]=React.useState("");
+  const openTrace=(value?:Trace)=>{setTrace(value);setTab("access")};
+  const openBlock=(ip:string)=>{setAddress(ip);setTab("blocks")};
   return (
     <>
       {canViewLoginAudit ? <nav className="action-log-toolbar login-audit-tabs" aria-label="日志类别">
         <button type="button" className="ghost-button" aria-pressed={tab === "operations"} onClick={() => setTab("operations")}>操作日志</button>
         <button type="button" className="ghost-button" aria-pressed={tab === "login"} onClick={() => setTab("login")}>登录日志</button>
+        <button type="button" className="ghost-button" aria-pressed={tab === "access"} onClick={()=>openTrace()}>访问审计</button>
+        <button type="button" className="ghost-button" aria-pressed={tab === "blocks"} onClick={()=>openBlock("")}>IP 黑名单</button>
       </nav> : null}
-      {canViewLoginAudit && tab === "login" ? <LoginAuditPanel /> : <ActionLogPage payload={payload} onRefresh={onRefresh} />}
+      {canViewLoginAudit && tab === "login" ? <LoginAuditPanel onTrace={entry=>openTrace({id:entry.id,at:entry.at,username:entry.username,ip:entry.clientIp})} onBlock={canBlock?openBlock:undefined}/> :
+       canViewLoginAudit && tab === "access" ? <AccessAuditPanel key={trace?.id||trace?.ip||"all"} trace={trace} onBlock={openBlock} onTrace={openTrace}/> :
+       canViewLoginAudit && tab === "blocks" ? <BlocklistPanel key={address} address={address} onInspect={ip=>openTrace({id:"",at:"",ip,username:""})}/> :
+       <ActionLogPage payload={payload} onRefresh={onRefresh} />}
     </>
   );
 }
@@ -13924,7 +13936,7 @@ function QualificationCards({
                 qualification.files.map((file) => {
                   const href = file.url || (file.fileId ? qualificationFileDownloadUrl(file.fileId, file.name) : "");
                   return href ? (
-                    <a href={href} target="_blank" rel="noreferrer" download key={file.id}>
+                    <a href={href} target="_blank" rel="noreferrer" data-audit-sku={qualification.sku} download key={file.id}>
                       <Download size={15} />
                       {file.name}
                     </a>
@@ -13979,7 +13991,7 @@ function AssetCards({ assets }: { assets: AssetRecord[] }) {
               asset.files.map((file) => {
                 const href = file.url || (file.fileId ? qualificationFileDownloadUrl(file.fileId, file.name) : "");
                 return href ? (
-                  <a href={href} target="_blank" rel="noreferrer" download key={file.id}>
+                  <a href={href} target="_blank" rel="noreferrer" data-audit-sku={asset.sku} download key={file.id}>
                     <Download size={15} />
                     {file.name}
                   </a>
@@ -14076,6 +14088,9 @@ function ProductDetailModal({
   ];
   const productImageUrl = base?.imageUrl || product.imageUrl;
   const qualificationImageUrl = base?.qualificationImageUrl || product.qualificationImageUrl;
+  React.useEffect(() => {
+    reportActivity("product", "产品详情", product.name, product.sku);
+  }, [product.sku]);
   const attachmentLinks = [
     ...qualifications.flatMap((qualification) => qualification.files.map((file) => ({
       type: "资质",
@@ -14132,6 +14147,7 @@ function ProductDetailModal({
   async function copyAttachmentLinks() {
     const text = attachmentLinks.map((item) => `${item.type}｜${item.group}｜${item.name}\n${item.href}`).join("\n\n");
     await copyText(text);
+    reportActivity("click","产品详情","复制附件链接",product.sku);
     setCopiedAttachments(true);
     window.setTimeout(() => setCopiedAttachments(false), 1400);
   }
