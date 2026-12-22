@@ -35,6 +35,9 @@
 .tk-kpis strong{display:block;margin:8px 0 5px;font-size:clamp(18px,1.32vw,26px);letter-spacing:-.45px;overflow-wrap:anywhere}
 .tk-kpis>div>div,.tk-products small,.tk-foot,.tk-info{font-size:12px;font-weight:400;color:var(--muted)}
 .tk-kpis>div:first-child>div{color:#d5e3ff}
+.tk-kpis small{display:inline-block;white-space:nowrap}
+.tk-grid .tk-photo img{display:block}
+.tk-grid .tk-photo{display:flex}
 .tk-products .tk-up{color:#087358}
 .tk-products .tk-down{color:#b9462f}
 .tk-kpis>div:first-child .tk-up{color:#8cf1c0}
