@@ -1,0 +1,128 @@
+export type Value = number | null;
+export type Product = {sku:string;name:string;category:string;image:string;partial?:boolean};
+export type Shop = {key:string;site:string;name:string;alias:string};
+export type PeriodIndex = {key:string;start:string;end:string;summary:{ads?:boolean;tt:number;toko?:number}};
+export type Directory = {shops:Shop[];periods:PeriodIndex[];cost:boolean;revenue:boolean};
+type Ad = {id:string;title:string;cost:Value;adOrders:Value;adRevenue?:Value};
+type Listing = {
+  id:string;title:string;impressions:Value;clicks?:Value;uniqueImpressions?:Value;uniqueClicks?:Value;
+  orders:Value;skuOrders?:Value;units:Value;cartUsers?:Value;views?:Value;gmv?:Value;refunds?:Value;
+  videoGMV?:Value;cardGMV?:Value;liveGMV?:Value;creatorGMV?:Value;ad?:Ad|null;
+};
+type Period = {
+  rows:Listing[];adOnly:Ad[];channels?:{products:Listing[]|null}|null;
+  start:string;end:string;updated:string;issues:string[];currency:string;adCurrency?:string;adZone?:string;
+  costTotal?:Value;costSum?:Value;gap?:Value;fx?:Value;adFx?:Value;
+};
+export type Report = {periods:Period[];products:Record<string,Product[]>;mappingUnavailable?:boolean};
+export const blank = ():Report=>({periods:[],products:{}});
+export const shift=(date:string,days:number)=>new Date(Date.parse(date)+86400000*days).toISOString().slice(0,10);
+export const weekEnd=(date:string)=>shift(date,(7-new Date(date).getUTCDay())%7);
+export const ratio=(a:Value,b:Value):Value=>a!=null&&b!=null&&b>0?a/b:null;
+export const total=(values:(Value|undefined)[]):Value=>values.length && values.every(x=>x!=null)
+  ?values.reduce<number>((s,v)=>s+Number(v),0):null;
+const convert=(amount?:Value,rate?:Value):Value=>amount!=null&&rate!=null?amount*rate:null;
+const fields=["impressions","clicks","uniqueImpressions","uniqueClicks","cartUsers","orders","skuOrders","units",
+  "gmv","refunds","videoGMV","cardGMV","liveGMV","creatorGMV","views","cost","costCny","gmvCny","adOrders","adRevenue"] as const;
+type Field=typeof fields[number];
+type Metrics=Record<Field,Value>;
+type Item={id:string;title:string;listing:boolean;m:Metrics};
+const emptyMetrics=()=>Object.fromEntries(fields.map(k=>[k,null])) as Metrics;
+function makeItem(p:Period,row?:Listing,ad?:Ad|null):Item {
+  const m=emptyMetrics();
+  if(row)for(const k of fields)if(k in row)m[k]=(row as unknown as Metrics)[k]??null;
+  m.gmvCny=convert(row?.gmv,p.fx);
+  m.cost=ad?.cost??null;m.costCny=convert(ad?.cost,p.adFx);
+  m.adOrders=ad?.adOrders??null;m.adRevenue=ad?.adRevenue??null;
+  return {id:row?.id||ad!.id,title:row?.title||ad?.title||"",listing:!!row,m};
+}
+export function aggregate(items:Item[]):Metrics {
+  const m=emptyMetrics();
+  const sales=items.filter(r=>r.listing);
+  const ads=items.filter(r=>r.m.cost!=null);
+  for(const k of fields){
+    const basis=["cost","costCny","adOrders","adRevenue"].includes(k)?ads:sales;
+    m[k]=total(basis.map(r=>r.m[k]));
+  }
+  return m;
+}
+export function summarize(report:Report,toko:boolean,days:number) {
+  const periods=report.periods.filter(p=>!toko||p.channels?.products!=null);
+  const native=periods.length===1&&(days===1||periods[0].start!==periods[0].end);
+  const covered=native?days:periods.length;
+  const groups=new Map<string,Item[]>();
+  function push(r:Item){if(!groups.has(r.id))groups.set(r.id,[]);groups.get(r.id)!.push(r)}
+  for(const p of periods) {
+    if(toko)for(const r of p.channels!.products!)push(makeItem(p,r));
+    else {
+      for(const r of p.rows)push(makeItem(p,r,r.ad));
+      for(const ad of p.adOnly)push(makeItem(p,undefined,ad));
+    }
+  }
+  const items:Item[]=[];
+  const adsComplete=!toko&&covered===days&&periods.every(p=>p.costTotal!=null);
+  const adCurrencies=new Set(periods.map(p=>p.adCurrency).filter(Boolean));
+  for(const rows of groups.values()){
+    const first=rows.find(x=>x.listing)||rows[0];
+    const m=aggregate(rows);
+    // Daily per-link uniques cannot be added to obtain weekly uniques.
+    if(!native)m.uniqueImpressions=m.uniqueClicks=m.cartUsers=null;
+    if(!adsComplete)m.costCny=m.cost=m.adOrders=m.adRevenue=null;
+    if(adCurrencies.size>1)m.cost=m.adRevenue=null;
+    items.push({...first,m});
+  }
+  const totals=aggregate(items);
+  const issues=new Set(periods.flatMap(p=>p.issues).filter(x=>toko?x.includes("Tokopedia"):!x.includes("Tokopedia")));
+  if(report.mappingUnavailable)issues.add("商品图映射暂不可用");
+  return {items,totals,native,covered,complete:covered===days,adsComplete,issues:[...issues],
+    currency:periods[0]?.currency||"",adCurrency:adCurrencies.size===1?[...adCurrencies][0]:"",
+    costTotal:adsComplete&&adCurrencies.size===1?total(periods.map(p=>p.costTotal)):null,
+    costSum:adsComplete&&adCurrencies.size===1?total(periods.map(p=>p.costSum)):null,
+    gap:adsComplete&&adCurrencies.size===1?total(periods.map(p=>p.gap)):null,
+    updated:periods.map(p=>p.updated).sort().at(-1)};
+}
+export type Summary=ReturnType<typeof summarize>;
+export type Measure=Field|"ctr"|"cvr"|"roi"|"roas"|"cpm";
+export function metric(m:Metrics,k:Measure):Value {
+  switch(k){
+    case "ctr":return ratio(m.uniqueClicks,m.uniqueImpressions);
+    case "cvr":return ratio(m.skuOrders,m.uniqueClicks);
+    case "roi":return ratio(m.gmvCny,m.costCny);
+    case "roas":return ratio(m.adRevenue,m.cost);
+    case "cpm":return ratio(m.costCny==null?null:m.costCny*1000,m.uniqueImpressions);
+    default:return m[k];
+  }
+}
+export type Entry={
+  key:string;title:string;ids:string[];products:Product[];now:Metrics;prev:Metrics;
+  present:boolean;past:boolean;adOnly:boolean;diff:Value;category:string;
+};
+function productCategory(matches:Product[]){
+  const cats=[...new Set(matches.map(x=>x.category).filter(Boolean))];
+  return matches.some(x=>x.partial)?"未分类":cats.length===1?cats[0]:cats.length?"多品类":"未分类";
+}
+export function compare(now:Summary,prev:Summary,products:Report["products"],bySku:boolean,toko:boolean,byCategory=false):Entry[] {
+  const groups=new Map<string,{a:Item[];b:Item[]}>();
+  for(const [list,column] of [[now.items,"a"],[prev.items,"b"]] as const)for(const item of list){
+    const matches=products[item.id]||[];
+    const key=byCategory?"category:"+productCategory(matches):
+      bySku&&matches.length===1&&!matches[0].partial?"sku:"+matches[0].sku:"id:"+item.id;
+    if(!groups.has(key))groups.set(key,{a:[],b:[]});
+    groups.get(key)![column].push(item);
+  }
+  return [...groups].map(([key,{a,b}])=>{
+    const combined=[...a,...b],ids=[...new Set(combined.map(r=>r.id))];
+    const matches=byCategory?[]:products[ids[0]]||[];
+    const category=byCategory?key.slice("category:".length):productCategory(matches);
+    const current=aggregate(a),prior=aggregate(b),k=toko?"orders":"skuOrders";
+    const comparable=now.complete&&prev.complete&&current[k]!=null&&prior[k]!=null;
+    return {key,ids,category,products:matches,title:byCategory?category:combined[0].title,now:current,prev:prior,
+      present:a.length>0,past:b.length>0,adOnly:a.length>0&&a.every(x=>!x.listing),
+      diff:comparable?current[k]!-prior[k]!:null};
+  });
+}
+export function csvCell(value:unknown) {
+  const text=String(value??"");
+  const safe=typeof value==="string"&&(/^[\s]*[=+@-]/.test(text)||/^\d{15,}$/.test(text))?"'"+text:text;
+  return '"'+safe.replace(/"/g,'""')+'"';
+}

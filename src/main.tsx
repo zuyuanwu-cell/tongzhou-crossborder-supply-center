@@ -279,6 +279,7 @@ import { DomesticInventoryCenter } from "./domestic-inventory/DomesticInventoryC
 import { BusinessChainCenter } from "./business-chain/BusinessChainCenter";
 import { CollaborationIdentityAdmin } from "./CollaborationIdentityAdmin";
 import { ShopDailyReport } from "./shop-daily/ShopDailyReport";
+const TikTokProducts = React.lazy(() => import("./shop-daily/TikTokProducts"));
 import { CollectorCenter } from "./collector/CollectorCenter";
 import { WmsProductPriceSyncDialog } from "./WmsProductPriceSyncDialog";
 import { WmsProductAttributeSyncDialog } from "./WmsProductAttributeSyncDialog";
@@ -536,6 +537,7 @@ const navItems = [
 const hermesHandoffRoutes = new Set(["#inventory", "#movement", "#movement-analysis", "#stockup", "#stockup-recommendations", "#stockup-execution", "#production"]);
 
 const navigationDisplayLabels: Record<string, string> = {
+  "TikTok 商品日报": "TikTok 商品报表",
   经营总览: "经营工作台",
   动销监控: "库存风险",
   动销分析: "动销趋势与对账",
@@ -560,7 +562,7 @@ function dailyRoute() {
   if (validDay) query.set("day", day);
   if (/^(ID|MY|VN)\|tiktok\|.+/.test(shopKey)) query.set("shopKey", shopKey);
   return {
-    products: "/api/shop-daily-report/tiktok-daily" + (query.size ? "?" + query : ""),
+    products: { day: query.get("day") || "", shopKey: query.get("shopKey") || "" },
     filters: params.get("platform") === "tiktok" ? {
       platform: "tiktok", shopKey: query.get("shopKey") || "",
       ...(validDay ? { dateFrom: day, dateTo: day } : {}),
@@ -2307,8 +2309,9 @@ function App() {
             }}
           /></React.Suspense>
         ) : activeView === "TikTok 商品日报" ? (
-          <iframe src={dailyRoute().products} title="TikTok 商品日报"
-            style={{ display: "block", width: "100%", height: "calc(100dvh - 126px)", minHeight: 540, border: 0 }} />
+          <React.Suspense fallback={<div className="loading-screen">正在读取商品报表…</div>}>
+            <TikTokProducts key={window.location.hash} {...dailyRoute().products} />
+          </React.Suspense>
         ) : activeView === "店铺日报" ? (
           <ShopDailyReport filters={dailyRoute().filters} />
         ) : activeView === "经营贡献" ? (
