@@ -113,6 +113,7 @@ function rangeInput(range, currentClock) {
 }
 
 export function createMiaoshouPerformanceSyncService({
+  rememberTikTokLinks,
   connector,
   store,
   intervalMs = 15 * 60 * 1000,
@@ -163,6 +164,10 @@ export function createMiaoshouPerformanceSyncService({
     for (let page = 1; page <= MAX_PAGES; page += 1) {
       const payload = await connector.searchPerformancePackages({ ...input, page, pageSize: PAGE_SIZE });
       const normalized = normalizeMiaoshouPackages(payload);
+      if (rememberTikTokLinks && /^tiktok/i.test(input.platform)) {
+        try { await rememberTikTokLinks(payload); }
+        catch { console.warn("[tiktok-products] 本页商品映射同步失败，订单同步继续"); }
+      }
       collected.orders.push(...normalized.orders);
       collected.items.push(...normalized.items);
       collected.packageCount += normalized.packageCount;

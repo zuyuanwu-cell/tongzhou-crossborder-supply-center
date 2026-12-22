@@ -110,7 +110,8 @@ export function createMiaoshouClient({
     const responseText = await response.text();
     let payload;
     try {
-      payload = responseText ? JSON.parse(responseText) : {};
+      // A platform item ID can exceed Number.MAX_SAFE_INTEGER.
+      payload = responseText ? JSON.parse(responseText.replace(/("platformItemId"\s*:\s*)(\d{16,22})(?=\s*[,}])/g, '$1"$2"')) : {};
     } catch {
       throw new MiaoshouApiError(`妙手接口返回了非 JSON 内容（HTTP ${response.status}）`, {
         code: "invalid_json",

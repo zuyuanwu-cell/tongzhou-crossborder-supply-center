@@ -576,6 +576,7 @@ const miaoshouOrderAliasJobs = createMiaoshouOrderAliasJobService({
 const miaoshouListing = initMiaoshouListingService({ cacheDir, connector: miaoshouAutomation });
 const miaoshouCategories = createMiaoshouCategoryService({ connector: miaoshouAutomation });
 const performanceMiaoshouSync = createMiaoshouPerformanceSyncService({
+  rememberTikTokLinks: tikTokReviews.rememberLinks,
   connector: miaoshouAutomation,
   store: performanceAnalyticsStore,
   intervalMs: performanceMiaoshouSyncIntervalMs,
@@ -11190,9 +11191,14 @@ async function handleRequest(req, res) {
     if (await productLaunchApi(req, res, url)) return;
     if (await catalogShareApi(req, res, url)) return;
 
-    // Only a static, data-free login shell. All reads and notes go through daily ACLs below.
+    // Keep old bookmarks on the same report as the main navigation.
     if (req.method === "GET" && ["/api/shop-daily-report/tiktok-review","/api/shop-daily-report/tiktok-daily"].includes(url.pathname)) {
-      sendTikTokReviewPage(res);
+      // Older clients embed the legacy page during a rolling release.
+      if(req.headers["sec-fetch-dest"]==="iframe"){sendTikTokReviewPage(res);return;}
+      const query=new URLSearchParams();
+      for(const k of ["day","shopKey"])if(url.searchParams.has(k))query.set(k,url.searchParams.get(k));
+      res.writeHead(302,{Location:"/#tiktok-daily"+(query.toString()?"?"+query:""),"Cache-Control":"no-store"});
+      res.end();
       return;
     }
 
@@ -15764,6 +15770,7 @@ async function handleRequest(req, res) {
         const exact=validTikTokDate(input.start)&&validTikTokDate(input.end)&&input.start<=input.end&&Date.parse(input.end)-Date.parse(input.start)<=6*86400000;
         const context=await shopDailyContext(auth, day?{scopeOnly:true,dateFrom:day,dateTo:day}:exact?{scopeOnly:true,dateFrom:input.start,dateTo:input.end}:{scopeOnly:true, dateFrom:qualityAddDays(new Date(Date.now()+28800000).toISOString().slice(0,10),-127), dateTo:new Date(Date.now()+28800000).toISOString().slice(0,10)});
         const result=await serveReviews({store:tikTokReviews,context,permissions,actor:auth.user.id,input,writing,
+          visibleCatalog:hasPermission(auth,"product_view")?()=>productResponsePayload(cachedProducts,auth,"list").catalog:null,
           metricsForDay:date=>shopDailyReportStore.listMetrics({dateFrom:date,dateTo:date}).filter(m=>dailyRecordVisible(context,m)),
           log:(shopKey,start,end,productId)=>appendActionLog(auth,"填写 TikTok 商品核对意见","tiktok_link_review",shopKey,{start,end,productId})});
         sendJson(res,200,result);

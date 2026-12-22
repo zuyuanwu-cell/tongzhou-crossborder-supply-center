@@ -189,7 +189,7 @@ export function buildRateLookup(exchangeRates = []) {
   return lookup;
 }
 
-function marketRateToCny(lookup, currency, date) {
+export function marketRateToCny(lookup, currency, date) {
   if (!currency) return 0;
   if (["CNY", "RMB"].includes(currency)) return 1;
   const values = lookup.get(currency) || [];

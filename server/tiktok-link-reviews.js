@@ -1,4 +1,5 @@
 import pg from "pg";
+import {readProductReport,rememberLinks} from "./tiktok-product-report.js";
 import {readDailyFacts} from "./tiktok-daily-join.js";
 import { checkTikTokReviewProof } from "./tiktok-order-proof.js";
 const codes={ID:"IDR",VN:"VND",MY:"MYR"};
@@ -182,7 +183,9 @@ export function createReviewStore(url){
       [key,start,end,productId,actor,comment.trim(),JSON.stringify([{id:productId}])]);
     if(!result.rowCount)err("未找到对应商品",404);
   }
-  return {save,list,detail,note,dailyFacts:(keys,range)=>readDailyFacts(db(),keys,range),close:()=>pool?.end()};
+  return {save,list,detail,note,dailyFacts:(keys,range)=>readDailyFacts(db(),keys,range),close:()=>pool?.end(),
+    rememberLinks:payload=>rememberLinks(db(),payload),
+    report:(input,permissions,rates,catalog)=>readProductReport(db(),input,permissions,rates,catalog,projectReview)};
 }
 
 export function periodVisible(context,key,start,end){
@@ -192,7 +195,7 @@ export function periodVisible(context,key,start,end){
   return true;
 }
 
-export async function serveReviews({store,context,permissions,actor,input,writing,log,metricsForDay}){
+export async function serveReviews({store,context,permissions,actor,input,writing,log,metricsForDay,visibleCatalog}){
   if(!permissions.view)err("该账号无权查看店铺日报",403);
   const shops=context.shops.filter(s=>/^(ID|MY|VN)\|tiktok\|/.test(s.key)&&
     (context.visibleShopKeys===null||context.visibleShopKeys.has(s.key)));
@@ -205,6 +208,7 @@ export async function serveReviews({store,context,permissions,actor,input,writin
       await store.note(key,start,end,input,actor);
       log(key,start,end,input.productId);return {ok:true};
     }
+    if(input.report==="1")return {ok:true,...await store.report(input,permissions,context.exchangeRates,visibleCatalog)};
     return {ok:true,...await store.detail(key,start,end,permissions,actor)};
   }
   const date=input.day??null;
