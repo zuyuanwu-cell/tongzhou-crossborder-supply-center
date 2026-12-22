@@ -549,6 +549,24 @@ function navigationDisplayLabel(view: string) {
 const viewHashMap = Object.fromEntries(navItems.map((item) => [item.hash, item.label]));
 viewHashMap["#orders"] = "经营总览";
 
+function dailyRoute() {
+  const params = new URLSearchParams(window.location.hash.split("?", 2)[1] || "");
+  const day = params.get("day") || "";
+  const shopKey = params.get("shopKey") || "";
+  const query = new URLSearchParams();
+  const validDay = /^20\d\d-\d\d-\d\d$/.test(day) && Number.isFinite(Date.parse(day)) && new Date(day).toISOString().slice(0,10) === day &&
+    day < new Date(Date.now() + 8 * 3600000).toISOString().slice(0,10);
+  if (validDay) query.set("day", day);
+  if (/^(ID|MY|VN)\|tiktok\|.+/.test(shopKey)) query.set("shopKey", shopKey);
+  return {
+    products: "/api/shop-daily-report/tiktok-daily" + (query.size ? "?" + query : ""),
+    filters: params.get("platform") === "tiktok" ? {
+      platform: "tiktok", shopKey: query.get("shopKey") || "",
+      ...(validDay ? { dateFrom: day, dateTo: day } : {}),
+    } : {},
+  };
+}
+
 function getInitialView() {
   const routeHash = window.location.hash.split("?", 1)[0];
   if (routeHash === "#after-sales" && new URLSearchParams(window.location.hash.split("?", 2)[1] || "").get("module") === "collaboration_tasks") return "伙伴协同";
@@ -2287,10 +2305,10 @@ function App() {
             }}
           /></React.Suspense>
         ) : activeView === "TikTok 商品日报" ? (
-          <iframe src="/api/shop-daily-report/tiktok-daily" title="TikTok 商品日报"
+          <iframe src={dailyRoute().products} title="TikTok 商品日报"
             style={{ display: "block", width: "100%", height: "calc(100dvh - 126px)", minHeight: 540, border: 0 }} />
         ) : activeView === "店铺日报" ? (
-          <ShopDailyReport filters={{}} />
+          <ShopDailyReport filters={dailyRoute().filters} />
         ) : activeView === "经营贡献" ? (
           <PerformanceAnalysisPage
             canViewDaily={canViewShopDaily(currentUser)}

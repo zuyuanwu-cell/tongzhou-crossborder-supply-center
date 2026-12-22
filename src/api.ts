@@ -8046,6 +8046,15 @@ export function updateProductLaunchPilot(id: string, input: { sampleConfirmed?: 
 export type ShopDailySourceTag = "import" | "ziniao" | "system" | "registry" | "none" | string;
 
 export type ShopDailyMetrics = {
+  tkVerified?: boolean;
+  tkDays?: number;
+  ttOrders?: number | null;
+  tokoOrders?: number | null;
+  ttTrafficOrders?: number | null;
+  ttSalesCny?: number | null;
+  tokoSalesCny?: number | null;
+  adAccountUsd?: number | null;
+  autoTrialCount?: number;
   payCny?: number;
   payLocal?: number | null;
   impressions: number;
@@ -8231,6 +8240,8 @@ export type ShopDailyCoverage = {
 };
 
 export type ShopDailyReportPayload = {
+  verifiedRowCount?: number;
+  verifiedShops?: ShopDailyShopSummary[];
   coverage?: ShopDailyCoverage | null;
   scopeVersion: string;
   reportVersion?: string;
@@ -8265,6 +8276,7 @@ export type ShopDailyReportPayload = {
     incompleteByReason: Record<string, number>;
   };
   tiktok?: {
+    coverage?: { days: number; ttOrders: number | null; tokoOrders: number | null; tokoDays: number; idDays: number; adDays?: number; trials: number | null };
     available: boolean;
     channels: string[];
     dataStatus: "COMPLETE" | "PARTIAL" | string;

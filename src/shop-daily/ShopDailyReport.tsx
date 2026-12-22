@@ -28,7 +28,20 @@ type Filters = { dateFrom?: string; dateTo?: string; shopKey?: string; projectGr
 type Section = "report" | "import" | "reviews" | "rules";
 type ReviewFocus = { shopKey: string; date: string };
 type View = "shops" | "days";
-type DataStatus = "complete" | "incomplete";
+type DataStatus = "complete" | "incomplete" | "verified";
+const inReport = (row: ShopDailyRow, status: DataStatus) =>
+  status === "verified" ? row.tkVerified : (row.dataStatus || "complete") === status;
+
+function openProducts(shopKey = "", day = "") {
+  const q = new URLSearchParams();
+  if (shopKey.includes("|tiktok|")) q.set("shopKey", shopKey);
+  if (day) q.set("day", day);
+  window.location.hash = "#tiktok-daily" + (q.size ? "?" + q : "");
+}
+
+function productLink(row: ShopDailyRow) {
+  return row.tkVerified ? <button className="shop-daily-order-link compact" type="button" onClick={() => openProducts(row.shopKey, row.date)}>查看商品</button> : null;
+}
 const DAY_PAGE_SIZE = 50;
 type OrderDrilldownTarget = { shopKey: string; shopName: string; platform: string; dateFrom: string; dateTo: string; label: string };
 
@@ -102,10 +115,15 @@ const SOURCE_LABEL: Record<string, string> = {
   ziniao: "紫鸟",
   system: "中台订单",
   registry: "订单登记",
+  warehouse: "仓库和妙手核对",
   none: "未录入",
 };
 
 const FLAG_LABEL: Record<string, string> = {
+  tk_channel_missing: "Tokopedia 待补", tk_channel_cost: "成本仅按整店核算", tk_total_conflict: "店铺成交待核对",
+  tk_ad_gap: "按广告账户总额计费", tk_ad_zone: "广告按账户时区", tk_ads_missing: "广告账户待补",
+  tk_fx_missing: "广告汇率待补", tk_cost_missing: "订单成本待补", tk_legacy: "旧版日报待核对",
+  tk_review_conflict: "测评与成交不符", tk_data_missing: "商品日报待核对", source_partial: "来源待补",
   missing_shopee_cancellations: "取消订单数待核实",
   missing_traffic: "流量未填",
   missing_ad: "推广费未填",
@@ -214,6 +232,20 @@ type MetricDefinition = {
   note?: string;
 };
 
+const TikTokMetrics = React.createContext(false);
+const TK_DEFINITIONS: Partial<Record<MetricDefinitionKey, MetricDefinition>> = {
+  orderCount: { label: "平台订单", source: "按已采渠道的店铺订单相加。商品订单不重复计入。" },
+  productClicks: { label: "商品点击数", source: "TikTok 商品日报中各链接点击数之和。" },
+  addToCart: { label: "商品加购人次", source: "各链接加购人数相加。同一人加购两个商品计两次。" },
+  visitRate: { label: "点击率", source: "TikTok 商品点击数 ÷ TikTok 展示次数。" },
+  addToCartRate: { label: "加购人次/访客", source: "商品加购人次 ÷ TikTok 访客数。跨商品未去重，可能超过 100%。" },
+  visitors: { label: "店铺访客", source: "合并渠道时只使用 TikTok 访客，单看 Tokopedia 时显示该渠道访客。" },
+  conversionRate: { label: "TikTok 转化率", source: "仅用 TikTok 订单扣除已识别测评后除以 TikTok 访客数。Tokopedia 订单不计入。" },
+  review: { label: "测评单", source: "优先采用已登记的测评单。已出库的 kongbao-001 需与妙手订单号、站点、店铺匹配，按当地下单日扣一次。" },
+  realOrders: { label: "扣测评后订单", source: "订单按所选渠道合计，再扣已确认归属的测评单。无法区分渠道的测评只在整店扣除。" },
+  adOnsite: { label: "广告费（含税）", source: "采用广告账户所在时区的当日总额。美元原额按汇率折算，加上店铺规则中的税费。" },
+  profit: { label: "预估利润", source: "按中台店铺费率规则计算。渠道、广告、成本或测评实收缺失时留空。" },
+};
 const METRIC_DEFINITIONS: Record<MetricDefinitionKey, MetricDefinition> = {
   payAmount: {
     label: "支付金额",
@@ -409,7 +441,7 @@ function MetricExplain({
   detail?: string;
   variant?: "label" | "value";
 }) {
-  const definition = METRIC_DEFINITIONS[metric];
+  const definition = (React.useContext(TikTokMetrics) && TK_DEFINITIONS[metric]) || METRIC_DEFINITIONS[metric];
   const tooltipId = React.useId();
   const triggerRef = React.useRef<HTMLSpanElement>(null);
   const [position, setPosition] = React.useState<MetricTooltipPosition | null>(null);
@@ -476,6 +508,12 @@ function sourceName(value: string | undefined) {
 }
 
 function metricDetail(metric: MetricDefinitionKey, row: ShopDailyMetrics, currency: string) {
+  if (row.tkDays) {
+    if (metric === "productClicks") return "商品点击 " + fmtNum(row.productClicks);
+    if (metric === "addToCart") return "商品加购 " + fmtNum(row.addToCart) + " 人次";
+    if (metric === "conversionRate") return row.conversionRate == null ? "" : fmtNum(row.ttTrafficOrders) + " ÷ " + fmtNum(row.visitors) + " = " + fmtPct(row.conversionRate);
+    if (metric === "adOnsite") return row.adAccountUsd == null ? "" : "已采税前花费 USD " + row.adAccountUsd.toFixed(2);
+  }
   const sourced = row as ShopDailyMetrics & {
     sources?: { revenue?: string; traffic?: string; ad?: string; review?: string; productCost?: string; operationFee?: string };
     ruleMode?: "standard" | "stacked";
@@ -516,7 +554,7 @@ function metricDetail(metric: MetricDefinitionKey, row: ShopDailyMetrics, curren
 }
 
 function MetricLabel({ metric, label, detail }: { metric: MetricDefinitionKey; label?: string; detail?: string }) {
-  return <MetricExplain metric={metric} variant="label" detail={detail}>{label || METRIC_DEFINITIONS[metric].label}</MetricExplain>;
+  return <MetricExplain metric={metric} variant="label" detail={detail}>{label}</MetricExplain>;
 }
 
 function MetricValue({ metric, row, currency, children }: { metric: MetricDefinitionKey; row: ShopDailyMetrics; currency: string; children: React.ReactNode }) {
@@ -526,19 +564,19 @@ function MetricValue({ metric, row, currency, children }: { metric: MetricDefini
 const MetricCells = React.memo(function MetricCells({ row, permissions, currency }: { row: ShopDailyMetrics; permissions: ShopDailyReportPayload["permissions"]; currency: string }) {
   return (
     <>
-      {permissions.revenue ? <td className="num"><MetricValue metric="payAmount" row={row} currency={currency}><strong>{fmtCny(row.payCny)}</strong><small>{fmtLocal(row.payLocal, currency)}</small></MetricValue></td> : null}
+      {permissions.revenue ? <td className="num"><MetricValue metric="payAmount" row={row} currency={currency}><strong>{fmtCny(row.payCny)}</strong><small>{fmtLocal(row.payLocal, currency)}</small>{row.tkDays && row.tokoSalesCny != null && row.ttSalesCny != null ? <small>TK {fmtCny(row.ttSalesCny)} · Toko {fmtCny(row.tokoSalesCny)}</small> : null}</MetricValue></td> : null}
       <td className="num"><MetricValue metric="impressions" row={row} currency={currency}>{fmtNum(row.impressions)}</MetricValue></td>
       <td className="num"><MetricValue metric="productClicks" row={row} currency={currency}>{fmtNum(row.productClicks)}</MetricValue></td>
       <td className="num"><MetricValue metric="visitors" row={row} currency={currency}>{fmtNum(row.visitors)}</MetricValue></td>
-      <td className="num"><MetricValue metric="orderCount" row={row} currency={currency}>{fmtNum(row.orderCount)}</MetricValue></td>
+      <td className="num"><MetricValue metric="orderCount" row={row} currency={currency}>{fmtNum(row.orderCount)}{row.tkDays && row.tokoOrders != null && row.ttOrders != null ? <small>TK {fmtNum(row.ttOrders)} · Toko {fmtNum(row.tokoOrders)}</small> : null}</MetricValue></td>
       <td className="num"><MetricValue metric="cancelledOrders" row={row} currency={currency}>{fmtNum(row.cancelledOrderCount)}</MetricValue></td>
       <td className="num"><MetricValue metric="cancellationRate" row={row} currency={currency}>{fmtPct(row.cancellationRate)}</MetricValue></td>
       <td className="num"><MetricValue metric="addToCart" row={row} currency={currency}>{fmtNum(row.addToCart)}</MetricValue></td>
-      <td className="num"><MetricValue metric="review" row={row} currency={currency}>{row.reviewCount ? <>{fmtNum(row.reviewCount)} 单{permissions.cost ? <small>{fmtCny(row.reviewCostCny)}</small> : null}</> : "—"}</MetricValue></td>
+      <td className="num"><MetricValue metric="review" row={row} currency={currency}>{row.reviewCount ? <>{fmtNum(row.reviewCount)} 单{row.autoTrialCount ? <small>自动识别 {fmtNum(row.autoTrialCount)}</small> : null}{permissions.cost ? <small>{fmtCny(row.reviewCostCny)}</small> : null}</> : "—"}</MetricValue></td>
       <td className="num"><MetricValue metric="realOrders" row={row} currency={currency}>{fmtNum(row.realOrders)}</MetricValue></td>
       {permissions.revenue ? <td className="num"><MetricValue metric="realSales" row={row} currency={currency}><strong>{fmtCny(row.realSalesCny)}</strong></MetricValue></td> : null}
       {permissions.cost ? <>
-        <td className="num"><MetricValue metric="adOnsite" row={row} currency={currency}>{fmtCny(row.adOnsiteCny)}<small>{fmtAdLocal(row.adOnsiteLocal, currency)}</small></MetricValue></td>
+        <td className="num"><MetricValue metric="adOnsite" row={row} currency={currency}>{fmtCny(row.adOnsiteCny)}<small>{row.adAccountUsd != null ? "税前 USD " + row.adAccountUsd.toFixed(2) : fmtAdLocal(row.adOnsiteLocal, currency)}</small></MetricValue></td>
         <td className="num"><MetricValue metric="adOffsite" row={row} currency={currency}>{fmtCny(row.adOffsiteCny)}<small>{fmtAdLocal(row.adOffsiteLocal, currency)}</small></MetricValue></td>
         <td className="num"><MetricValue metric="adRebate" row={row} currency={currency}>{fmtCny(row.adRebateCny)}<small>{fmtAdLocal(row.adRebateLocal, currency)}</small>{rebateCoverage(row) ? <small>{rebateCoverage(row)}</small> : null}</MetricValue></td>
         <td className="num"><MetricValue metric="adTotal" row={row} currency={currency}>{fmtCny(row.adTotalCny)}<small>{fmtAdLocal(row.adNetLocal, currency)}</small></MetricValue></td>
@@ -562,10 +600,11 @@ const MetricCells = React.memo(function MetricCells({ row, permissions, currency
 });
 
 export function ShopDailyReport({ filters }: { filters: Filters }) {
-  const initialRange = React.useMemo(() => shopDailyDateRange("yesterday"), []);
+  const initialRange = React.useMemo(() => filters.dateFrom && filters.dateTo
+    ? { dateFrom: filters.dateFrom, dateTo: filters.dateTo } : shopDailyDateRange("yesterday"), []);
   const [reportFilters, setReportFilters] = React.useState<Filters>(() => ({
     ...filters,
-    ...shopDailyDateRange("yesterday"),
+    ...initialRange,
   }));
   const [dateDraft, setDateDraft] = React.useState(initialRange);
   const [payload, setPayload] = React.useState<ShopDailyReportPayload | null>(null);
@@ -574,7 +613,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
   const [section, setSection] = React.useState<Section>("report");
   const [reviewFocus, setReviewFocus] = React.useState<ReviewFocus | null>(null);
   const [view, setView] = React.useState<View>("shops");
-  const [dataStatus, setDataStatus] = React.useState<DataStatus>("complete");
+  const [dataStatus, setDataStatus] = React.useState<DataStatus>(normalizedPlatformKey(filters.platform || "") === "tiktok" ? "verified" : "complete");
   const [showPendingMetrics, setShowPendingMetrics] = React.useState(false);
   const [pendingShop, setPendingShop] = React.useState("");
   const [tableFullscreen, setTableFullscreen] = React.useState(false);
@@ -696,13 +735,13 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
   const singleCurrency = (payload?.currencies.length || 0) <= 1 ? payload?.currencies[0] || "" : "";
   const completeShopRows = payload?.shops || [];
   const incompleteShopRows = payload?.incompleteShops || [];
-  const shopRows = dataStatus === "complete" ? completeShopRows : incompleteShopRows;
+  const shopRows = dataStatus === "verified" ? payload?.verifiedShops || [] : dataStatus === "complete" ? completeShopRows : incompleteShopRows;
   const ready = loadedKey === filterKey && !!payload;
   const inlineRows = payload && (payload.rowsIncluded || payload.rowCount === undefined) ? payload.rows : null;
-  const dayRowCount = (dataStatus === "complete"
+  const dayRowCount = (dataStatus === "verified" ? payload?.verifiedRowCount : dataStatus === "complete"
     ? payload?.completeRowCount ?? quality?.completeRows
     : payload?.incompleteRowCount ?? quality?.incompleteRows)
-    ?? inlineRows?.filter(row => (row.dataStatus || "complete") === dataStatus).length ?? 0;
+    ?? inlineRows?.filter(row => inReport(row, dataStatus)).length ?? 0;
   const pageCount = Math.max(1, Math.ceil((view === "days" ? dayRowCount : shopRows.length) / DAY_PAGE_SIZE));
   const offset = (page - 1) * DAY_PAGE_SIZE;
   const detailKey = JSON.stringify([filterKey, payload?.reportVersion, view, page, dataStatus, expandedShop]);
@@ -731,7 +770,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
         let rows = result.rows;
         // Support servers still returning the entire report during a split deployment.
         if (!result.reportVersion) {
-          rows = rows.filter(row => (row.dataStatus || "complete") === dataStatus);
+          rows = rows.filter(row => inReport(row, dataStatus));
           rows = view === "days" ? rows.slice(offset, offset + DAY_PAGE_SIZE) : rows.filter(row => row.shopKey === expandedShop);
         }
         setDetail({ key: detailKey, rows });
@@ -755,7 +794,9 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
   const activeDatePreset = matchingShopDailyPreset(reportFilters.dateFrom || "", reportFilters.dateTo || "");
   const activePlatformKey = reportFilters.platform ? normalizedPlatformKey(reportFilters.platform) : "all";
   const tiktok = payload?.tiktok;
-  const showTikTokPanel = (permissions.revenue || permissions.cost) && (activePlatformKey === "tiktok" || Boolean(tiktok?.available));
+  const isTikTok = activePlatformKey === "tiktok";
+  const tk = tiktok?.coverage;
+  const showTikTokPanel = isTikTok || Boolean(tiktok?.available);
   const platformOptions = React.useMemo<PlatformOption[]>(() => {
     const counts = new Map<string, number>();
     const values = new Map<string, string>();
@@ -801,7 +842,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
         return;
       }
       const { rows, permissions, filters } = result;
-      const selectedRows = (rows || []).filter((row) => (row.dataStatus || "complete") === dataStatus);
+      const selectedRows = (rows || []).filter((row) => inReport(row, dataStatus));
       if (!selectedRows.length) {
         setError("当前范围没有可导出的店铺日报。");
         return;
@@ -828,12 +869,22 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
         field("支付金额(人民币)", "payCny");
       }
       field("展示数", "impressions");
-      field("商品卡点击数", "productClicks");
+      field(isTikTok ? "商品点击数" : "商品卡点击数", "productClicks");
+      if (isTikTok) {
+        field("TikTok 订单", "ttOrders");
+        field("Tokopedia 订单", "tokoOrders");
+        field("自动识别测评单", "autoTrialCount");
+        if (permissions.revenue) {
+          field("TikTok 成交人民币", "ttSalesCny");
+          field("Tokopedia 成交人民币", "tokoSalesCny");
+        }
+        if (permissions.cost) field("广告账户花费 USD（税前）", "adAccountUsd");
+      }
       field("店铺访客数", "visitors");
       field("订单数", "orderCount");
       field("取消订单数", "cancelledOrderCount");
       field("取消率", "cancellationRate");
-      field("加购人数", "addToCart");
+      field(isTikTok ? "商品加购人次" : "加购人数", "addToCart");
       field("测评数量", "reviewCount");
       if (permissions.revenue) {
         field("测评金额(人民币)", "reviewAmountCny");
@@ -855,7 +906,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
       }
       if (permissions.revenue && permissions.cost) field("ROI", "roi");
       field("点击率", "visitRate");
-      field("加购率", "addToCartRate");
+      field(isTikTok ? "商品加购人次/访客" : "加购率", "addToCartRate");
       field("转化率", "conversionRate");
       if (permissions.revenue) field("客单价(人民币)", "aovCny");
       field("TikTok买家数", "buyerCount");
@@ -885,7 +936,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
       columns.push(["提示", (row) => row.flags.map((flag) => FLAG_LABEL[flag] || flag).join(" / ")]);
       const header = columns.map(([label]) => label);
       const lines = selectedRows.map((row) => columns.map(([, read]) => read(row)));
-      downloadCsv(`店铺日报-${dataStatus === "complete" ? "完整数据" : "待补数据"}-${filters.dateFrom || ""}-${filters.dateTo || ""}.csv`, header, lines);
+      downloadCsv(`店铺日报-${dataStatus === "verified" ? "已采日报" : dataStatus === "complete" ? "完整数据" : "待补数据"}-${filters.dateFrom || ""}-${filters.dateTo || ""}.csv`, header, lines);
     } catch (requestError) {
       if (!controller.signal.aborted) setError(requestError instanceof Error ? requestError.message : "店铺日报导出失败。");
     } finally {
@@ -995,6 +1046,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
   }
 
   function selectPlatform(value: string) {
+    selectDataStatus(normalizedPlatformKey(value) === "tiktok" ? "verified" : "complete");
     setError("");
     setExpandedShop("");
     setReportFilters((current) => {
@@ -1044,14 +1096,15 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
 
   return (
     <div className="shop-daily">
+      <TikTokMetrics.Provider value={isTikTok}>
       <div className="shop-daily-head">
         <div>
-          <span className="shop-daily-eyebrow">SHOP DAILY</span>
-          <h3>店铺日报</h3>
-          <p>一行一个店铺一天。订单、成交额和成本取自中台；流量、推广费和测评通过导入或紫鸟采集写入；汇率与利润公式按「费率规则」统一计算。</p>
+
+
+          <p>{isTikTok ? "展开店铺可按天核对订单和商品，利润按中台费率规则估算。" : "按店铺和日期核对平台成交、流量和订单成本。汇率与利润按中台费率规则计算。"}</p>
         </div>
         <div className="shop-daily-actions">
-          <button className="ghost-button" type="button" onClick={() => { window.location.hash = "#tiktok-daily"; }}>TikTok 商品日报</button>
+          <button className="ghost-button" type="button" onClick={() => openProducts(reportFilters.shopKey, reportFilters.dateTo)}>TikTok 商品日报</button>
           <button className="ghost-button" type="button" onClick={() => void load()} disabled={loading}><RefreshCw size={15} />{loading ? "计算中" : "刷新"}</button>
           <button className="ghost-button" type="button" onClick={() => void exportCsv()} disabled={!ready || !dayRowCount || exporting}><Download size={15} />{exporting ? "准备中…" : "下载 CSV"}</button>
         </div>
@@ -1148,6 +1201,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
             </div>
           </section>
 
+          {isTikTok && (dataStatus !== "complete" || !quality?.completeRows) ? null : <>
           <div className="shop-daily-summary-scope"><ListChecks size={15} /><span>经营合计仅统计 <b>{fmtNum(quality?.completeRows)}</b> 行完整数据；待补数据单独查看，不参与下方指标与利润。</span></div>
 
           <div className="shop-daily-kpis">
@@ -1160,10 +1214,11 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
             {permissions.profit ? <article className={Number(totals?.profitCny) < 0 ? "negative" : "positive"}><small><MetricLabel metric="profit" detail={totals ? metricDetail("profit", totals, singleCurrency) : undefined} /></small><b>{fmtCny(totals?.profitCny)}</b>{permissions.revenue ? <span>利润率 {fmtPct(totals?.profitMargin, 1)}</span> : null}</article> : null}
           </div>
 
+          </>}
           {showTikTokPanel ? (
             <section className="shop-daily-tiktok" aria-label="TikTok 经营拆解">
               <header>
-                <div><PlatformMark platform="tiktok" /><span><strong>TikTok 经营拆解</strong><small>店铺成交、订单来源、内容归因和广告口径分开统计</small></span></div>
+                <div><PlatformMark platform="tiktok" /><span><strong>TikTok 经营拆解</strong><small>汇总已采数据，含仍有缺项的店铺。每家店每天计一条。</small></span></div>
                 <div className="shop-daily-tiktok-status">
                   <span className={tiktok?.dataStatus === "COMPLETE" ? "is-complete" : "is-partial"}>{tiktok?.dataStatus === "COMPLETE" ? "数据完整" : "数据待补"}</span>
                   {(tiktok?.channels || []).map((channel) => <em key={channel}>{salesChannelLabel(channel)}</em>)}
@@ -1171,6 +1226,28 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
               </header>
               {tiktok?.missingModules?.length ? <div className="shop-daily-tiktok-warning"><AlertTriangle size={15} />缺少：{tiktok.missingModules.join("、")}。缺失数据以“—”展示，不按 0 参与判断。</div> : null}
               <div className="shop-daily-tiktok-grid">
+                {tk ? <>
+                  <article><small>已采渠道成交 · 扣测评前</small>
+                    <b>{permissions.revenue ? fmtCny(tiktok?.business.gmvCny) : fmtNum(tiktok?.business.orders) + " 单"}</b>
+                    <span>{fmtNum(tiktok?.business.orders)} 单 · 已采 {fmtNum(tk.days)} 条</span>
+                    <p>自动识别测评 {fmtNum(tk.trials)} 单</p>
+                  </article>
+                  <article><small>{reportFilters.salesChannel === "TOKOPEDIA" ? "Tokopedia 订单" : "平台订单"}</small>
+                    <b>{reportFilters.salesChannel === "TOKOPEDIA" ? fmtNum(tk.tokoOrders) + " 单" : "TikTok " + fmtNum(tk.ttOrders)}</b>
+                    {!reportFilters.salesChannel && tk.idDays > 0 ? <>
+                      <span>Tokopedia {fmtNum(tk.tokoOrders)} 单</span>
+                      <p>印尼渠道已采 {tk.tokoDays} / {tk.idDays} 条</p>
+                    </> : <span>按所选渠道统计</span>}
+                  </article>
+                  {permissions.revenue && reportFilters.salesChannel !== "TOKOPEDIA" ? <article><small>TikTok 商品成交</small>
+                    <b>{fmtCny(tiktok?.content.videoGmvCny)}</b><span>短视频成交</span>
+                    <p>商品卡 {fmtCny(tiktok?.content.productCardGmvCny)} · 直播 {fmtCny(tiktok?.content.liveGmvCny)}</p>
+                  </article> : null}
+                  {permissions.cost && reportFilters.salesChannel !== "TOKOPEDIA" ? <article><small>广告账户花费 · 税前</small>
+                    <b>{fmtCny(tiktok?.ads.costCny)}</b><span>已采 {fmtNum(tk.adDays)} / {fmtNum(tk.days)} 条</span>
+                    {permissions.revenue ? <p>广告归因成交 {fmtCny(tiktok?.ads.grossRevenueCny)} · ROAS {fmtRatio(tiktok?.ads.roas)}</p> : null}
+                  </article> : null}
+                </> : <>
                 <article><small>业务大盘</small>{permissions.revenue ? <b>{fmtCny(tiktok?.business.gmvCny)}</b> : null}<span>{fmtNum(tiktok?.business.orders)} 单 · {fmtNum(tiktok?.business.buyers)} 位买家</span><p>{permissions.revenue ? <>退款 {fmtCny(tiktok?.business.refundCny)} · 取消 {fmtCny(tiktok?.business.cancelCny)} · </> : null}库存 {fmtNum(tiktok?.business.stockOnHand)}</p></article>
                 {permissions.revenue ? <>
                   <article><small>订单来源</small><b>{fmtCny(tiktok?.source.sellerGmvCny)}</b><span>卖家自营</span><p>联盟达人 {fmtCny(tiktok?.source.affiliateGmvCny)}</p></article>
@@ -1180,19 +1257,20 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
                   {permissions.cost ? <><b>{fmtCny(tiktok?.ads.costCny)}</b><span>广告花费{permissions.revenue ? " · ROAS " + fmtRatio(tiktok?.ads.roas) : ""}</span></> : null}
                   {permissions.revenue ? <p>广告归因成交 {fmtCny(tiktok?.ads.grossRevenueCny)}</p> : null}
                 </article>
+                </>}
               </div>
-              <footer>印尼店铺按 TikTok Shop / Tokopedia 渠道先去重、再汇总；广告归因成交额仅用于评估广告，不与店铺 GMV 相加。</footer>
+              <footer>{reportFilters.salesChannel === "TOKOPEDIA" ? "Tokopedia 单独展示渠道原数。整店成本和测评单请切回全部渠道查看。" : "印尼双渠道合计只计已采订单，流量按 TikTok 统计。广告归因成交不重复加到销售额。"} “—”表示缺数据或不适用。缺少核算依据时利润留空。</footer>
             </section>
           ) : null}
 
-          {quality && (quality.incompleteRows || quality.rowsUsingSystemRevenue || quality.rowsWithoutTraffic || quality.rowsWithoutAd || quality.rowsWithoutRate || quality.reviewOrdersWithoutAmount || quality.standaloneShopCount) ? (
+          {quality && (!isTikTok || dataStatus !== "verified") && (quality.incompleteRows || quality.rowsUsingSystemRevenue || quality.rowsWithoutTraffic || quality.rowsWithoutAd || quality.rowsWithoutRate || quality.reviewOrdersWithoutAmount || quality.standaloneShopCount) ? (
             <div className="shop-daily-quality">
               <AlertTriangle size={16} />
               <span>
                 {quality.incompleteRows ? `${quality.incompleteRows} 行关键数据待补，已从经营合计中排除；` : ""}
                 {quality.rowsUsingSystemRevenue ? `${quality.rowsUsingSystemRevenue} 行未导入平台支付金额，暂用中台出库订单；` : ""}
                 {quality.rowsWithoutTraffic ? `${quality.rowsWithoutTraffic} 行未填展示/访客/加购；` : ""}
-                {quality.rowsWithoutAd ? `${quality.rowsWithoutAd} 行未填推广费（没有投放可忽略）；` : ""}
+                {quality.rowsWithoutAd ? (isTikTok ? `${quality.rowsWithoutAd} 行没有可用的广告费。` : `${quality.rowsWithoutAd} 行未填推广费（没有投放可忽略）。`) : ""}
                 {quality.rowsWithoutRate ? `${quality.rowsWithoutRate} 行缺汇率；` : ""}
                 {quality.reviewOrdersWithoutAmount ? `${quality.reviewOrdersWithoutAmount} 条测评订单找不到金额；` : ""}
                 {quality.reviewOrdersWithoutReceived ? `${quality.reviewOrdersWithoutReceived} 条测评订单未填实际收款；` : ""}
@@ -1212,6 +1290,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
                 <button className={view === "days" ? "active" : ""} type="button" onClick={() => changeView("days")}>按日明细 <span>{showPendingReasons ? pendingCount : dayRowCount}</span></button>
               </div>
               <div className="shop-daily-data-toggle" role="group" aria-label="数据完整性筛选">
+                {isTikTok ? <button className={dataStatus === "verified" ? "active" : ""} type="button" onClick={() => selectDataStatus("verified")}>已采日报 <span>{payload?.verifiedRowCount || 0}</span></button> : null}
                 <button className={dataStatus === "complete" ? "active complete" : ""} type="button" onClick={() => selectDataStatus("complete")}>完整日报 <span>{quality?.completeRows || 0}</span></button>
                 <button className={dataStatus === "incomplete" ? "active incomplete" : ""} type="button" onClick={() => selectDataStatus("incomplete")}>待补数据 <span>{pendingCount}</span></button>
               </div>
@@ -1253,7 +1332,11 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
                     <tr className={`shop-row ${dataStatus === "incomplete" ? "is-incomplete" : ""}`} onClick={() => ready && toggleShop(shop.shopKey)}>
                       <td className="sticky">
                         <strong>{shop.shopName}</strong>
-                        <small>{[shop.platform, shop.country, shop.projectGroup].filter(Boolean).join(" · ")} · {dataStatus === "complete" ? (coverageShop ? `完整 ${coverageShop.completeDays}/${coverageShop.days} 天` : `完整 ${shop.days} 天${shop.incompleteDays ? ` · 待补 ${shop.incompleteDays} 天` : ""}`) : `待补 ${shop.days} 天 · 已排除出合计${shop.completeDays ? ` · 另有完整 ${shop.completeDays} 天` : ""}`}{shop.standaloneShop ? " · 未匹配中台" : ""}</small>
+                        {shop.tkDays ? <button className="shop-daily-order-link compact" type="button" onClick={event => {
+                          event.stopPropagation();
+                          openProducts(shop.shopKey, reportFilters.dateTo);
+                        }}>查看商品{reportFilters.dateFrom !== reportFilters.dateTo ? " · " + reportFilters.dateTo : ""}</button> : null}
+                        <small>{[shop.platform, shop.country, shop.projectGroup].filter(Boolean).join(" · ")} · {dataStatus === "verified" ? "已采 " + shop.days + " 天" + (shop.incompleteDays ? " · 待补 " + shop.incompleteDays + " 天" : "") : dataStatus === "complete" ? (coverageShop ? `完整 ${coverageShop.completeDays}/${coverageShop.days} 天` : `完整 ${shop.days} 天${shop.incompleteDays ? ` · 待补 ${shop.incompleteDays} 天` : ""}`) : `待补 ${shop.days} 天 · 已排除出合计${shop.completeDays ? ` · 另有完整 ${shop.completeDays} 天` : ""}`}{shop.standaloneShop ? " · 未匹配中台" : ""}</small>
                         {dataStatus === "complete" && coverageShop && (coverageShop.incompleteDays || coverageShop.missingDays) ? <button className="shop-daily-gap-link attention" type="button" onClick={(event) => {
                           event.stopPropagation();
                           selectDataStatus("incomplete");
@@ -1280,7 +1363,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
                     ) : null}
                     {expandedShop === shop.shopKey ? dayRows.map((row) => (
                       <tr className={`day-row ${row.dataStatus === "incomplete" ? "is-incomplete" : ""}`} key={`${row.shopKey}-${row.date}`}>
-                        <td className="sticky"><span>{row.date}</span><small>收入来源：{SOURCE_LABEL[row.sources.revenue] || row.sources.revenue}</small>
+                        <td className="sticky"><span>{row.date}</span>{productLink(row)}<small>收入来源：{SOURCE_LABEL[row.sources.revenue] || row.sources.revenue}</small>
                           {permissions.revenue ? <button className="shop-daily-order-link compact" type="button" onClick={() => openOrderDrilldown({ shopKey: row.shopKey, shopName: row.shopName, platform: row.platform, dateFrom: row.date, dateTo: row.date, label: row.date })}><PackageSearch size={13} />订单 {fmtNum(row.systemOrderCount)}</button> : null}
                         </td>
                         <MetricCells row={row} permissions={permissions} currency={row.currency} />
@@ -1291,7 +1374,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
                 }) : dayRows.map((row) => (
                   <tr className={row.dataStatus === "incomplete" ? "is-incomplete" : ""} key={`${row.shopKey}-${row.date}`}>
                     <td className="sticky">
-                      <strong>{row.date} · {row.shopName}</strong>
+                      <strong>{row.date} · {row.shopName}</strong>{productLink(row)}
                       <small>{row.currency} {row.localPerCny ? `1¥=${fmtNum(row.localPerCny)}` : ""} · 收入来源 {SOURCE_LABEL[row.sources.revenue] || row.sources.revenue}</small>
                       <span className="shop-daily-flags">{row.flags.map((flag) => <i key={flag}>{FLAG_LABEL[flag] || flag}</i>)}</span>
                       {permissions.revenue ? <button className="shop-daily-order-link compact" type="button" onClick={() => openOrderDrilldown({ shopKey: row.shopKey, shopName: row.shopName, platform: row.platform, dateFrom: row.date, dateTo: row.date, label: row.date })}><PackageSearch size={13} />查看 {fmtNum(row.systemOrderCount)} 笔订单</button> : null}
@@ -1309,8 +1392,8 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
             {!loading && !dayRowCount ? (
               <div className="shop-daily-empty">
                 <Store size={30} />
-                <h4>{dataStatus === "complete" ? "当前筛选范围暂无完整日报数据" : "当前筛选范围没有待补数据"}</h4>
-                <p>{dataStatus === "complete" ? "可切换到「待补数据」查看缺口，或调整上方日期和店铺筛选。" : "当前范围的数据均已满足经营合计口径。"}</p>
+                <h4>{dataStatus === "verified" ? "所选范围还没有可核对的新版店铺日报" : dataStatus === "complete" ? "当前筛选范围暂无完整日报数据" : "当前筛选范围没有待补数据"}</h4>
+                <p>{dataStatus !== "incomplete" ? "可切换到「待补数据」查看缺口，或调整上方日期和店铺筛选。" : "当前范围的数据均已满足经营合计口径。"}</p>
               </div>
             ) : null}
             </div>}
@@ -1340,6 +1423,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
           onExport={() => void exportOrderDetails()}
         />
       ) : null}
+      </TikTokMetrics.Provider>
     </div>
   );
 }
