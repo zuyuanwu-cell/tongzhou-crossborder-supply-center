@@ -80,7 +80,8 @@ function period(source,site){
 export function prepareReview(input,ctx){
   const {proof,report:r}=input||{};
   checkTikTokReviewProof({...ctx,proof});
-  check(r&&r.version===1&&r.site===proof.site&&r.storeId===proof.storeId&&r.shopId===proof.miaoshouShopId&&
+  const daily=r?.version===2&&r.kind==='daily-backfill';
+  check(r&&(r.version===1||daily)&&r.site===proof.site&&r.storeId===proof.storeId&&r.shopId===proof.miaoshouShopId&&
     r.hits===proof.hits&&r.sample===proof.sample,"凭据和店铺不一致");
   const now=ctx.now??Date.now(),collected=Date.parse(r.collectedAt);
   check(Number.isFinite(collected)&&collected>=proof.issuedAt-120000&&collected<=now+120000,"采集时间不正确");
@@ -89,6 +90,19 @@ export function prepareReview(input,ctx){
   const {start,end}=first,n=1+(Date.parse(end)-Date.parse(start))/day;
   const today=new Date(now+(r.site==="MY"?8:7)*3600000).toISOString().slice(0,10);
   check(n>=1&&n<=7&&end<today,"日期区间无效");
+  if(daily){
+    check(r.periods.length<=14,"逐日报表每批最多 14 天");
+    const seen=new Set();
+    const periods=r.periods.map(p=>{
+      check(validDate(p?.start)&&p.start===p.end&&p.end<today&&!seen.has(p.start),"日报日期重复或无效");
+      seen.add(p.start);
+      const result=period(p,r.site);
+      check(result.summary.links>0,"缺少商品明细，不能按零写入");
+      Object.assign(result.summary,{hits:proof.hits,sample:proof.sample});
+      return result;
+    });
+    return {proof,collectedAt:new Date(collected).toISOString(),periods,insertOnly:true};
+  }
   const windows=[[start,end],[shift(start,-n),shift(end,-n)]];
   if(n>1)for(let i=0;i<n;i++)windows.push([shift(start,i),shift(start,i)]);
   check(r.periods.length===windows.length,"采集时段不完整");
@@ -123,7 +137,7 @@ export function createReviewStore(url){
     statement_timeout:18000,idleTimeoutMillis:20000}):null;
   pool?.on("error",()=>console.warn("[tiktok-review] 连接已中断，将在下次访问重连"));
   function db(){if(!pool)err("商品核对数据库未启用",503);return pool}
-  async function save({proof:p,periods,collectedAt}){
+  async function save({proof:p,periods,collectedAt,insertOnly=false}){
     const client=await db().connect();
     try{
       await client.query("BEGIN");
@@ -136,19 +150,19 @@ export function createReviewStore(url){
         "INSERT INTO tiktok_review_periods AS t(shop_key,day_from,day_to,collected_at,node_id,summary,payload) "+
         "SELECT $1,p.start,p.\"end\",$2,$3,p.summary,p.data FROM jsonb_to_recordset($4::jsonb) p(start date,\"end\" date,summary jsonb,data jsonb) "+
         "ON CONFLICT(shop_key,day_from,day_to) DO UPDATE SET collected_at=excluded.collected_at,node_id=excluded.node_id,summary=excluded.summary,payload=excluded.payload "+
-        "WHERE t.collected_at<excluded.collected_at AND (NOT (t.summary->>'ads')::boolean OR (excluded.summary->>'ads')::boolean) "+
+        "WHERE NOT $5::boolean AND t.collected_at<excluded.collected_at AND (NOT (t.summary->>'ads')::boolean OR (excluded.summary->>'ads')::boolean) "+
         "AND (NOT (t.summary->>'dual')::boolean OR (excluded.summary->>'dual')::boolean) "+
         "AND ((t.summary->>'links')::int=0 OR (excluded.summary->>'links')::int>0) RETURNING day_from",
-        [p.shopKey,collectedAt,p.nodeId,JSON.stringify(periods)]);
+        [p.shopKey,collectedAt,p.nodeId,JSON.stringify(periods),insertOnly]);
       const receipt=await client.query("SELECT (summary->>'links')::int AS links,collected_at FROM tiktok_review_periods WHERE shop_key=$1 AND day_from=$2 AND day_to=$3",[p.shopKey,periods[0].start,periods[0].end]);
       check(receipt.rowCount===1);
       await client.query("COMMIT");
       return {written:saved.rowCount,retained:periods.length-saved.rowCount,links:receipt.rows[0].links,collectedAt:receipt.rows[0].collected_at};
     }catch(e){await client.query("ROLLBACK").catch(()=>{});throw e}finally{client.release()}
   }
-  async function list(keys){
+  async function list(keys,date=null){
     if(!keys.length)return [];
-    return (await db().query("SELECT shop_key AS key,day_from::text AS start,day_to::text AS end,collected_at AS updated,summary FROM tiktok_review_periods WHERE shop_key=ANY($1::text[]) AND day_to>=current_date-120 ORDER BY day_to DESC,day_from ASC",[keys])).rows;
+    return (await db().query("SELECT shop_key AS key,day_from::text AS start,day_to::text AS end,collected_at AS updated,summary FROM tiktok_review_periods WHERE shop_key=ANY($1::text[]) AND (($2::date IS NULL AND day_to>=current_date-120) OR (day_from=$2::date AND day_to=$2::date)) ORDER BY day_to DESC,day_from ASC",[keys,date])).rows;
   }
   async function detail(key,start,end,permissions,actor){
     const args=[key,start,end];
@@ -177,7 +191,7 @@ export function periodVisible(context,key,start,end){
   return true;
 }
 
-export async function serveReviews({store,context,permissions,actor,input,writing,log}){
+export async function serveReviews({store,context,permissions,actor,input,writing,log,metricsForDay}){
   if(!permissions.view)err("该账号无权查看店铺日报",403);
   const shops=context.shops.filter(s=>/^(ID|MY|VN)\|tiktok\|/.test(s.key)&&
     (context.visibleShopKeys===null||context.visibleShopKeys.has(s.key)));
@@ -192,13 +206,31 @@ export async function serveReviews({store,context,permissions,actor,input,writin
     }
     return {ok:true,...await store.detail(key,start,end,permissions,actor)};
   }
-  const list=await store.list(shops.map(x=>x.key));
+  const date=input.day??null;
+  if(date!==null)check(validDate(date),"请选择有效的日报日期");
+  const list=await store.list(shops.map(x=>x.key),date);
+  const overview=new Map();
+  if(date){
+    const keys=new Set(shops.map(s=>s.key));
+    for(const m of metricsForDay(date)){
+      if(m.date!==date||m.salesChannel!=="TIKTOK_SHOP"||!keys.has(m.shopKey)||!periodVisible(context,m.shopKey,date,date))continue;
+      if(m.definitionVersion!=="tiktok-shop-overview-v3"){
+        overview.set(m.shopKey,{legacy:true});
+        continue;
+      }
+      overview.set(m.shopKey,{orderCount:m.orderCount,visitors:m.visitors,impressions:m.impressions,currency:m.currency,
+        ...(permissions.revenue?{payAmount:m.payAmount}:{})});
+    }
+  }
   const periods=list.filter(r=>periodVisible(context,r.key,r.start,r.end)).map(r=>{
     const summary={...r.summary};
     if(!permissions.cost){delete summary.ads;summary.issues=summary.issues.filter(s=>!s.includes("广告"))}
-    return {...r,summary};
+    return {...r,summary,...(date?{overview:overview.get(r.key)||null}:{})};
   });
+  for(const [key,value] of overview){
+    if(!periods.some(p=>p.key===key))periods.push({key,start:date,end:date,overview:value,summary:{noProducts:true,issues:["商品待补"]}});
+  }
   return {ok:true,canNote,cost:permissions.cost,revenue:permissions.revenue,periods,
-    shops:shops.filter(s=>!context.wholeDays||periods.some(p=>p.key===s.key)).map(s=>({key:s.key,site:s.key.split("|")[0],
+    shops:shops.filter(s=>date?periodVisible(context,s.key,date,date):!context.wholeDays||periods.some(p=>p.key===s.key)).map(s=>({key:s.key,site:s.key.split("|")[0],
       name:s.displayName||s.rawName||s.key,alias:s.miaoshouShopName||s.rawName||"",linked:!!s.miaoshouShopId&&!s.miaoshouBindingStale}))};
 }

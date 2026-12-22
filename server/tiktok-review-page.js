@@ -13,7 +13,28 @@ function boot(){
   const when=x=>new Date(x).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false});
   const path="/api/shop-daily-report/tiktok-links";
   let list=null,active="",current=null,mode="both",stamp=0,source=null,editing=null;
-  const range=()=>{const [start,end]=$("range").value.split("/");return {start,end}};
+  const daily=location.pathname.endsWith("/tiktok-daily");
+  const shift=(date,n)=>new Date(Date.parse(date)+n*86400000).toISOString().slice(0,10);
+  const yesterday=new Date(Date.now()-17*3600000).toISOString().slice(0,10);
+  if(daily){
+    document.title="TikTok 商品日报 · 同舟供应链中台";
+    document.querySelector("h1").textContent="TikTok 商品日报";
+    if(window.self!==window.top){
+      document.querySelector("header > div").hidden=true;
+      document.querySelector("header .tools a").hidden=true;
+      document.body.classList.add("embedded");
+    }
+    $("dates").hidden=false;$("range").hidden=true;
+    $("day").max=yesterday;$("day").value=yesterday;
+    const change=n=>{
+      const day=shift($("day").value||yesterday,n);
+      $("day").value=day>yesterday?yesterday:day;refresh();
+    };
+    $("prev").onclick=()=>change(-1);$("next").onclick=()=>change(1);
+    $("day").onchange=()=>change(0);
+  }
+  const range=()=>{
+    if(daily)return {start:$("day").value,end:$("day").value};const [start,end]=$("range").value.split("/");return {start,end}};
   async function call(params={},post=false){
     const token=localStorage.getItem("tongzhou_auth_token");
     if(!token)throw Error("请先登录中台，再回到这里点击刷新。");
@@ -29,9 +50,12 @@ function boot(){
     for(const el of ["cards","head","body","tabs"])$(el).replaceChildren();
   }
   async function refresh(){
+    list=null;if(daily)$("next").disabled=$("day").value>=yesterday;
+    $("progress").textContent="";
     const ticket=++stamp,old=$("range").value;message("");clear();$("shops").replaceChildren();$("empty").textContent="正在读取授权店铺…";
     try{
-      const r=await call();if(ticket!==stamp)return;list=r;
+      const r=await call(daily?{day:$("day").value}:{});if(ticket!==stamp)return;list=r;
+      if(daily){renderList();return}
       const times=[...new Set(r.periods.map(p=>p.start+"/"+p.end))];
       $("range").replaceChildren();
       for(const s of times){const [a,b]=s.split("/");add($("range"),"option",dateTitle(a,b)).value=s}
@@ -46,22 +70,29 @@ function boot(){
     const q=$("findShop").value.trim().toLowerCase(),site=$("site").value;
     const shops=list.shops.filter(x=>(!site||x.site===site)&&[x.alias,x.name,x.key].some(s=>s.toLowerCase().includes(q)))
       .sort((a,b)=>Number(lookup.has(b.key))-Number(lookup.has(a.key))||a.name.localeCompare(b.name,"zh"));
-    $("progress").textContent=shops.filter(s=>lookup.has(s.key)).length+" / "+shops.length+" 家有数据";
+    const count=shops.filter(s=>{const p=lookup.get(s.key);return daily?p?.overview&&!p.overview.legacy:!!p}).length;
+    $("progress").textContent=count+" / "+shops.length+(daily?" 家有正式日报":" 家有数据");
     $("shops").replaceChildren();
     for(const s of shops){
       const b=add($("shops"),"button");b.dataset.key=s.key;
-      const p=lookup.get(s.key),small=add(b,"small",country[s.site]+" · "+(p?p.summary.links+" 个商品":s.linked?"本期未入库":"待核实店铺"),p?"ok":"pending");
+      const p=lookup.get(s.key),small=add(b,"small",country[s.site]+" · "+(p?p.summary.noProducts?"商品待补":p.summary.links+" 个商品":s.linked?"本期未入库":"待核实店铺"),p?"ok":"pending");
+      if(daily&&p)add(b,"small",!p.overview?"日报待核实":p.overview.legacy?"历史日报保留":"TikTok "+fmt(p.overview.orderCount)+" 单",!p.overview||p.overview.legacy?"pending":"ok");
       if(p?.summary.issues.length)add(small,"span","  有提示","pending");
       add(b,"b",s.alias||s.name);if(s.alias&&s.name!==s.alias)add(b,"span",s.name);
       b.onclick=()=>select(s,p);
     }
-    const selected=shops.find(x=>x.key===active&&lookup.has(x.key))||shops[0];
+    const selected=shops.find(x=>x.key===active&&(daily||lookup.has(x.key)))||shops.find(x=>lookup.get(x.key)?.overview?.orderCount!=null&&!lookup.get(x.key).summary.noProducts)||shops[0];
     if(selected)select(selected,lookup.get(selected.key));else{stamp++;clear();$("empty").textContent="没有符合条件的店铺。"}
   }
   async function select(s,p){
     const ticket=++stamp;clear();active=s.key;message("");
     for(const b of $("shops").children)b.classList.toggle("selected",b.dataset.key===active);
     if(!p){$("empty").textContent=(s.alias||s.name)+" · 本期未取得可核验的商品数据，未计为零。";return}
+    const overview=p.overview;
+    if(p.summary.noProducts){
+      const desc=overview.legacy?"历史日报保留，等待复核":"TikTok "+fmt(overview.orderCount)+" 单 · 展示 "+fmt(overview.impressions)+" · 访客 "+fmt(overview.visitors)+(list.revenue?" · 成交 "+fmt(overview.payAmount)+" "+overview.currency:"");
+      $("empty").textContent=(s.alias||s.name)+" · "+desc+"。当日商品明细待补。";return;
+    }
     $("empty").textContent="正在读取商品明细…";
     try{
       const req={key:s.key,start:p.start,end:p.end},d=await call(req);
@@ -72,7 +103,20 @@ function boot(){
       $("sub").textContent=country[s.site]+"  ·  "+(s.alias&&s.alias!==s.name?s.name+"  ·  ":"")+"订单命中 "+p.summary.hits+"/"+p.summary.sample+"  ·  北京时间 "+when(d.updated)+" 采集";
       const a=d.period;
       const card=(label,value,desc)=>{const c=add($("cards"),"section");add(c,"span",label);add(c,"b",value);add(c,"small",desc)};
-      if(a.channels){
+      const official=overview&&!overview.legacy;
+      const notices=[...a.issues];
+      if(daily&&!official)notices.unshift(overview?.legacy?"保留原版日报，以下复采数据仅供核对。":"店铺日报待核实，以下明细仅供核对。");
+      if(daily&&official){
+        card("TikTok Shop",fmt(overview.orderCount)+" 单",list.revenue?"成交 "+fmt(overview.payAmount)+" "+overview.currency:"平台订单");
+        card("TikTok 展示",fmt(overview.impressions),"访客 "+fmt(overview.visitors));
+        if(a.channels){
+          const tp=a.channels.tokopedia;
+          card("Tokopedia",fmt(tp?.orders)+" 单",list.revenue?fmt(tp?.gmv)+" IDR":"访客 "+fmt(tp?.visitors));
+          card("印尼双渠道",fmt(plus(overview.orderCount,tp?.orders))+" 单",list.revenue?fmt(plus(overview.payAmount,tp?.gmv))+" IDR":"访客不相加");
+          const tt=a.channels.tiktok;
+          if(tt&&(tt.orders!==overview.orderCount||(list.revenue&&tt.gmv!==overview.payAmount)))notices.push("商品报表与正式日报的店铺汇总有差异，顶部采用正式日报。");
+        }
+      }else if(a.channels){
         for(const [key,label] of [["total","双渠道合计"],["tiktok","TikTok Shop"],["tokopedia","Tokopedia"]]){
           const v=a.channels[key];card(label,fmt(v?.orders)+" 单", (list.revenue?fmt(v?.gmv)+" IDR":"")+(key==="total"?"":("  ·  访客 "+fmt(v?.visitors))));
         }
@@ -83,7 +127,7 @@ function boot(){
         card("商品订单合计",fmt(count("orders")),list.revenue?fmt(count("gmv"))+" "+a.currency:"跨商品可能重复");
       }
       if(list.cost)card("广告账户花费",fmt(a.costTotal)+(a.adCurrency?" "+a.adCurrency:""),a.adZone?"UTC"+a.adZone+" · 不分摊":"未取到完整数据");
-      message(a.issues.join("　"));
+      message(notices.join("　"));
       draw();
     }catch(e){if(ticket===stamp){clear();message(e.message);$("empty").textContent="读取失败，请重试。"}}
   }
@@ -166,9 +210,10 @@ section{display:grid;gap:4px;padding:14px 16px;border:1px solid #dce7ee;backgrou
 td,th{padding:10px 13px;border-bottom:1px solid #e2ebf0}td{background:white}tr:nth-child(even) td{background:#f6f9fb}tr:hover td{background:#e6f6f4}th{position:sticky;top:0;background:#193f5b;color:white;z-index:2}
 td:first-child,th:first-child{text-align:left;position:sticky;left:0;box-shadow:1px 0 3px #193f5b12;z-index:1}th:first-child{z-index:3}td:first-child span{display:block;color:#526d83;max-width:235px;overflow:hidden;text-overflow:ellipsis;font-size:12px}.mark{background:#d5f1e8!important;color:#087168;font-weight:bold}.remarks{white-space:pre-wrap;overflow-wrap:anywhere;min-width:220px;text-align:left}
 .toolbar{margin:12px 0}nav button,.tools{font-size:13px}.tools input[type=search]{width:185px}.edit{padding:4px 9px;color:#086c68}dialog{width:min(420px,90%);color:#16334b;border:none;border-radius:10px;padding:20px}dialog::backdrop{background:#12293f70}textarea{display:block;width:100%;min-height:120px;margin:12px 0}label{display:flex;align-items:center}
-[hidden]{display:none!important}@media(max-width:920px){.workspace{grid-template-columns:1fr}#shops{max-height:148px;display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr))}#grid{max-height:65vh}#cards{grid-template-columns:1fr 1fr}section{min-width:0;padding:10px}section b{font-size:18px;overflow-wrap:anywhere}td:first-child span{max-width:155px}main{padding:13px}}
+.embedded main{padding:0 2px 12px}.embedded header{margin:0 0 12px}.embedded{background:transparent}.embedded #shops{max-height:calc(100vh - 170px)}.embedded #grid{max-height:calc(100vh - 348px)}#dates{gap:4px}#dates button{min-width:35px}[hidden]{display:none!important}@media(max-width:920px){.workspace{grid-template-columns:1fr}#shops,.embedded #shops{max-height:148px;display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr))}#grid{max-height:65vh}#cards{grid-template-columns:1fr 1fr}section{min-width:0;padding:10px}section b{font-size:18px;overflow-wrap:anywhere}td:first-child span{max-width:155px}main{padding:13px}}
 </style><main><header><div><a href="/" target="_blank" rel="noopener">同舟供应链中台</a>　/　经营分析<h1>TikTok 商品核对</h1></div>
 <div class="tools"><select id="site" aria-label="站点"><option value="">全部站点</option><option value="ID">印尼</option><option value="MY">马来西亚</option><option value="VN">越南</option></select>
+<div id="dates" class="tools" hidden><button id="prev" aria-label="前一天">‹</button><input id="day" aria-label="日报日期" type="date"><button id="next" aria-label="后一天">›</button></div>
 <select id="range" aria-label="统计时段"></select><button id="refresh">刷新</button><a href="/" target="_blank" rel="noopener">登录中台 ↗</a></div></header>
 <div id="alert" role="status" hidden></div><div class="workspace"><aside><div class="line"><b>授权店铺</b><span id="progress"></span></div><input type="search" id="findShop" placeholder="搜索店铺或运营别名"><div id="shops"></div></aside>
 <article><div id="empty">正在读取…</div><div id="detail" hidden><h2 id="store"></h2><div id="sub"></div>

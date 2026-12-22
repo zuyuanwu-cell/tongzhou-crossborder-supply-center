@@ -127,7 +127,7 @@ import { createPerformanceAnalyticsQueryService } from "./performance-query-serv
 import { miaoshouBusinessDate, normalizeMiaoshouRevenueBasis, MIAOSHOU_REVENUE_BASES } from "./miaoshou-performance.js";
 import { formatDailyRow, buildShopDailyReport, normalizeShopFeeRule, parseShopDailyImport, prepareShopDailyMetrics, validateShopFeeRule, METRIC_FIELDS as SHOP_DAILY_METRIC_FIELDS } from "./shop-daily-report.js";
 import { buildShopDailyCoverage, dateTime as shopDailyDateTime, selectShopDailyRecollect } from "./shop-daily-coverage.js";
-import { createReviewStore as createTikTokReviewStore, prepareReview, serveReviews } from "./tiktok-link-reviews.js";
+import { createReviewStore as createTikTokReviewStore, prepareReview, serveReviews, validDate as validTikTokDate } from "./tiktok-link-reviews.js";
 import { sendTikTokReviewPage } from "./tiktok-review-page.js";
 import { verifyTikTokOrders, validateTikTokUpload } from "./tiktok-order-proof.js";
 import { loadShopeeBindings } from "./shopee-bindings.js";
@@ -11146,7 +11146,7 @@ async function handleRequest(req, res) {
     if (await catalogShareApi(req, res, url)) return;
 
     // Only a static, data-free login shell. All reads and notes go through daily ACLs below.
-    if (req.method === "GET" && url.pathname === "/api/shop-daily-report/tiktok-review") {
+    if (req.method === "GET" && ["/api/shop-daily-report/tiktok-review","/api/shop-daily-report/tiktok-daily"].includes(url.pathname)) {
       sendTikTokReviewPage(res);
       return;
     }
@@ -15679,8 +15679,11 @@ async function handleRequest(req, res) {
       try {
         if(writing)req.setEncoding("utf8");
         const input=writing?await parseRequestBody(req, 8192):Object.fromEntries(url.searchParams);
-        const context=await shopDailyContext(auth, {scopeOnly:true, dateFrom:qualityAddDays(new Date(Date.now()+28800000).toISOString().slice(0,10),-127), dateTo:new Date(Date.now()+28800000).toISOString().slice(0,10)});
+        const day=!writing&&validTikTokDate(input.day)?input.day:null;
+        const exact=validTikTokDate(input.start)&&validTikTokDate(input.end)&&input.start<=input.end&&Date.parse(input.end)-Date.parse(input.start)<=6*86400000;
+        const context=await shopDailyContext(auth, day?{scopeOnly:true,dateFrom:day,dateTo:day}:exact?{scopeOnly:true,dateFrom:input.start,dateTo:input.end}:{scopeOnly:true, dateFrom:qualityAddDays(new Date(Date.now()+28800000).toISOString().slice(0,10),-127), dateTo:new Date(Date.now()+28800000).toISOString().slice(0,10)});
         const result=await serveReviews({store:tikTokReviews,context,permissions,actor:auth.user.id,input,writing,
+          metricsForDay:date=>shopDailyReportStore.listMetrics({dateFrom:date,dateTo:date}).filter(m=>dailyRecordVisible(context,m)),
           log:(shopKey,start,end,productId)=>appendActionLog(auth,"填写 TikTok 商品核对意见","tiktok_link_review",shopKey,{start,end,productId})});
         sendJson(res,200,result);
       } catch(error) {

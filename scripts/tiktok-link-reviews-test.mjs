@@ -60,3 +60,28 @@ test("unauthenticated HTML shell contains no account data and uses a nonce",()=>
  assert(!data.includes(shopKey));assert(!data.includes(sellerId));assert(!data.includes(".innerHTML"));
  new Function(data.match(/<script nonce="[^"]+">([\s\S]+)<\/script>/)[1]);
 });
+
+test("signed backfills accept only distinct, complete local days and never replace a period",()=>{
+ const batch={...report,version:2,kind:"daily-backfill"};
+ assert.equal(ready(batch).insertOnly,true);
+ assert.equal(ready({...batch,periods:[period("2026-10-01")]}).periods.length,1);
+ for(const periods of [[],[period("2026-12-21")],[period("2026-02-30")],Array(15).fill(period("2026-12-19")),
+  [period("2026-12-19"),period("2026-12-19")],[{...period("2026-12-18"),end:"2026-12-19"}],
+  [{...period("2026-12-19"),rows:[],channels:null,costTotal:null}]]){
+   assert.throws(()=>ready({...batch,periods}));
+ }
+ assert.throws(()=>ready({...batch,kind:"other"}));
+ assert.throws(()=>ready(batch,{...proof,storeId:"999"}));
+});
+test("daily view joins only authorised TikTok metrics and suppresses stale totals and hidden revenue",async()=>{
+ const date="2026-12-20",shop={...context.directory[0]},ctx={shops:[shop,{key:"ID|tiktok|other"}],visibleShopKeys:null,wholeDays:new Set([JSON.stringify([shopKey,date])])};
+ const m={date,shopKey,salesChannel:"TIKTOK_SHOP",definitionVersion:"tiktok-shop-overview-v3",orderCount:3,payAmount:1200,currency:"IDR"};
+ const opts={context:ctx,permissions:{view:true},input:{day:date},store:{list:async(_,d)=>{assert.equal(d,date);return []}},
+   metricsForDay:()=>[m,{...m,shopKey:"ID|tiktok|other"},{...m,salesChannel:"TOKOPEDIA",orderCount:31},{...m,date:"2026-12-19",orderCount:10}]};
+ const out=await serveReviews(opts);assert.equal(out.shops.length,1);assert.equal(out.periods.length,1);
+ const [p]=out.periods;assert.equal(p.summary.noProducts,true);assert.equal(p.overview.orderCount,3);assert(!("payAmount" in p.overview));
+ const all=await serveReviews({...opts,permissions:{view:true,revenue:true}});assert.equal(all.periods[0].overview.payAmount,1200);
+ const old=await serveReviews({...opts,metricsForDay:()=>[{...m,definitionVersion:"tiktok-daily-v1"}]});
+ assert.deepEqual(old.periods[0].overview,{legacy:true});
+ await assert.rejects(serveReviews({...opts,input:{day:"2026-09-31"}}));
+});
