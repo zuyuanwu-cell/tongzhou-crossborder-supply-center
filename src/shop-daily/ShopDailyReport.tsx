@@ -1051,6 +1051,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
           <p>一行一个店铺一天。订单、成交额和成本取自中台；流量、推广费和测评通过导入或紫鸟采集写入；汇率与利润公式按「费率规则」统一计算。</p>
         </div>
         <div className="shop-daily-actions">
+          <button className="ghost-button" type="button" onClick={() => { window.location.hash = "#tiktok-daily"; }}>TikTok 商品日报</button>
           <button className="ghost-button" type="button" onClick={() => void load()} disabled={loading}><RefreshCw size={15} />{loading ? "计算中" : "刷新"}</button>
           <button className="ghost-button" type="button" onClick={() => void exportCsv()} disabled={!ready || !dayRowCount || exporting}><Download size={15} />{exporting ? "准备中…" : "下载 CSV"}</button>
         </div>

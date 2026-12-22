@@ -514,6 +514,7 @@ const navItems = [
   { label: "业务链路", icon: GitBranch, hash: "#business-chain", section: "stockup", childOf: "备货中心", permission: "business_chain_view", adminOnly: true },
   { label: "订单分析", icon: FileText, hash: "#order-analysis", section: "analysis", permission: "order_analysis" },
   { label: "俄罗斯仓月结", icon: FileText, hash: "#ru-warehouse-monthly", section: "analysis", permission: "ru_monthly" },
+  { label: "TikTok 商品日报", icon: Store, hash: "#tiktok-daily", section: "analysis", permission: "shop_daily_view" },
   { label: "店铺日报", icon: Store, hash: "#shop-daily", section: "analysis", permission: "shop_daily_view" },
   { label: "经营贡献", icon: BarChart3, hash: "#performance", section: "analysis", permission: "performance_analysis" },
   { label: "复盘中心", icon: Activity, hash: "#review-center", section: "analysis", permission: "action_log", adminOnly: true },
@@ -565,7 +566,7 @@ function authorizedNavItems(user: AuthUser, includeHidden = false) {
     if (item.hash === "#warehouse-home") return user.role === "warehouse";
     if (!includeHidden && "hidden" in item && item.hidden) return false;
     if ("adminOnly" in item && item.adminOnly && user.role !== "admin") return false;
-    if (item.label === "店铺日报") return canViewShopDaily(user);
+    if (item.label === "店铺日报" || item.label === "TikTok 商品日报") return canViewShopDaily(user);
     const requiredPermissions = "requiredPermissions" in item && Array.isArray(item.requiredPermissions) ? item.requiredPermissions : [];
     if (!requiredPermissions.every((permission) => hasUserPermission(user, permission))) return false;
     const permissions = [
@@ -2285,6 +2286,9 @@ function App() {
               return result;
             }}
           /></React.Suspense>
+        ) : activeView === "TikTok 商品日报" ? (
+          <iframe src="/api/shop-daily-report/tiktok-daily" title="TikTok 商品日报"
+            style={{ display: "block", width: "100%", height: "calc(100dvh - 126px)", minHeight: 540, border: 0 }} />
         ) : activeView === "店铺日报" ? (
           <ShopDailyReport filters={{}} />
         ) : activeView === "经营贡献" ? (
