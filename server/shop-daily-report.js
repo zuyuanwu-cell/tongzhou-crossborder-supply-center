@@ -282,6 +282,7 @@ function addSums(target, row) {
     if(row.tokoOrders!=null)target.tokoDays=(target.tokoDays||0)+1;
     if(row.ttOrders!=null)target.ttDays=(target.ttDays||0)+1;
     if(row.adAccountUsd!=null)target.adAccountDays=(target.adAccountDays||0)+1;
+    if(row.realSalesCny==null)target.unknownSalesDays=(target.unknownSalesDays||0)+1;
     if(row.productCostCny==null)target.unknownCostDays=(target.unknownCostDays||0)+1;
     if(row.reviewReceivedCny==null)target.unknownReceiptDays=(target.unknownReceiptDays||0)+1;
     if(row.adTotalCny==null)target.unknownAdDays=(target.unknownAdDays||0)+1;
@@ -346,6 +347,9 @@ function withRatios(sums, { singleCurrency = true } = {}) {
     if(sums.tkCartDays!==sums.tkDays){result.addToCart=null;result.addToCartRate=null}
     if(sums.unknownVisitDays){result.visitors=null;result.conversionRate=null;result.costPerVisitorCny=null;result.addToCartRate=null}
     if(sums.unknownImpressionDays){result.impressions=null;result.visitRate=null}
+    if(sums.unknownSalesDays){
+      for(const k of ["realSalesCny","realSalesLocal","realOrders","roi","aovCny","aovLocal","conversionRate"])result[k]=null;
+    }
     if(sums.unknownCostDays){result.productCostCny=null;result.operationFeeCny=null}
     if(sums.unknownReceiptDays){
       for(const k of ["reviewReceivedLocal","reviewReceivedCny","reviewCostCny","reviewLossCny"])result[k]=null;
@@ -357,7 +361,7 @@ function withRatios(sums, { singleCurrency = true } = {}) {
     }
     if(tkOnly){
       if(!adOffsiteKnownDays)result.adOffsiteCny=null;
-      result.conversionRate=result.visitors!==null&&sums.ttDays===sums.days?ratio(sums.ttTrafficOrders,result.visitors):null;
+      result.conversionRate=!sums.unknownSalesDays&&result.visitors!==null&&sums.ttDays===sums.days?ratio(sums.ttTrafficOrders,result.visitors):null;
     }
   }
   if (!singleCurrency) {
@@ -794,7 +798,7 @@ export function buildShopDailyReport({
         revenue: paySource,
         traffic: visitors !== null ? fieldSource(metric, "visitors") : impressions !== null ? fieldSource(metric, "impressions") : "none",
         ad: adCny!==null?"ziniao":adOnsiteLocal !== null ? fieldSource(metric, "adOnsite") : adOffsiteLocal !== null ? fieldSource(metric, "adOffsite") : "none",
-        review: reviewSource,
+        review: appliedReviews.length&&appliedReviews.every(x=>x.autoTrial)?"warehouse":reviewSource,
         productCost: productCostSource,
         operationFee: operationFeeSource,
       },
@@ -820,6 +824,9 @@ export function buildShopDailyReport({
         profitCny:incompleteReasons.length?null:profitCny,platformFeeCny:incompleteReasons.length?null:platformFeeCny,
         sourceDataStatus:incompleteReasons.length?"PARTIAL":"COMPLETE",
       });
+      if(flags.includes("tk_review_conflict")||flags.includes("review_amount_missing")){
+        row.realOrders=null;row.realSalesCny=null;row.realSalesLocal=null;
+      }
       if(splitCost||flags.includes("tk_cost_missing")){row.productCostCny=null;row.operationFeeCny=null}
       if(flags.includes("review_received_missing")){row.reviewReceivedLocal=null;row.reviewReceivedCny=null;row.reviewCostCny=null;row.reviewLossCny=null}
     }

@@ -38,6 +38,12 @@ export async function readDailyFacts(db,keys,{dateFrom,dateTo}){
   return rows;
 }
 
+// Shipment and COD settlement can be days apart. Filter by local order day
+// only after matching the small SKU-specific set to authorized shop days.
+export function readTrialLines(ledger){
+  return ledger.readOrders({sku:"KONGBAO-001"});
+}
+
 // Match a shipped warehouse order to a unique ERP order and the current signed
 // store pin. A missing receipt remains unknown. Manual registrations take priority.
 export function matchTrialOrders({warehouse,lookup,registered,eligible}){
@@ -61,7 +67,8 @@ export function matchTrialOrders({warehouse,lookup,registered,eligible}){
   const result=[];
   for(const [orderNo,o] of orders){
     if(!o||!o.site||o.site!==candidates.get(orderNo)||[o.appOrderStatus,o.platformOrderStatus].some(v=>closed.test(v)))continue;
-    const date=miaoshouBusinessDate(o.paidAt||o.orderStartedAt,o.site);
+    // Platform shop orders follow the placement day, especially for COD.
+    const date=miaoshouBusinessDate(o.orderStartedAt,o.site)||miaoshouBusinessDate(o.paidAt,o.site);
     const m=eligible.get(cell(String(o.shopId),date));
     if(!m||!m.shopKey.startsWith(o.site+"|")||o.currency!==m.currency)continue;
     const amount=o.orderAmount>0?o.orderAmount:o.payAmount>0?o.payAmount:null;

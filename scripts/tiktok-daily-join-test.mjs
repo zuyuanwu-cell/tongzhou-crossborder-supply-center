@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {joinTikTok} from "../server/tiktok-daily-join.js";
+import {joinTikTok,readTrialLines} from "../server/tiktok-daily-join.js";
 import {buildShopDailyReport,formatDailyRow} from "../server/shop-daily-report.js";
 import {projectShopDailyRow} from "../server/shop-daily-access.js";
 const shopKey="ID|tiktok|demo",date="2026-12-20";
@@ -59,4 +59,18 @@ test("legacy versions and separately supplied Tokopedia reports never get overwr
  const r=run({metrics:[{...m,definitionVersion:"tiktok-daily-v1"}]});
  assert.equal(r.verifiedRowCount,0);assert.equal(r.trials.length,0);assert.equal(r.row.orderCount,7);
  assert.equal(run({metrics:[m,{...m,salesChannel:"TOKOPEDIA",orderCount:2}]}).row.orderCount,9);
+});
+
+test("a COD payment or shipment on another date cannot hide a trial on the order date",async()=>{
+  const lines=await readTrialLines({readOrders(filters){
+    assert.deepEqual(filters,{sku:"KONGBAO-001"});
+    return [{...line,shipDate:"2026-12-19"}];
+  }});
+  const facts=[fact,{...fact,date:"2026-12-19"}],metrics=[m,{...m,date:"2026-12-19"}];
+  const results=[1,2].map(n=>joinTikTok({metrics:metrics.slice(0,n),shops:[shop],warehouse:lines,
+    facts:facts.slice(0,n),lookup:()=>[{...order,orderStartedAt:order.paidAt,paidAt:"2026-12-23T01:00:00Z"}],registered:[]}).trials);
+  assert.equal(results[0][0].date,date);assert.deepEqual(results[0],results[1]);
+  const conflict=run({orders:[{...order,orderAmount:250000}]});
+  assert.equal(conflict.row.realSalesCny,null);assert.equal(conflict.row.realOrders,null);
+  assert.equal(conflict.verifiedShops[0].realSalesCny,null);
 });

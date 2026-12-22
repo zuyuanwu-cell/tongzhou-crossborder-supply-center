@@ -128,7 +128,7 @@ import { miaoshouBusinessDate, normalizeMiaoshouRevenueBasis, MIAOSHOU_REVENUE_B
 import { formatDailyRow, buildShopDailyReport, normalizeShopFeeRule, parseShopDailyImport, prepareShopDailyMetrics, validateShopFeeRule, METRIC_FIELDS as SHOP_DAILY_METRIC_FIELDS } from "./shop-daily-report.js";
 import { buildShopDailyCoverage, dateTime as shopDailyDateTime, selectShopDailyRecollect } from "./shop-daily-coverage.js";
 import { createReviewStore as createTikTokReviewStore, prepareReview, serveReviews, validDate as validTikTokDate } from "./tiktok-link-reviews.js";
-import { currentTikTok,joinTikTok } from "./tiktok-daily-join.js";
+import { currentTikTok,joinTikTok,readTrialLines } from "./tiktok-daily-join.js";
 import { sendTikTokReviewPage } from "./tiktok-review-page.js";
 import { verifyTikTokOrders, validateTikTokUpload } from "./tiktok-order-proof.js";
 import { loadShopeeBindings } from "./shopee-bindings.js";
@@ -7367,7 +7367,7 @@ async function calculateDailySnapshot(params, auth, t, permissions, range, prepa
     if(keys.length){
       try{
         const facts=await t.timeAsync("tikTokDays",()=>tikTokReviews.dailyFacts(keys,range));
-        const warehouse=await inventoryLedgerStore.readOrders({sku:"KONGBAO-001",from:range.dateFrom});
+        const warehouse=await readTrialLines(inventoryLedgerStore);
         const joined=joinTikTok({metrics,shops:context.shops,facts:facts.filter(visible),warehouse,
           lookup:ids=>performanceAnalyticsStore.findMiaoshouOrdersByPlatformOrderSns(ids),
           registered:shopDailyReportStore.listReviewOrders({}).filter(r=>r.shopKey.includes("|tiktok|")),channel:params.salesChannel});
