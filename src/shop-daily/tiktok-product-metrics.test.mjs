@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import ts from "typescript";
-const src=fs.readFileSync(new URL("../src/shop-daily/tiktok-products.ts",import.meta.url),"utf8");
+const src=fs.readFileSync(new URL("./tiktok-products.ts",import.meta.url),"utf8");
 const js=ts.transpileModule(src,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
 const {summarize,metric,compare,csvCell,weekEnd}=await import("data:text/javascript;base64,"+Buffer.from(js).toString("base64"));
 const a={id:"1736399316416300457",gmv:1000,skuOrders:10,orders:9,uniqueImpressions:200,uniqueClicks:50,impressions:800,clicks:80,
