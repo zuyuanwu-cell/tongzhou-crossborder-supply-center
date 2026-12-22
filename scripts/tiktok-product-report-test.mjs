@@ -18,6 +18,14 @@ test("variant bundles are distinct, quantities deduplicated, ambiguous aliases n
   assert.equal(r[0].image,"1");assert(!("secret" in r[0]));
   assert.deepEqual(productMatches([{id,sku:"X"}],catalog),{});
 });
+test("regional SKUs select the exact national catalog entry and preserve incomplete bundles",()=>{
+ const catalog=[{sku:"ABC",country:"印度尼西亚",imageUrl:"id"},{sku:"ABC",country:"马来西亚",imageUrl:"my"}];
+ const links=[{id,sku:"ABC-IDSF001*2+missing"}];
+ assert.deepEqual(productMatches(links,catalog,"MY"),{});
+ const result=productMatches(links,catalog,"ID")[id];
+ assert.equal(result[0].image,"id");assert.equal(result[0].partial,true);
+ assert.deepEqual(productMatches([{id,sku:"ABC"}],catalog,"VN"),{});
+});
 test("report enforces every day of shop scope before resolving any product",async()=>{
  let calls=0;
  const cfg={permissions:{view:true},input:{report:"1",key,start,end},context:{shops:[{key}],visibleShopKeys:new Set([key]),wholeDays:new Set()},
