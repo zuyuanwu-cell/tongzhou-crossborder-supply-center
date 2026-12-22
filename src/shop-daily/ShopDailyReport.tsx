@@ -22,6 +22,7 @@ import {
 } from "../api";
 import { matchingShopDailyPreset, shopDailyDateRange, SHOP_DAILY_DATE_PRESETS, type ShopDailyDatePreset } from "./date-ranges";
 import { ShopDailyPending } from "./ShopDailyPending";
+import { countryKey, countryOptions } from "./country-filter";
 import { isTikTokScope, metricExportFields, reportColumns, reportScope, type ReportMetric, type ReportScope } from "./report-columns";
 import "./shop-daily.css";
 
@@ -819,10 +820,11 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
   const scope = reportScope(platform ? normalizedPlatformKey(platform) : "all", reportFilters.salesChannel);
   const isTikTok = isTikTokScope(scope);
   const showSalesChannels = isTikTok || scope === "all";
+  const activeCountry = countryKey(reportFilters.country);
   const salesChannels = [...new Set([
     ...(isTikTok ? ["TIKTOK_SHOP", "TOKOPEDIA"] : []),
     ...(payload?.options.salesChannels || []).filter(c => !isTikTok || ["TIKTOK_SHOP", "TOKOPEDIA"].includes(c)),
-  ])];
+  ])].filter(channel => channel !== "TOKOPEDIA" || !activeCountry || activeCountry === "ID");
   const metricColumns = React.useMemo(() => reportColumns(scope, permissions), [scope, permissions]);
   const showFlag = (flag: string) => scope !== "tokopedia" || flag !== "missing_ad";
   React.useEffect(() => {
@@ -830,10 +832,13 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
   }, [isTikTok, dataStatus]);
   const tk = tiktok?.coverage;
   const showTikTokPanel = isTikTok || (scope === "all" && Boolean(tiktok?.available));
+  const countryShops = React.useMemo(() => (payload?.options.shops || []).filter(shop =>
+    !activeCountry || countryKey(shop.country) === activeCountry
+  ), [payload?.options.shops, activeCountry]);
   const platformOptions = React.useMemo<PlatformOption[]>(() => {
     const counts = new Map<string, number>();
     const values = new Map<string, string>();
-    for (const shop of payload?.options.shops || []) {
+    for (const shop of countryShops) {
       const key = normalizedPlatformKey(shop.platform);
       if (!shop.platform) continue;
       counts.set(key, (counts.get(key) || 0) + 1);
@@ -854,13 +859,13 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
       if (leftIndex !== rightIndex) return (leftIndex < 0 ? 99 : leftIndex) - (rightIndex < 0 ? 99 : rightIndex);
       return left.label.localeCompare(right.label, "zh-CN");
     });
-  }, [payload?.generatedAt, reportFilters.platform, activePlatformKey]);
-  const availableShopOptions = React.useMemo(() => (payload?.options.shops || []).filter((shop) => {
-    if (reportFilters.projectGroup && shop.projectGroup !== reportFilters.projectGroup) return false;
-    if (reportFilters.platform && normalizedPlatformKey(shop.platform) !== activePlatformKey) return false;
-    if (reportFilters.country && shop.country !== reportFilters.country) return false;
-    return true;
-  }), [payload?.generatedAt, reportFilters.projectGroup, reportFilters.platform, reportFilters.country, activePlatformKey]);
+  }, [countryShops, payload?.options.platforms, reportFilters.platform, activePlatformKey]);
+  const scopeShops = React.useMemo(() => (payload?.options.shops || []).filter(shop =>
+    (!reportFilters.projectGroup || shop.projectGroup === reportFilters.projectGroup) &&
+    (activePlatformKey === "all" || normalizedPlatformKey(shop.platform) === activePlatformKey)
+  ), [payload?.options.shops, reportFilters.projectGroup, activePlatformKey]);
+  const countries = React.useMemo(() => countryOptions(scopeShops, reportFilters.country), [scopeShops, reportFilters.country]);
+  const availableShopOptions = activeCountry ? scopeShops.filter(shop => countryKey(shop.country) === activeCountry) : scopeShops;
   async function exportCsv() {
     if (!ready || exporting) return;
     const controller = new AbortController();
@@ -923,7 +928,8 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
       columns.push(["提示", (row) => row.flags.filter(showFlag).map((flag) => FLAG_LABEL[flag] || flag).join(" / ")]);
       const header = columns.map(([label]) => label);
       const lines = selectedRows.map((row) => columns.map(([, read]) => read(row)));
-      downloadCsv(`店铺日报-${dataStatus === "verified" ? "已采日报" : dataStatus === "complete" ? "完整数据" : "待补数据"}-${filters.dateFrom || ""}-${filters.dateTo || ""}.csv`, header, lines);
+      const countryLabel = countries.find(item => item.value === activeCountry)?.label;
+      downloadCsv(`店铺日报-${countryLabel ? countryLabel + "-" : ""}${dataStatus === "verified" ? "已采日报" : dataStatus === "complete" ? "完整数据" : "待补数据"}-${filters.dateFrom || ""}-${filters.dateTo || ""}.csv`, header, lines);
     } catch (requestError) {
       if (!controller.signal.aborted) setError(requestError instanceof Error ? requestError.message : "店铺日报导出失败。");
     } finally {
@@ -1053,6 +1059,17 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
     });
   }
 
+  function selectCountry(country: string) {
+    setError("");
+    setPendingShop("");
+    setExpandedShop("");
+    setReportFilters(current => ({
+      ...current, country,
+      shopKey: !country || countryKey(selectedShop?.country) === country ? current.shopKey : "",
+      salesChannel: country && country !== "ID" && current.salesChannel === "TOKOPEDIA" ? "" : current.salesChannel,
+    }));
+  }
+
   function selectShop(value: string) {
     const nextPlatform = reportFilters.platform || payload?.options.shops.find(shop => shop.value === value)?.platform || value.split("|")[1] || "";
     const nextTikTok = isTikTokScope(reportScope(normalizedPlatformKey(nextPlatform)));
@@ -1129,7 +1146,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
               <div className="shop-daily-platform-presets" role="group" aria-label="快捷平台筛选">
                 <button className={activePlatformKey === "all" ? "active" : ""} type="button" aria-pressed={activePlatformKey === "all"} onClick={() => selectPlatform("")}>
                   <span className="shop-daily-platform-mark is-all" aria-hidden="true">ALL</span>
-                  <span><strong>全部平台</strong><small>{payload?.options.shops.length || 0} 家店铺</small></span>
+                  <span><strong>全部平台</strong><small>{countryShops.length} 家店铺</small></span>
                 </button>
                 {platformOptions.map((option) => (
                   <button className={activePlatformKey === option.key ? "active" : ""} type="button" key={option.key} aria-pressed={activePlatformKey === option.key} onClick={() => selectPlatform(option.value)}>
@@ -1150,6 +1167,13 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
                   <select value={reportFilters.projectGroup || ""} onChange={(event) => selectProjectGroup(event.target.value)}>
                     <option value="">全部项目组</option>
                     {(payload?.options.projectGroups || []).map((group) => <option key={group} value={group}>{group}</option>)}
+                  </select>
+                </label>
+                <label className="country-select">
+                  <span>国家</span>
+                  <select aria-label="国家" value={activeCountry} onChange={event => selectCountry(event.target.value)}>
+                    <option value="">全部国家（{scopeShops.length} 家）</option>
+                    {countries.map(item => <option key={item.value} value={item.value}>{item.label}（{item.count} 家）</option>)}
                   </select>
                 </label>
                 <label className="shop-select">
@@ -1175,13 +1199,16 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
                     </select>
                   </label>
                 ) : null}
-                {(reportFilters.projectGroup || reportFilters.shopKey || reportFilters.salesChannel) ? (
-                  <button className="ghost-button" type="button" onClick={() => setReportFilters((current) => ({ ...current, projectGroup: "", shopKey: "", salesChannel: "" }))}>清除筛选</button>
+                {(reportFilters.projectGroup || reportFilters.country || reportFilters.shopKey || reportFilters.salesChannel) ? (
+                  <button className="ghost-button" type="button" onClick={() => { setPendingShop(""); setReportFilters(current => ({ ...current, projectGroup: "", country: "", shopKey: "", salesChannel: "" })); }}>清除筛选</button>
                 ) : null}
               </div>
             </div>
           </section>
 
+          {countryKey(payload?.filters.country) !== activeCountry ? (
+            <div className="shop-daily-empty" role="status">{error ? "所选国家的日报加载失败，请刷新重试。" : "正在按国家重新计算日报…"}</div>
+          ) : <>
           {scope === "tokopedia" || (isTikTok && (dataStatus !== "complete" || !quality?.completeRows)) ? null : <>
           <div className="shop-daily-summary-scope"><ListChecks size={15} /><span>经营合计仅统计 <b>{fmtNum(quality?.completeRows)}</b> 行完整数据；待补数据单独查看，不参与下方指标与利润。</span></div>
 
@@ -1383,6 +1410,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
             ) : null}
             </div>}
           </div>
+          </>}
         </>
       ) : section === "import" && permissions.edit ? (
         <ImportPanel payload={payload} onImported={load} />
