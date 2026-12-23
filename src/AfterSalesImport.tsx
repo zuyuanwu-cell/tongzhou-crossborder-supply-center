@@ -41,6 +41,7 @@ function Detail({ group }: { group: ImportGroup }) {
     <section><b>受影响商品</b>{input.originalItems.filter((item) => item.affectedQty).map((item) =>
       <span key={item.sku}>{item.sku} × {item.affectedQty}　单价 {yuan(item.unitCostCny)}</span>)}
       <span>{input.secondaryReason} · {responsibilityFor(input.primaryReason, input.secondaryReason).label}</span>
+      {input.order.operationFee?.status === "confirmed" && <span>仓库实收操作费 {yuan(input.order.packagingFeeCny ?? 0)} · {input.order.operationFee.orderNo}</span>}
       <span>额外承担 {yuan(input.additionalLiabilityCny)} · 客户补回 {yuan(input.customerRecoveryCny)}</span>
       {input.adjustmentReason && <span>{input.adjustmentReason}</span>}
       {input.operatorRemark && <span>备注　{input.operatorRemark}</span>}

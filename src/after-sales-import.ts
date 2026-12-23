@@ -8,7 +8,7 @@ export function reasonCode(options: Array<{ code: string; label: string }>, labe
 
 export function responsibilityFor(primary: string, secondary: string) {
   if (["仓库错发", "仓库漏发少发"].includes(primary) || secondary === "仓库发错货，客户差评不退货") {
-    return { party: "warehouse", label: "仓库承担", explanation: "履约环节责任，系统计入受影响商品成本与打包费减免。" };
+    return { party: "warehouse", label: "仓库承担", explanation: "履约环节责任，计入商品成本与操作费。" };
   }
   if (primary === "产品质量问题") return { party: "supplier_quality", label: "产品 / 供应链", explanation: "默认进入质量追责，仓库承担金额为 0；管理员可复核转责。" };
   if (["快递丢失", "运输破损"].includes(primary)) return { party: "logistics", label: "物流承运方", explanation: "默认进入物流索赔，仓库仅协助举证；包装不当时应由管理员转责。" };
@@ -133,7 +133,10 @@ export function matchOrder(group: ImportGroup, response: AfterSalesOrderSyncPayl
   const missing = liable && affected.some((item) => !(item.unitCostCny > 0));
   if (missing) pending.push("待补商品成本");
   const base = liable ? affected.reduce((sum, item) => sum + cents(item.unitCostCny) * item.affectedQty, cents(order.packagingFeeCny || 0)) : 0;
-  const amount = missing ? undefined : Math.max(0, base + cents(Number(extra)) - cents(Number(recovery))) / 100;
+  const fee = order.operationFee;
+  const feePending = liable && fee && (fee.status !== "confirmed" || fee.warehouseId !== warehouses[0].id);
+  if (feePending) pending.push(fee.reason || "实际操作费与处理仓库不匹配，请核对原单");
+  const amount = missing || feePending ? undefined : Math.max(0, base + cents(Number(extra)) - cents(Number(recovery))) / 100;
   const input: TicketInput = {
     batchImport: true, order, customer, warehouseId: warehouses[0].id, warehouseName: warehouses[0].name,
     notificationTeamId: teamId, originalItems: items, reissueItems, needsReissue, evidenceIds: [],

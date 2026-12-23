@@ -96,6 +96,7 @@ import { createMiaoshouPerformanceSyncService } from "./miaoshou-performance-syn
 import { createMiaoshouOrderAliasMatcher } from "./miaoshou-order-alias.js";
 import { createMiaoshouOrderAliasJobService } from "./miaoshou-order-alias-jobs.js";
 import { createAfterSalesService } from "./after-sales.js";
+import { actualOperationFee } from "./after-sales-operation-fee.js";
 import { lookupAfterSalesWmsOrder } from "./after-sales-wms-lookup.js";
 import { createWarehouseTicketService } from "./warehouse-tickets.js";
 import { buildReviewCenterPayload, canAccessReviewCenter } from "./review-center.js";
@@ -3519,6 +3520,12 @@ function parseFirstMileContact(value) {
 
 function effectiveWarehouseReturnConnection(connection) {
   return connection;
+}
+
+async function readAfterSalesFee(order, options) {
+  const allowed = new Set(options.map((warehouse) => warehouse.id));
+  const connections = warehouseConnections.filter((c) => allowed.has(c.id));
+  return actualOperationFee(order, connections, findWarehouseOutboundOrder);
 }
 
 function currentWmsWarehouseOptions() {
@@ -12644,6 +12651,16 @@ async function handleRequest(req, res) {
           sendJson(res, 403, { ok: false, message: "该订单不在当前账号的数据范围内。" });
           return;
         }
+        const fee = await readAfterSalesFee(result.order, warehouseOptions);
+        if (fee) {
+          const { items, ...publicFee } = fee;
+          result.order.operationFee = publicFee;
+          result.order.packagingFeeCny = fee.amountCny;
+          if (fee.status === "confirmed") {
+            result.order.warehouseId = fee.warehouseId;
+            result.order.warehouseName = fee.warehouseName;
+          }
+        }
         appendActionLog(auth, "同步售后原订单", "after_sales_order", String(payload.orderNumber || "").trim(), {
           source: result.source,
           itemCount: result.order?.items?.length || 0,
@@ -12766,6 +12783,7 @@ async function handleRequest(req, res) {
           customer: payload.customer || payload.order?.customer,
           originalItems: payload.originalItems || payload.order?.items,
           reissueItems: payload.reissueItems,
+          wrongItems: payload.wrongItems,
         }, warehouseCollaborationDataScopes(auth))) {
           sendJson(res, 403, { ok: false, message: "该售后单不在当前账号的数据范围内。" });
           return;
@@ -12775,14 +12793,23 @@ async function handleRequest(req, res) {
           requestedTeamId: payload.notificationTeamId,
           projectTeams: cachedWecomNotifications.projectTeams,
         });
-        const result = afterSalesService.create(payload, auth.user);
+        const operationFee = await readAfterSalesFee(payload.order, [warehouse]);
+        const result = afterSalesService.create(payload, auth.user, {
+          operationFee, allowSilent: auth.user.role === "admin" && canManage(auth),
+        });
         if (payload.draftId) afterSalesService.deleteDraft(payload.draftId, auth.user);
         appendActionLog(auth, "提交售后单", "after_sales_ticket", result.ticket.id, {
           originalOrderNumber: result.ticket.originalOrderNumber,
+          backfillBatch: result.ticket.backfillBatch || "",
+          silentBackfill: Boolean(result.ticket.silentBackfill),
+          operationFeeCny: result.ticket.operationFee?.amountCny,
+          outboundOrderNo: result.ticket.operationFee?.orderNo,
           responsibility: result.ticket.responsibility?.party,
           warehouseLiabilityCny: result.ticket.money?.totalWarehouseLiabilityCny,
         });
-        const notification = await deliverAfterSalesNotification(result.ticket, "created", requestOrigin(req));
+        const notification = result.ticket.silentBackfill
+          ? { status: "skipped", message: "历史错发静默补录", robotCount: 0, failedCount: 0 }
+          : await deliverAfterSalesNotification(result.ticket, "created", requestOrigin(req));
         sendJson(res, 201, { ...result, ticket: afterSalesService.get(result.ticket.id), notification });
       } catch (error) {
         sendJson(res, 400, { ok: false, message: error?.message || "创建售后单失败。" });
@@ -12910,9 +12937,12 @@ async function handleRequest(req, res) {
           sendJson(res, 404, { ok: false, message: "售后单不存在或只能由原填报人修改。" });
           return;
         }
-        const result = afterSalesService.resubmit(ticketId, payload, auth.user);
+        const operationFee = await readAfterSalesFee({ orderNumber: ticket.originalOrderNumber, warehouseId: ticket.warehouseId, platform: ticket.platform }, [{ id: ticket.warehouseId }]);
+        const result = afterSalesService.resubmit(ticketId, payload, auth.user, { operationFee });
         appendActionLog(auth, "修改并重新提交售后单", "after_sales_ticket", result.ticket.id, { primaryReason: result.ticket.primaryReason, secondaryReason: result.ticket.secondaryReason });
-        const notification = await deliverAfterSalesNotification(result.ticket, "resubmit", requestOrigin(req));
+        const notification = result.ticket.silentBackfill
+          ? { status: "skipped", message: "历史错发静默补录", robotCount: 0, failedCount: 0 }
+          : await deliverAfterSalesNotification(result.ticket, "resubmit", requestOrigin(req));
         sendJson(res, 200, { ...result, ticket: afterSalesService.get(result.ticket.id), notification });
       } catch (error) {
         sendJson(res, 400, { ok: false, message: error?.message || "重新提交售后单失败。" });

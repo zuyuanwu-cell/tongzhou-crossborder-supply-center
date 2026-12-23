@@ -3010,7 +3010,20 @@ export type AfterSalesProductOption = Omit<AfterSalesReissueItem, "quantity"> & 
   country: string;
 };
 
+export type AfterSalesOperationFee = {
+  status: "pending" | "confirmed";
+  reason?: string;
+  amountCny: number | null;
+  referenceNo?: string;
+  orderNo?: string;
+  warehouseId?: string;
+  source?: string;
+};
+
 export type AfterSalesTicket = {
+  operationFee?: AfterSalesOperationFee;
+  silentBackfill?: boolean;
+  wrongItems?: Array<{ sku: string; productName: string; unitCostCny: number; affectedQty: number }>;
   id: string;
   originalOrderNumber: string;
   orderIdentity: string;
@@ -3206,7 +3219,8 @@ export type AfterSalesOrderSyncPayload = {
     orderStartedAt: string;
     customer: AfterSalesCustomer;
     items: AfterSalesItem[];
-    packagingFeeCny: number;
+    packagingFeeCny: number | null;
+    operationFee?: AfterSalesOperationFee;
     warehouseId?: string;
     warehouseName?: string;
     warehouseOptions: Array<{ id: string; name: string; country: string }>;

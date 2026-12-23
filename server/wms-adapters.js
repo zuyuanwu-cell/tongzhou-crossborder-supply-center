@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { readYunOperationFee } from "./after-sales-operation-fee.js";
 import { isSecondRussianWarehouse } from "./ru-order-window.js";
 import { fetch as undiciFetch } from "undici";
 import { addBusinessDays, dateKeyInTimezone } from "./date-time.js";
@@ -1839,6 +1840,8 @@ function normalizeYunOutboundOrder(payload, connection, normalizedReferenceNo) {
       found: Boolean(orderNo),
       providerId: connection.providerId,
       referenceNo: normalizedReferenceNo,
+      actualReferenceNo: firstText(order.reference_no, order.refrence_no),
+      operationFeeCny: success ? readYunOperationFee(order) : null,
       orderNo,
       status: firstText(order.order_status, order.status).toUpperCase(),
       platform: firstText(order.platform),

@@ -5,6 +5,9 @@ import { calculatePackagingFeeCny, normalizedCountryKey, normalizePackagingFeeRu
 import { normalizeMiaoshouPackages } from "./miaoshou-performance.js";
 import { queryMiaoshouShopBatches } from "./miaoshou-shop-query.js";
 import { normalizeNotificationRouteSnapshot } from "./wecom-project-routing.js";
+import { assertOperationFee } from "./after-sales-operation-fee.js";
+
+export const LIABILITY_ONLY = "仅追责，不补发、不退货";
 
 export const AFTER_SALES_PRIMARY_REASONS = Object.freeze([
   "仓库错发",
@@ -16,6 +19,7 @@ export const AFTER_SALES_PRIMARY_REASONS = Object.freeze([
 ]);
 
 export const AFTER_SALES_SECONDARY_REASONS = Object.freeze([
+  LIABILITY_ONLY,
   "补发且留错品",
   "仓库发错货，客户差评不退货",
   "客户补差价留错品",
@@ -159,6 +163,7 @@ function normalizeAfterSalesReasons(input = {}) {
       input.secondaryReason,
       input.secondaryReasonCode,
       AFTER_SALES_SECONDARY_REASON_CODES,
+      { [normalizedReasonKey(LIABILITY_ONLY)]: LIABILITY_ONLY },
     ),
   };
 }
@@ -544,7 +549,7 @@ export function isAfterSalesTicketWithinScope(ticket, dataScopes = {}) {
   }
   if (scopedSkus.size) {
     const affectedItems = (ticket?.originalItems || []).filter((item) => number(item?.affectedQty ?? item?.orderedQty) > 0);
-    const ticketSkus = [...affectedItems, ...(ticket?.reissueItems || [])]
+    const ticketSkus = [...affectedItems, ...(ticket?.reissueItems || []), ...(ticket?.wrongItems || [])]
       .map((item) => normalizedSku(item?.sku))
       .filter(Boolean);
     if (!ticketSkus.length || !ticketSkus.every((sku) => scopedSkus.has(sku))) return false;
@@ -1371,6 +1376,13 @@ export function createAfterSalesService({ cachePath, uploadDir, performanceStore
     if (listDrafts(actor).some((draft) => draft.orderNumber === orderNumber)) throw new Error("该订单已有草稿，请在草稿箱中继续。");
   }
 
+  function guardOperationCharge(ref, warehouseId, ignoreId) {
+    if (store.byOrder(ref).some((t) => t.id !== ignoreId && t.warehouseId === warehouseId &&
+      t.status !== "cancelled" && t.money?.packagingFeeWaiverCny > 0)) {
+      throw new Error("该仓库的原单已计操作费，请核对已有售后，不能重复计费。");
+    }
+  }
+
   function listDrafts(actor) {
     const actorId = text(actor?.id);
     return store.listDrafts()
@@ -1420,7 +1432,7 @@ export function createAfterSalesService({ cachePath, uploadDir, performanceStore
     return store.deleteDraft(draft.id);
   }
 
-  function create(input, actor) {
+  function create(input, actor, { operationFee = null, allowSilent = false } = {}) {
     const order = input.order && typeof input.order === "object" ? input.order : {};
     const originalOrderNumber = text(order.orderNumber || input.originalOrderNumber);
     if (!originalOrderNumber) throw new Error("请先同步原订单。");
@@ -1429,6 +1441,18 @@ export function createAfterSalesService({ cachePath, uploadDir, performanceStore
     if (!AFTER_SALES_PRIMARY_REASONS.includes(primaryReason)) throw new Error("请选择售后一级分类。");
     if (!AFTER_SALES_SECONDARY_REASONS.includes(secondaryReason)) throw new Error("请选择售后二级分类。");
     const responsibility = resolveAfterSalesResponsibility(primaryReason, secondaryReason, input.responsibilityOverride);
+    const silent = input.silentBackfill === true;
+    if (silent && (!allowSilent || input.batchImport !== true || secondaryReason !== LIABILITY_ONLY || !text(input.backfillBatch))) {
+      throw new Error("仅允许管理员按批次静默补录历史错发单。");
+    }
+    if (secondaryReason === LIABILITY_ONLY && (!silent || primaryReason !== "仓库错发" || input.needsReissue || input.reissueItems?.length ||
+        input.responsibilityOverride || Number(input.additionalLiabilityCny || 0) || Number(input.customerRecoveryCny || 0))) {
+      throw new Error("历史错发仅追责，不允许补发或另行调整金额。");
+    }
+    if (responsibility.party === "warehouse" && (operationFee || silent)) {
+      assertOperationFee(operationFee, order, input.originalItems || order.items);
+      if (operationFee.amountCny > 0) guardOperationCharge(originalOrderNumber, operationFee.warehouseId);
+    }
     const originalItems = (Array.isArray(input.originalItems) ? input.originalItems : order.items || []).map((item) => ({
       sku: normalizedSku(item.sku),
       productName: text(item.productName || item.name || item.sku),
@@ -1452,7 +1476,26 @@ export function createAfterSalesService({ cachePath, uploadDir, performanceStore
       costMissing: number(item.unitCostCny) <= 0,
     })).filter((item) => item.sku && item.quantity > 0);
     if (needsReissue && !reissueItems.length) throw new Error("该处理方式需要补发，请选择补发商品和数量。");
-    const packagingFeeCny = money(order.packagingFeeCny ?? input.packagingFeeCny);
+    // Preserve the original ordered product. A historical mis-shipment has a
+    // separate cost basis, checked against the current product catalogue.
+    const wrongItems = [];
+    if (silent) {
+      if (normalizedCountryKey(order.site) !== normalizedCountryKey("俄罗斯") || !Array.isArray(input.wrongItems) ||
+          operationFee.shop !== order.shopAlias || !operationFee.shop || operationFee.warehouseId !== input.warehouseId ||
+          operationFee.items.length !== 1 || originalItems.length !== 1 || input.wrongItems?.length !== 1 ||
+          originalItems[0].orderedQty !== operationFee.items[0].quantity || originalItems[0].affectedQty !== originalItems[0].orderedQty) {
+        throw new Error("历史错发单的店铺、仓库、原单 SKU 或数量不符。");
+      }
+      const wrong = input.wrongItems[0];
+      const sku = normalizedSku(wrong.sku);
+      const product = searchProducts({ keyword: sku, country: order.site, effectiveDate: operationFee.shippedAt }).products.find((p) => p.sku === sku);
+      if (!product || !sku || sku === originalItems[0].sku || wrong.affectedQty !== originalItems[0].affectedQty ||
+          !(product.unitCostCny > 0) || product.unitCostCny !== wrong.unitCostCny) {
+        throw new Error("错发 SKU、数量或直营成本变动，请重新核实。");
+      }
+      wrongItems.push({ ...product, affectedQty: wrong.affectedQty });
+    }
+    const packagingFeeCny = money(operationFee ? operationFee.amountCny : order.packagingFeeCny ?? input.packagingFeeCny);
     if ((number(input.additionalLiabilityCny) > 0 || number(input.customerRecoveryCny) > 0) && !text(input.adjustmentReason)) {
       throw new Error("有额外承担或客户补回金额时，请填写金额调整说明。");
     }
@@ -1460,7 +1503,7 @@ export function createAfterSalesService({ cachePath, uploadDir, performanceStore
       responsibility,
       primaryReason,
       secondaryReason,
-      affectedItems: originalItems,
+      affectedItems: wrongItems.length ? wrongItems : originalItems,
       packagingFeeCny,
       additionalLiabilityCny: input.additionalLiabilityCny,
       customerRecoveryCny: input.customerRecoveryCny,
@@ -1492,6 +1535,9 @@ export function createAfterSalesService({ cachePath, uploadDir, performanceStore
       warehouseName: text(input.warehouseName || order.warehouseName),
       orderStartedAt: text(order.orderStartedAt),
       orderSyncedAt: now,
+      operationFee,
+      wrongItems,
+      ...(silent ? { silentBackfill: true, backfillBatch: text(input.backfillBatch) } : {}),
       customer,
       originalItems,
       reissueItems,
@@ -1615,7 +1661,7 @@ export function createAfterSalesService({ cachePath, uploadDir, performanceStore
     return { ok: true, ticket: updated, summary: currentSummary() };
   }
 
-  function resubmit(id, input, actor) {
+  function resubmit(id, input, actor, { operationFee = null } = {}) {
     const updated = store.update(id, (ticket) => {
       if (ticket.status !== "rejected") throw new Error("只有仓库已驳回的售后单可以修改后重新提交。");
       const { primaryReason, secondaryReason } = normalizeAfterSalesReasons({
@@ -1648,10 +1694,20 @@ export function createAfterSalesService({ cachePath, uploadDir, performanceStore
       })).filter((item) => item.sku && item.quantity > 0);
       if (needsReissue && !reissueItems.length) throw new Error("该处理方式需要补发，请选择补发商品和数量。");
       const responsibility = resolveAfterSalesResponsibility(primaryReason, secondaryReason, input.responsibilityOverride);
+      if (ticket.wrongItems?.length && (secondaryReason !== LIABILITY_ONLY || primaryReason !== "仓库错发" || needsReissue ||
+          input.responsibilityOverride || reissueItems.length || Number(input.additionalLiabilityCny || 0) || Number(input.customerRecoveryCny || 0) ||
+          JSON.stringify(originalItems) !== JSON.stringify(ticket.originalItems))) {
+        throw new Error("历史错发单不能修改原单明细、改为补发或切换追责口径。");
+      }
+      if (secondaryReason === LIABILITY_ONLY && !ticket.wrongItems?.length) throw new Error("缺少原始错发明细。");
+      if (responsibility.party === "warehouse" && operationFee) {
+        assertOperationFee(operationFee, { operationFee: ticket.operationFee || operationFee, packagingFeeCny: ticket.operationFee ? ticket.packagingFeeCny : operationFee.amountCny }, originalItems);
+        if (operationFee.amountCny > 0) guardOperationCharge(ticket.originalOrderNumber, ticket.warehouseId, ticket.id);
+      }
       const moneyBreakdown = calculateAfterSalesLiability({
         responsibility,
-        affectedItems: originalItems,
-        packagingFeeCny: ticket.packagingFeeCny,
+        affectedItems: ticket.wrongItems?.length ? ticket.wrongItems : originalItems,
+        packagingFeeCny: operationFee?.amountCny ?? ticket.packagingFeeCny,
         additionalLiabilityCny: input.additionalLiabilityCny ?? ticket.money?.additionalLiabilityCny,
         customerRecoveryCny: input.customerRecoveryCny ?? ticket.money?.customerRecoveryCny,
       });
@@ -1663,6 +1719,8 @@ export function createAfterSalesService({ cachePath, uploadDir, performanceStore
         ...ticket,
         primaryReason,
         secondaryReason,
+        operationFee: operationFee || ticket.operationFee,
+        packagingFeeCny: operationFee?.amountCny ?? ticket.packagingFeeCny,
         responsibility,
         originalItems,
         reissueItems,

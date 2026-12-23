@@ -154,8 +154,13 @@ service.saveRoute({
   ozonWarehouseName: "Ozon FBS 莫斯科仓",
   warehouseConnectionId: "ru-wh-1",
 }, admin);
+const autoMapped = service.payload(admin).skuMappings;
+assert.deepEqual(autoMapped.map((m) => m.offerId).sort(), ["TZKJ-RU-0016", "TZKJ-RU-0016**1", "TZKJ-RU-0016*1"]);
+assert.deepEqual(service.payload(admin).orders.map((o) => o.products[0].wmsSku), Array(4).fill("TZKJ-RU-0016"));
+assert.ok(autoMapped.every((m) => m.wmsSku === "TZKJ-RU-0016"), "explicit *1 and **1 suffixes must resolve to the exact base WMS SKU");
 const mapped = service.autoMap({ storeId: store.id, warehouseConnectionId: "ru-wh-1" }, admin);
-assert.equal(mapped.mapped, 4, "explicit *1 and **1 package suffixes should map to the exact base WMS SKU");
+assert.equal(mapped.existing, 3);
+assert.equal(mapped.mapped, 0, "repeating auto-map must not duplicate a mapping");
 
 payload = service.payload(admin);
 const reviewOrder = payload.orders.find((order) => order.postingNumber.endsWith("0001-1"));
