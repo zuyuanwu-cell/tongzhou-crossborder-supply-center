@@ -55,6 +55,10 @@ try {
   assert.equal(ticket.needsReissue, false);
   assert.equal(ticket.silentBackfill, true);
   assert.equal(ticket.secondaryReason, LIABILITY_ONLY);
+  const [liability] = service.settlements().items;
+  assert.equal(liability.skuSummary, "应发 RIGHT×1 / 错发计费 WRONG×1");
+  assert.equal(liability.outstandingCny, 16.97);
+  assert.equal(liability.writtenOffCny, 0);
   assert.throws(() => submit({}), /已有售后/);
   assert.throws(() => submit({ silentBackfill: false, batchImport: false, secondaryReasonCode: "wrong_item_bad_review_no_return" }), /重复计费/);
   console.log("PASS actual warehouse charge and silent historic wrong-item registration");

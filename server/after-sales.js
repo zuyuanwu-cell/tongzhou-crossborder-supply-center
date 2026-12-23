@@ -626,7 +626,9 @@ function warehouseLiabilityItems(tickets = [], batches = [], reversals = []) {
       occurredAt: text(ticket.completedAt || ticket.createdAt),
       originalOrderNumber: text(ticket.originalOrderNumber),
       reason: [text(ticket.primaryReason), text(ticket.secondaryReason)].filter(Boolean).join(" / "),
-      skuSummary: (ticket.originalItems || []).filter((item) => number(item.affectedQty) > 0).map((item) => `${text(item.sku)}×${quantity(item.affectedQty)}`).join("、"),
+      skuSummary: ticket.wrongItems?.length
+        ? `应发 ${summarizeAffectedItems(ticket.originalItems)} / 错发计费 ${summarizeAffectedItems(ticket.wrongItems)}`
+        : summarizeAffectedItems(ticket.originalItems),
       currency: "CNY",
       originalAmountCny,
       writtenOffCny,
@@ -635,6 +637,11 @@ function warehouseLiabilityItems(tickets = [], batches = [], reversals = []) {
       createdBy: text(ticket.createdBy),
     }];
   });
+}
+
+function summarizeAffectedItems(items = []) {
+  return (items || []).filter((item) => number(item.affectedQty) > 0)
+    .map((item) => `${text(item.sku)}×${quantity(item.affectedQty)}`).join("、");
 }
 
 function liabilitySummary(items = [], batches = [], reversals = []) {
