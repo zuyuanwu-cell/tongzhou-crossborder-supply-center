@@ -6848,9 +6848,10 @@ export function queryWarehouseReturns(input: {
   });
 }
 
-export function syncAfterSalesOrder(orderNumber: string) {
+export function syncAfterSalesOrder(orderNumber: string, signal?: AbortSignal) {
   return requestJson<AfterSalesOrderSyncPayload>("/api/after-sales/order-sync", {
     method: "POST",
+    signal,
     body: JSON.stringify({ orderNumber }),
   });
 }
@@ -6892,6 +6893,7 @@ export async function uploadAfterSalesFile(file: File, kind: "evidence" | "label
 }
 
 export function createAfterSalesTicket(input: {
+  batchImport?: boolean;
   draftId?: string;
   order: AfterSalesOrderSyncPayload["order"];
   customer: AfterSalesCustomer;
@@ -6923,6 +6925,7 @@ export function fetchAfterSalesDrafts() {
 }
 
 export function saveAfterSalesDraft(input: {
+  batchImport?: boolean;
   id?: string;
   orderNumber?: string;
   order: AfterSalesOrderSyncPayload["order"] | null;
@@ -6978,6 +6981,7 @@ export function attachAfterSalesLabels(id: string, input: { labelUploadIds: stri
 }
 
 export function resubmitAfterSalesTicket(id: string, input: {
+  evidenceIds?: string[];
   primaryReason: string;
   primaryReasonCode?: string;
   secondaryReason: string;

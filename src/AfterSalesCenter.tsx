@@ -57,26 +57,13 @@ import {
 } from "./api";
 import { WarehouseReturnQuery } from "./WarehouseReturnQuery";
 
-const primaryReasonOptions = [
-  { code: "warehouse_wrong_item", label: "仓库错发" },
-  { code: "warehouse_short_shipment", label: "仓库漏发少发" },
-  { code: "product_quality", label: "产品质量问题" },
-  { code: "parcel_lost", label: "快递丢失" },
-  { code: "transport_damage", label: "运输破损" },
-  { code: "sku_mapping_error", label: "SKU匹配错误" },
-];
-const secondaryReasonOptions = [
-  { code: "reship_keep_wrong_item", label: "补发且留错品" },
-  { code: "wrong_item_bad_review_no_return", label: "仓库发错货，客户差评不退货" },
-  { code: "customer_pays_difference_keep_wrong_item", label: "客户补差价留错品" },
-  { code: "full_refund_and_return", label: "客户退全款且退货" },
-];
+import { AfterSalesImport } from "./AfterSalesImport";
+import { primaryReasonOptions, secondaryReasonOptions } from "./after-sales-import-schema.json";
+import { reasonCode, responsibilityFor } from "./after-sales-import";
+import "./after-sales-import.css";
+
 const primaryReasons = primaryReasonOptions.map((item) => item.label);
 const secondaryReasons = secondaryReasonOptions.map((item) => item.label);
-
-function reasonCode(options: Array<{ code: string; label: string }>, label: string) {
-  return options.find((item) => item.label === label)?.code || "";
-}
 
 const statusMeta: Record<string, { label: string; tone: string }> = {
   pending_warehouse: { label: "待仓库接单", tone: "warning" },
@@ -210,15 +197,6 @@ function validateAfterSalesFile(file: File, kind: "evidence" | "label") {
   if (file.size > limit) throw new Error(video ? "单个视频不能超过 50MB。" : "单个图片或 PDF 不能超过 8MB。");
 }
 
-function responsibilityFor(primary: string, secondary: string) {
-  if (["仓库错发", "仓库漏发少发"].includes(primary) || secondary === "仓库发错货，客户差评不退货") {
-    return { party: "warehouse", label: "仓库承担", explanation: "履约环节责任，系统计入受影响商品成本与打包费减免。" };
-  }
-  if (primary === "产品质量问题") return { party: "supplier_quality", label: "产品 / 供应链", explanation: "默认进入质量追责，仓库承担金额为 0；管理员可复核转责。" };
-  if (["快递丢失", "运输破损"].includes(primary)) return { party: "logistics", label: "物流承运方", explanation: "默认进入物流索赔，仓库仅协助举证；包装不当时应由管理员转责。" };
-  if (primary === "SKU匹配错误") return { party: "operations", label: "运营 / 系统", explanation: "默认按映射或配置问题处理，不自动计入仓库承担。" };
-  return { party: "pending_review", label: "待选择原因", explanation: "选择一级分类后自动判断责任归属。" };
-}
 
 function customerText(customer?: AfterSalesCustomer) {
   if (!customer) return "";
@@ -232,7 +210,7 @@ function reissueText(items: AfterSalesReissueItem[]) {
 }
 
 function isImageAttachment(attachment: AfterSalesAttachment) {
-  return attachment.mimeType.startsWith("image/") || /\.(?:png|jpe?g|webp|gif|bmp)$/i.test(attachment.fileName);
+  return /^image\/(?:png|jpeg|webp|gif)$/i.test(attachment.mimeType);
 }
 
 function isVideoAttachment(attachment: AfterSalesAttachment) {
@@ -441,6 +419,9 @@ export function AfterSalesCenter({
   const [correctionPrimaryReason, setCorrectionPrimaryReason] = React.useState("");
   const [correctionSecondaryReason, setCorrectionSecondaryReason] = React.useState("");
   const [correctionNote, setCorrectionNote] = React.useState("");
+  const [correctionProof, setCorrectionProof] = React.useState<AfterSalesAttachment[]>([]);
+  const [importOpen, setImportOpen] = React.useState(false);
+  const evidenceRef = React.useRef<HTMLLabelElement>(null);
   const [productPickerOpen, setProductPickerOpen] = React.useState(false);
   const [productQuery, setProductQuery] = React.useState("");
   const [productOptions, setProductOptions] = React.useState<AfterSalesProductOption[]>([]);
@@ -727,7 +708,7 @@ export function AfterSalesCenter({
     setMessage(`${product.sku} ${product.productName} 已加入补发清单。`);
   }
 
-  async function handleEvidenceUpload(files: FileList | File[] | null) {
+  async function handleEvidenceUpload(files: FileList | File[] | null, correction = false) {
     const selected = Array.from(files || []);
     if (!selected.length) return;
     setBusy("evidence");
@@ -738,7 +719,8 @@ export function AfterSalesCenter({
         validateAfterSalesFile(file, "evidence");
         uploads.push((await uploadAfterSalesFile(file, "evidence")).upload);
       }
-      setEvidence((current) => [...current, ...uploads]);
+      const append = correction ? setCorrectionProof : setEvidence;
+      append((current) => [...current, ...uploads]);
       setMessage(`已上传 ${uploads.length} 个售后凭证。`);
     } catch (uploadError) {
       setError(uploadError instanceof Error ? uploadError.message : "上传售后凭证失败。");
@@ -872,6 +854,12 @@ export function AfterSalesCenter({
     if (effectiveNeedsReissue && !reissueItems.some((item) => item.sku && item.quantity > 0)) return setError("请选择补发商品和数量。");
     if (effectiveNeedsReissue && !customer.recipientInfo.trim()) return setError("需要补发时，请填写完整收件信息（收件人、电话和详细地址）。");
     if ((additionalLiability > 0 || customerRecovery > 0) && !adjustmentReason.trim()) return setError("有额外承担或客户补回金额时，请填写调整说明。");
+    if (!evidence.some(isImageAttachment)) {
+      setError("提交前请至少上传一张图片凭证，视频和 PDF 只能作为补充。");
+      evidenceRef.current?.focus();
+      evidenceRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+      return;
+    }
     setBusy("submit");
     setError("");
     try {
@@ -918,6 +906,7 @@ export function AfterSalesCenter({
       setCorrectionPrimaryReason(result.ticket.primaryReason || "");
       setCorrectionSecondaryReason(result.ticket.secondaryReason || "");
       setCorrectionNote("");
+      setCorrectionProof([]);
       setLabelUploads([]);
     } catch (detailError) {
       setError(detailError instanceof Error ? detailError.message : "读取售后详情失败。");
@@ -989,6 +978,7 @@ export function AfterSalesCenter({
   async function handleResubmit() {
     if (!selectedTicket) return;
     if (!correctionNote.trim()) return setError("请填写本次修改说明，方便仓库重新核查。");
+    if (![...selectedTicket.evidence, ...correctionProof].some(isImageAttachment)) return setError("请先补充至少一张图片凭证。");
     setBusy("resubmit");
     setError("");
     try {
@@ -998,6 +988,7 @@ export function AfterSalesCenter({
         secondaryReason: correctionSecondaryReason,
         secondaryReasonCode: reasonCode(secondaryReasonOptions, correctionSecondaryReason),
         correctionNote,
+        evidenceIds: correctionProof.map((file) => file.id),
         operatorRemark: selectedTicket.operatorRemark,
         originalItems: selectedTicket.originalItems,
         reissueItems: selectedTicket.reissueItems,
@@ -1099,7 +1090,7 @@ export function AfterSalesCenter({
           {drafts.map((draft) => <article key={draft.id}>
             <div className="as-draft-main"><span>{draft.id}</span><strong>{draft.orderNumber || "未填写订单号"}</strong><small>{draft.order?.shopAlias || draft.order?.platformShopName || "订单尚未同步"}{draft.warehouseName ? ` · ${draft.warehouseName}` : ""}</small></div>
             <div><span>处理方案</span><strong>{draft.primaryReason || "待确定原因"}</strong><small>{draft.secondaryReason || "待确定处理方式"}</small></div>
-            <div><span>暂存内容</span><strong>{draft.originalItems?.length || 0} 个原单 SKU · {draft.evidence?.length || 0} 个凭证</strong><small>更新于 {dateTime(draft.updatedAt)}</small></div>
+            <div><span>暂存内容</span><strong>{draft.originalItems?.length || 0} 个原单 SKU · {draft.evidence?.length || 0} 个凭证</strong><small>{!draft.evidence?.some(isImageAttachment) && <b className="as-proof-needed">待补图片 · </b>}更新于 {dateTime(draft.updatedAt)}</small></div>
             <div className="as-draft-actions"><button type="button" className="primary" onClick={() => continueDraft(draft)}>继续编辑</button><button type="button" className="danger" disabled={busy === `delete-draft:${draft.id}`} onClick={() => void handleDeleteDraft(draft)}>{busy === `delete-draft:${draft.id}` ? <LoaderCircle className="spinning" size={15} /> : <Trash2 size={15} />}删除</button></div>
           </article>)}
         </div>
@@ -1147,12 +1138,18 @@ export function AfterSalesCenter({
       {tab !== "returns" && error ? <div className="as-notice error"><AlertTriangle size={17} />{error}<button onClick={() => setError("")}><X size={15} /></button></div> : null}
       {tab !== "returns" && message ? <div className="as-notice success"><Check size={17} />{message}<button onClick={() => setMessage("")}><X size={15} /></button></div> : null}
 
+      {importOpen && canReport && <AfterSalesImport key={ownerKey} teamId={currentUser.notificationTeamId || notificationTeams?.defaultTeamId || "__global__"}
+        onClose={() => setImportOpen(false)}
+        onChanged={() => { clearAfterSalesCache(ownerKey); void loadDrafts(); void refresh(activeFiltersRef.current); }} />}
+
       {tab === "report" && canReport ? (
         <div className="after-sales-report-layout">
           <main className="after-sales-form-flow" onPaste={handleEvidencePaste}>
             {activeDraftId ? <div className="as-editing-draft"><FileText size={18} /><div><strong>正在编辑草稿 {activeDraftId}</strong><span>继续暂存不会通知仓库；点击“提交给仓库”后才会正式进入处理队列。</span></div></div> : null}
             <section className="as-step-card">
-              <div className="as-step-heading"><span>01</span><div><p>同步原单</p><h2>输入平台后台订单号</h2></div></div>
+              <div className="as-step-heading"><span>01</span><div><p>同步原单</p><h2>输入平台后台订单号</h2></div>
+                <button type="button" className="as-import-open" disabled={Boolean(busy)} onClick={() => setImportOpen(true)}><Upload size={16} />批量导入</button>
+              </div>
               <div className="as-order-search">
                 <input value={orderNumber} onChange={(event) => setOrderNumber(event.target.value)} onKeyDown={(event) => event.key === "Enter" && void handleSyncOrder()} placeholder="例如：576239876543210987" />
                 <button type="button" onClick={() => void handleSyncOrder()} disabled={busy === "sync"}>{busy === "sync" ? <LoaderCircle className="spinning" size={18} /> : <RefreshCw size={18} />}{busy === "sync" ? "正在查询订单" : "同步原订单"}</button>
@@ -1192,7 +1189,11 @@ export function AfterSalesCenter({
               </div>
               <div className={`as-responsibility ${responsibility.party}`}><ShieldCheck size={20} /><div><span>自动责任归属</span><strong>{responsibility.label}</strong><small>{responsibility.explanation}</small></div></div>
               <div className="as-evidence-zone">
-                <label><Upload size={22} /><strong>{busy === "evidence" ? "正在上传…" : "上传图片 / 视频 / PDF 凭证"}</strong><span>点击选择，或直接 Ctrl+V 粘贴；图片/PDF 不超过 8MB，视频不超过 50MB，一次最多 8 个</span><input type="file" accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,video/mp4,video/quicktime,video/webm,.mov" multiple hidden onChange={(event) => { void handleEvidenceUpload(event.target.files); event.currentTarget.value = ""; }} /></label>
+                <label ref={evidenceRef} tabIndex={-1}><Upload size={22} />
+                  <strong><b className="as-proof-needed">* </b>{busy === "evidence" ? "正在上传…" : evidence.some(isImageAttachment) ? "已有图片凭证，点击补充" : "请上传至少一张图片凭证"}</strong>
+                  <span>点击选择或 Ctrl+V 粘贴。图片 / PDF ≤ 8 MB，视频 ≤ 50 MB，每次最多 8 个。视频和 PDF 仅作补充。</span>
+                  <input type="file" disabled={Boolean(busy)} aria-label="上传图片凭证或补充附件" accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,video/mp4,video/quicktime,video/webm,.mov" multiple hidden onChange={(event) => { void handleEvidenceUpload(event.target.files); event.currentTarget.value = ""; }} />
+                </label>
                 <AttachmentList attachments={evidence} onDownload={handleDownload} onPreview={setPreviewImage} onError={setError} />
               </div>
               <label className="as-textarea"><span>运营备注</span><textarea value={operatorRemark} onChange={(event) => setOperatorRemark(event.target.value)} placeholder="说明客户反馈、沟通结果、退款情况及需要仓库注意的事项。" /></label>
@@ -1279,7 +1280,14 @@ export function AfterSalesCenter({
               <section className="as-drawer-section"><header><div><small>补发清单</small><strong>{selectedTicket.needsReissue ? `${selectedTicket.reissueItems.length} 个 SKU` : "无需补发"}</strong></div>{selectedTicket.needsReissue ? <button type="button" onClick={() => void copyText(reissueText(selectedTicket.reissueItems), "补发产品信息")}><Copy size={15} />复制补发清单</button> : null}</header>{selectedTicket.needsReissue ? <div className="as-drawer-items as-drawer-product-items">{selectedTicket.reissueItems.map((item) => <div key={item.sku}><ProductThumbnail imageUrl={item.imageUrl} title={item.productName || item.sku} description={`${item.sku} · 补发 ${item.quantity} 件`} onPreview={setPreviewImage} /><span className="as-drawer-item-copy"><span>{item.sku}</span><strong>{item.productName}</strong></span><b>× {item.quantity}</b></div>)}</div> : <div className="as-empty-inline">该售后单无需仓库补发。</div>}</section>
               <section className="as-drawer-section"><header><div><small>问题说明</small><strong>{selectedTicket.primaryReason} / {selectedTicket.secondaryReason}</strong></div></header><p>{selectedTicket.operatorRemark || "运营未填写补充备注。"}</p><AttachmentList attachments={selectedTicket.evidence || []} onDownload={handleDownload} onPreview={setPreviewImage} onError={setError} /></section>
               {selectedTicket.status === "rejected" ? <section className="as-drawer-section as-rejection-card"><header><div><small>仓库驳回原因</small><strong>请运营核实并修正后重新提交</strong></div></header><p>{selectedTicket.rejectionReason || selectedTicket.warehouseRemark || "仓库未填写驳回原因。"}</p></section> : null}
-              {selectedTicket.status === "rejected" && canReport && (canAdmin || selectedTicket.createdById === currentUser.id) ? <section className="as-drawer-section as-correction-form"><header><div><small>运营修改</small><strong>修正分类并重新提交</strong></div></header><div className="as-reason-grid"><label><span>售后一级分类</span><select value={correctionPrimaryReason} onChange={(event) => setCorrectionPrimaryReason(event.target.value)}>{primaryReasons.map((reason) => <option key={reason}>{reason}</option>)}</select></label><label><span>售后二级分类</span><select value={correctionSecondaryReason} onChange={(event) => setCorrectionSecondaryReason(event.target.value)}>{secondaryReasons.map((reason) => <option key={reason}>{reason}</option>)}</select></label></div><label className="as-textarea"><span>修改说明 *</span><textarea value={correctionNote} onChange={(event) => setCorrectionNote(event.target.value)} placeholder="说明已核实的事实和本次修改内容，仓库会重新收到通知。" /></label><button className="as-resubmit-button" type="button" disabled={Boolean(busy)} onClick={() => void handleResubmit()}>{busy === "resubmit" ? <LoaderCircle className="spinning" size={17} /> : <Send size={17} />}修改后重新提交</button></section> : null}
+              {selectedTicket.status === "rejected" && canReport && (canAdmin || selectedTicket.createdById === currentUser.id) ? <section className="as-drawer-section as-correction-form"><header><div><small>运营修改</small><strong>修正分类并重新提交</strong></div></header><div className="as-reason-grid"><label><span>售后一级分类</span><select value={correctionPrimaryReason} onChange={(event) => setCorrectionPrimaryReason(event.target.value)}>{primaryReasons.map((reason) => <option key={reason}>{reason}</option>)}</select></label><label><span>售后二级分类</span><select value={correctionSecondaryReason} onChange={(event) => setCorrectionSecondaryReason(event.target.value)}>{secondaryReasons.map((reason) => <option key={reason}>{reason}</option>)}</select></label></div>
+                <label><span>图片凭证 *　{selectedTicket.evidence.some(isImageAttachment) ? "沿用原单图片，可补充" : "请至少补充一张图片"}</span>
+                  <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple disabled={Boolean(busy)}
+                    onChange={(e) => { void handleEvidenceUpload(e.target.files, true); e.currentTarget.value = ""; }} />
+                </label>
+                {correctionProof.length > 0 && <AttachmentList attachments={correctionProof} onDownload={handleDownload} onPreview={setPreviewImage} onError={setError} />}
+                {error && <p className="as-proof-needed" role="alert">{error}</p>}
+                <label className="as-textarea"><span>修改说明 *</span><textarea value={correctionNote} onChange={(event) => setCorrectionNote(event.target.value)} placeholder="说明已核实的事实和本次修改内容，仓库会重新收到通知。" /></label><button className="as-resubmit-button" type="button" disabled={Boolean(busy)} onClick={() => void handleResubmit()}>{busy === "resubmit" ? <LoaderCircle className="spinning" size={17} /> : <Send size={17} />}修改后重新提交</button></section> : null}
               {selectedTicket.needsReissue ? <section className="as-drawer-section"><header><div><small>补发面单</small><strong>{canWarehouse ? "上传后立即归档并通知运营" : "仓库上传后可在此查看"}</strong></div><span className="as-preview-hint"><ZoomIn size={13} />图片可放大</span></header>{canWarehouse ? <label className="as-label-upload"><Upload size={18} /><span>{busy === "label" ? "正在上传并通知…" : "选择图片或 PDF 面单"}</span><input type="file" accept="image/png,image/jpeg,image/webp,image/gif,application/pdf" multiple hidden onChange={(event) => void handleLabelUpload(event.target.files)} /></label> : null}<AttachmentList attachments={[...(selectedTicket.labelUploads || []), ...(canWarehouse ? labelUploads : [])]} onDownload={handleDownload} onPreview={setPreviewImage} onError={setError} /></section> : null}
               {canWarehouse ? <section className="as-drawer-section"><label className="as-textarea"><span>仓库处理备注</span><textarea value={warehouseRemark} onChange={(event) => setWarehouseRemark(event.target.value)} placeholder="填写核查结果、补发物流单号或完结说明。" /></label></section> : selectedTicket.warehouseRemark ? <section className="as-drawer-section"><header><div><small>仓库处理说明</small><strong>最近更新</strong></div></header><p>{selectedTicket.warehouseRemark}</p></section> : null}
               {selectedTicket.notifications?.length ? <section className="as-drawer-section as-notification-state"><header><div><small>企业微信通知</small><strong>最近一次：{selectedTicket.notifications.at(-1)?.status === "sent" ? "已发送" : selectedTicket.notifications.at(-1)?.status === "failed" ? "发送失败" : "未配置"}</strong></div></header><span>{selectedTicket.notifications.at(-1)?.routeLabel || "默认通知路由"}{selectedTicket.notifications.at(-1)?.fallback ? " · 已使用兜底群" : ""}{selectedTicket.notifications.at(-1)?.mentionedCount ? ` · 已提醒 ${selectedTicket.notifications.at(-1)?.mentionedCount} 人` : ""} · {dateTime(selectedTicket.notifications.at(-1)?.createdAt)}{selectedTicket.notifications.at(-1)?.message ? ` · ${selectedTicket.notifications.at(-1)?.message}` : ""}</span></section> : null}

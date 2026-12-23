@@ -1,0 +1,62 @@
+{
+  "headers": [
+    "平台后台订单号",
+    "售后一级分类",
+    "售后二级分类",
+    "受影响数量",
+    "受影响SKU",
+    "图片文件名",
+    "处理仓库",
+    "补发数量",
+    "完整收件信息",
+    "额外承担（元）",
+    "客户补回（元）",
+    "金额调整说明",
+    "运营备注"
+  ],
+  "maxRows": 200,
+  "primaryReasonOptions": [
+    {
+      "code": "warehouse_wrong_item",
+      "label": "仓库错发"
+    },
+    {
+      "code": "warehouse_short_shipment",
+      "label": "仓库漏发少发"
+    },
+    {
+      "code": "product_quality",
+      "label": "产品质量问题"
+    },
+    {
+      "code": "parcel_lost",
+      "label": "快递丢失"
+    },
+    {
+      "code": "transport_damage",
+      "label": "运输破损"
+    },
+    {
+      "code": "sku_mapping_error",
+      "label": "SKU匹配错误"
+    }
+  ],
+  "secondaryReasonOptions": [
+    {
+      "code": "reship_keep_wrong_item",
+      "label": "补发且留错品"
+    },
+    {
+      "code": "wrong_item_bad_review_no_return",
+      "label": "仓库发错货，客户差评不退货"
+    },
+    {
+      "code": "customer_pays_difference_keep_wrong_item",
+      "label": "客户补差价留错品"
+    },
+    {
+      "code": "full_refund_and_return",
+      "label": "客户退全款且退货"
+    }
+  ]
+}

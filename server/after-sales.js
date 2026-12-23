@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { extname, resolve } from "node:path";
 import { calculatePackagingFeeCny, normalizedCountryKey, normalizePackagingFeeRules } from "./performance-analytics.js";
@@ -117,6 +117,18 @@ function afterSalesUploadMimeType(input = {}) {
   const explicit = text(input.mimeType).toLowerCase().split(";")[0].replace("image/jpg", "image/jpeg");
   if (AFTER_SALES_UPLOAD_TYPES[explicit]) return explicit;
   return AFTER_SALES_EXTENSION_TYPES[extname(text(input.fileName)).toLowerCase()] || "";
+}
+
+// Extensions and browser-supplied MIME types alone cannot establish image evidence.
+function matchesImageHeader(bytes, mime) {
+  if (bytes.length < 12) return false;
+  switch (mime) {
+    case "image/png": return bytes.length >= 24 && bytes.toString("hex", 0, 8) === "89504e470d0a1a0a" && bytes.toString("latin1", 12, 16) === "IHDR";
+    case "image/jpeg": return bytes.toString("hex", 0, 3) === "ffd8ff";
+    case "image/webp": return bytes.toString("latin1", 0, 4) === "RIFF" && bytes.toString("latin1", 8, 12) === "WEBP";
+    case "image/gif": return /^GIF8[79]a$/.test(bytes.toString("latin1", 0, 6));
+    default: return false;
+  }
 }
 
 function normalizedReasonKey(value) {
@@ -1268,6 +1280,9 @@ export function createAfterSalesService({ cachePath, uploadDir, performanceStore
     if (kind === "label" && mimeType.startsWith("video/")) throw new Error("补发面单仅支持图片或 PDF，视频请上传到售后问题凭证。");
     const bytes = Buffer.isBuffer(input.bytes) ? input.bytes : Buffer.from(input.bytes || []);
     if (!bytes.length) throw new Error("文件内容为空。");
+    if (kind === "evidence" && mimeType.startsWith("image/") && !matchesImageHeader(bytes, mimeType)) {
+      throw new Error("图片凭证格式与内容不符，请重新选择有效图片。");
+    }
     const maxBytes = mimeType.startsWith("video/") ? AFTER_SALES_VIDEO_MAX_BYTES : AFTER_SALES_DOCUMENT_MAX_BYTES;
     if (bytes.length > maxBytes) throw new Error(mimeType.startsWith("video/") ? "单个视频不能超过 50MB。" : "单个图片或 PDF 不能超过 8MB。");
     const suffix = AFTER_SALES_UPLOAD_TYPES[mimeType];
@@ -1317,6 +1332,45 @@ export function createAfterSalesService({ cachePath, uploadDir, performanceStore
     return unique.map((id) => store.getUpload(id)).filter((upload) => upload && upload.kind === kind);
   }
 
+  function validProof(upload) {
+    if (upload.kind !== "evidence" || !upload.mimeType?.startsWith("image/")) return false;
+    const file = uploadPath(upload.id);
+    if (!file) return false;
+    const fd = openSync(file.path, "r");
+    try {
+      const header = Buffer.alloc(24);
+      return matchesImageHeader(header.subarray(0, readSync(fd, header)), upload.mimeType);
+    } finally {
+      closeSync(fd);
+    }
+  }
+
+  function uploadedEvidence(ids, actor) {
+    const requested = new Set((Array.isArray(ids) ? ids : []).map(text));
+    const added = attachments(ids, "evidence");
+    if (requested.size !== added.length || added.some((file) => !actor?.id || file.uploadedById !== text(actor.id))) {
+      throw new Error("图片凭证或补充附件不存在、类型错误或不属于当前账号，请重新上传。");
+    }
+    return added;
+  }
+
+  function operatorEvidence(ids, actor, previous = []) {
+    const added = uploadedEvidence(ids, actor);
+    const evidence = [...new Map([...previous, ...added].map((file) => [file.id, file])).values()];
+    if (!evidence.some(validProof)) throw new Error("请至少上传一张图片凭证，视频和 PDF 只能作为补充。");
+    return evidence;
+  }
+
+  // Recheck against current state inside the same synchronous write as create/save.
+  function guardBatch(input, orderNumber, actor) {
+    if (input.batchImport !== true) return;
+    if (!orderNumber || orderNumber !== text(input.order?.orderNumber) || input.id || input.draftId) {
+      throw new Error("批量导入需要匹配原订单，不能覆盖已有记录。");
+    }
+    if (store.byOrder(orderNumber).length) throw new Error("该订单已有售后记录，请在单笔填报中核实。");
+    if (listDrafts(actor).some((draft) => draft.orderNumber === orderNumber)) throw new Error("该订单已有草稿，请在草稿箱中继续。");
+  }
+
   function listDrafts(actor) {
     const actorId = text(actor?.id);
     return store.listDrafts()
@@ -1327,6 +1381,7 @@ export function createAfterSalesService({ cachePath, uploadDir, performanceStore
   function saveDraft(input, actor) {
     const actorId = text(actor?.id);
     if (!actorId) throw new Error("当前账号无法保存草稿。");
+    guardBatch(input, text(input.orderNumber || input.order?.orderNumber), actor);
     const requestedId = text(input.id || input.draftId);
     const existing = requestedId ? store.getDraft(requestedId) : null;
     if (requestedId && (!existing || existing.createdById !== actorId)) throw new Error("售后草稿不存在或不属于当前账号。");
@@ -1350,7 +1405,7 @@ export function createAfterSalesService({ cachePath, uploadDir, performanceStore
       primaryReason: AFTER_SALES_PRIMARY_REASONS.includes(normalizedReasons.primaryReason) ? normalizedReasons.primaryReason : text(input.primaryReason),
       secondaryReason: AFTER_SALES_SECONDARY_REASONS.includes(normalizedReasons.secondaryReason) ? normalizedReasons.secondaryReason : text(input.secondaryReason),
       needsReissue: input.needsReissue === true,
-      evidence: attachments(input.evidenceIds, "evidence"),
+      evidence: uploadedEvidence(input.evidenceIds, actor),
       operatorRemark: text(input.operatorRemark),
       additionalLiabilityCny: money(input.additionalLiabilityCny),
       customerRecoveryCny: money(input.customerRecoveryCny),
@@ -1369,6 +1424,7 @@ export function createAfterSalesService({ cachePath, uploadDir, performanceStore
     const order = input.order && typeof input.order === "object" ? input.order : {};
     const originalOrderNumber = text(order.orderNumber || input.originalOrderNumber);
     if (!originalOrderNumber) throw new Error("请先同步原订单。");
+    guardBatch(input, originalOrderNumber, actor);
     const { primaryReason, secondaryReason } = normalizeAfterSalesReasons(input);
     if (!AFTER_SALES_PRIMARY_REASONS.includes(primaryReason)) throw new Error("请选择售后一级分类。");
     if (!AFTER_SALES_SECONDARY_REASONS.includes(secondaryReason)) throw new Error("请选择售后二级分类。");
@@ -1443,7 +1499,7 @@ export function createAfterSalesService({ cachePath, uploadDir, performanceStore
       secondaryReason,
       responsibility,
       needsReissue,
-      evidence: attachments(input.evidenceIds, "evidence"),
+      evidence: operatorEvidence(input.evidenceIds, actor),
       labelUploads: [],
       operatorRemark: text(input.operatorRemark),
       warehouseRemark: "",
@@ -1612,6 +1668,7 @@ export function createAfterSalesService({ cachePath, uploadDir, performanceStore
         reissueItems,
         needsReissue,
         customer: nextCustomer,
+        evidence: operatorEvidence(input.evidenceIds, actor, ticket.evidence || []),
         operatorRemark: text(input.operatorRemark ?? ticket.operatorRemark),
         adjustmentReason: text(input.adjustmentReason ?? ticket.adjustmentReason),
         money: moneyBreakdown,

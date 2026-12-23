@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import {
@@ -273,7 +273,7 @@ try {
   const evidence = service.saveUpload({
     fileName: "proof.png",
     kind: "evidence",
-    dataUrl: "data:image/png;base64,iVBORw0KGgo=",
+    dataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
   }, actor, "http://localhost:8787");
   const videoEvidence = service.saveUploadBytes({
     fileName: "customer-feedback.mp4",
@@ -311,6 +311,17 @@ try {
   assert.equal(draft.secondaryReason, "仓库发错货，客户差评不退货");
   assert.equal(service.listDrafts(actor).length, 1);
   assert.equal(service.listDrafts({ id: "other-user" }).length, 0, "drafts must remain private to their creator");
+  const batch = { order: synced.order, primaryReason: "仓库错发", secondaryReason: "客户退全款且退货", batchImport: true };
+  assert.throws(() => service.saveDraft(batch, actor), /已有草稿/);
+  assert.throws(() => service.create(batch, actor), /已有草稿/);
+  const submit = { ...batch, batchImport: false };
+  const pdf = service.saveUploadBytes({ fileName: "other.pdf", bytes: Buffer.from("%PDF-1.4") }, actor);
+  const wrongKind = service.saveUploadBytes({ fileName: "wrong.jpg", kind: "label", bytes: Buffer.from("label") }, actor);
+  assert.throws(() => service.saveUploadBytes({ fileName: "fake.png", bytes: Buffer.from("%PDF-1.4") }, actor), /图片凭证格式/);
+  for (const evidenceIds of [[], [videoEvidence.id], [pdf.id], ["unknown"], [wrongKind.id]]) {
+    assert.throws(() => service.create({ ...submit, evidenceIds }, actor), /图片凭证/);
+  }
+  assert.throws(() => service.create({ ...submit, evidenceIds: [evidence.id] }, { id: "not-uploader" }), /不属于/);
   const created = service.create({
     order: synced.order,
     customer: synced.order.customer,
@@ -332,6 +343,8 @@ try {
   assert.match(created.ticket.id, /^AS-\d{8}-0001$/);
   assert.equal(created.ticket.money.totalWarehouseLiabilityCny, 30.7);
   assert.equal(created.ticket.evidence.length, 2);
+  assert.throws(() => service.create({ ...batch, evidenceIds: [evidence.id] }, actor), /已有售后/);
+  assert.throws(() => service.saveDraft(batch, actor), /已有售后/);
   assert.equal(created.ticket.warehouseId, "warehouse-id");
   assert.equal(created.ticket.notificationRoute.teamId, "team-a");
   assert.equal(created.ticket.primaryReason, "仓库漏发少发");
@@ -354,12 +367,19 @@ try {
   assert.equal(rejected.ticket.status, "rejected");
   assert.match(rejected.ticket.rejectionReason, /并非仓库错发/);
   assert.throws(() => service.resubmit(created.ticket.id, { primaryReason: "SKU匹配错误", secondaryReason: "补发且留错品" }, actor), /修改说明/);
+  const proofPath = resolve(tempDir, "uploads", evidence.id);
+  renameSync(proofPath, proofPath + ".missing");
+  assert.throws(() => service.resubmit(created.ticket.id, { correctionNote: "缺图重提", evidenceIds: [pdf.id] }, actor), /图片凭证/);
+  const replacement = service.saveUploadBytes({ fileName: "extra.gif", bytes: Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64") }, actor);
   const resubmitted = service.resubmit(created.ticket.id, {
+    evidenceIds: [replacement.id],
     primaryReason: "仓库错发",
     secondaryReason: "补发且留错品",
     correctionNote: "已复核仓库出库照片，维持仓库错发并补充说明",
   }, actor);
   assert.equal(resubmitted.ticket.status, "pending_warehouse");
+  assert.equal(resubmitted.ticket.evidence.length, 3);
+  renameSync(proofPath + ".missing", proofPath);
   assert.equal(resubmitted.ticket.rejectionHistory.length, 1);
   const accepted = service.updateWarehouse(created.ticket.id, { action: "accept", warehouseRemark: "已核查" }, warehouse);
   assert.equal(accepted.ticket.status, "processing");

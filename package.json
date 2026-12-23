@@ -76,6 +76,7 @@
     "test:ozon-db": "node scripts/ozon-integration-db-test.mjs",
     "test:ozon-server": "node scripts/ozon-server-boot-test.mjs",
     "test:after-sales": "node scripts/after-sales-test.mjs",
+    "test:after-sales-import": "node scripts/after-sales-import-test.mjs",
     "test:review-center": "node scripts/review-center-test.mjs",
     "test:warehouse-tickets": "node scripts/warehouse-tickets-test.mjs",
     "test:warehouse-returns": "node scripts/warehouse-return-query-test.mjs",
