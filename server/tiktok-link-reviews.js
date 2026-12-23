@@ -79,65 +79,11 @@ function period(source,site){
   return {start:source.start,end:source.end,summary,data};
 }
 
-// A repair is scoped to one missing module on an existing, verified period.
-// Never accept replacement product metrics or recompute a booked shop report.
-function modulePatch(source,site,n) {
-  check(n===1||(n===7&&new Date(source.start).getUTCDay()===1),"补采仅支持单日或自然周");
-  const {start,end,part}=source;
-  if(part==="ads"){
-    const {account,currency,zone,costTotal,rows}=source.ads||{};
-    check(typeof account==="string"&&/^\d{12,22}$/.test(account)&&
-      ["USD",codes[site]].includes(currency)&&/^[+-]\d\d:\d\d$/.test(zone)&&num(costTotal)!==null,"广告账户信息不完整");
-    const data=period({start,end,currency:codes[site],rows:[],adOnly:rows,
-      adCurrency:currency,adZone:zone,costTotal},site).data;
-    return {start,end,part,data};
-  }
-  check(part==="channels"&&site==="ID","仅允许补印尼渠道或广告");
-  const result=period({start,end,currency:codes.ID,rows:[],adOnly:[],channels:source.channels},site);
-  check(result.summary.dual,"印尼渠道尚未完整");
-  return {start,end,part,data:result.data};
-}
-
-export function applyMissingModule(old,patch,site) {
-  const base=old.payload, {start,end,part,data}=patch;
-  if(part==="ads" ? old.summary.ads : old.summary.dual)return null;
-  const next={...base,start,end};
-  if(part==="ads"){
-    check(base.costTotal==null&&!base.adOnly.length&&!base.rows.some(r=>r.ad),"已有广告数据，请核实");
-    const ads=new Map(data.adOnly.map(a=>[a.id,a]));
-    next.rows=base.rows.map(r=>{
-      const ad=ads.get(r.id);ads.delete(r.id);
-      return ad?{...r,ad}:r;
-    });
-    Object.assign(next,{adOnly:[...ads.values()],costTotal:data.costTotal,adZone:data.adZone,adCurrency:data.adCurrency});
-  }else{
-    const before=base.channels, after=data.channels;
-    // Never mix an old TikTok snapshot with revised totals from a different day.
-    check(before?.tiktok?.orders===after.tiktok.orders&&before.tiktok.gmv===after.tiktok.gmv,
-      "TikTok 订单数或金额发生变化，保留原记录");
-    const toko={...after.tokopedia};
-    for(const [k,v] of Object.entries(before.tokopedia||{})){
-      if(v==null)continue;
-      check(toko[k]===v||toko[k]==null,"Tokopedia 汇总与已有值冲突");
-      toko[k]=v;
-    }
-    next.channels={...after,tiktok:before.tiktok,tokopedia:toko,products:before.products??after.products};
-  }
-  const result=period(next,site);
-  check(result.summary.links>=old.summary.links&&(!old.summary.ads||result.summary.ads)&&
-    (!old.summary.dual||result.summary.dual),"补采会导致已有内容缺失");
-  result.summary={...old.summary,...result.summary};
-  return result;
-}
-
-const coverageOf=({start,end,summary})=>({start,end,ads:summary.ads===true,dual:summary.dual===true});
-
 export function prepareReview(input,ctx){
   const {proof,report:r}=input||{};
   checkTikTokReviewProof({...ctx,proof});
   const daily=r?.version===2&&r.kind==='daily-backfill';
-  const repair=r?.version===3&&r.kind==="module-repair";
-  check(r&&(r.version===1||daily||repair)&&r.site===proof.site&&r.storeId===proof.storeId&&r.shopId===proof.miaoshouShopId&&
+  check(r&&(r.version===1||daily)&&r.site===proof.site&&r.storeId===proof.storeId&&r.shopId===proof.miaoshouShopId&&
     r.hits===proof.hits&&r.sample===proof.sample,"凭据和店铺不一致");
   const now=ctx.now??Date.now(),collected=Date.parse(r.collectedAt);
   check(Number.isFinite(collected)&&collected>=proof.issuedAt-120000&&collected<=now+120000,"采集时间不正确");
@@ -146,10 +92,6 @@ export function prepareReview(input,ctx){
   const {start,end}=first,n=1+(Date.parse(end)-Date.parse(start))/day;
   const today=new Date(now+(r.site==="MY"?8:7)*3600000).toISOString().slice(0,10);
   check(n>=1&&n<=7&&end<today,"日期区间无效");
-  if(repair){
-    check(r.periods.length===1,"补采每次只接收一个时段");
-    return {proof,collectedAt:new Date(collected).toISOString(),patch:modulePatch(first,r.site,n)};
-  }
   if(daily){
     check(r.periods.length<=14,"逐日报表每批最多 14 天");
     const seen=new Set();
@@ -197,7 +139,7 @@ export function createReviewStore(url){
     statement_timeout:18000,idleTimeoutMillis:20000}):null;
   pool?.on("error",()=>console.warn("[tiktok-review] 连接已中断，将在下次访问重连"));
   function db(){if(!pool)err("商品核对数据库未启用",503);return pool}
-  async function save({proof:p,periods,patch,collectedAt,insertOnly=false}){
+  async function save({proof:p,periods,collectedAt,insertOnly=false}){
     const client=await db().connect();
     try{
       await client.query("BEGIN");
@@ -205,23 +147,6 @@ export function createReviewStore(url){
       await client.query("INSERT INTO tiktok_review_shops(shop_key,site,seller_id,shop_id,store_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",pin);
       const hit=await client.query("SELECT 1 FROM tiktok_review_shops WHERE shop_key=$1 AND site=$2 AND seller_id=$3 AND shop_id=$4 AND store_id=$5 FOR UPDATE",pin);
       if(!hit.rowCount)err("卖家与商品核对库既有店铺冲突，已暂停写入",409);
-      if(patch){
-        const key=[p.shopKey,patch.start,patch.end];
-        const {rows:[old]}=await client.query(
-          "SELECT node_id,collected_at,payload,summary FROM tiktok_review_periods WHERE shop_key=$1 AND day_from=$2 AND day_to=$3 FOR UPDATE",key);
-        if(!old||old.node_id!==p.nodeId)err("找不到本节点的原始商品报表，请先核实",409);
-        const changed=applyMissingModule(old,patch,p.site);
-        if(changed){
-          if(Date.parse(collectedAt)<new Date(old.collected_at).getTime())err("补采时间早于现有记录",409);
-          await client.query("UPDATE tiktok_review_periods SET payload=$4,summary=$5,collected_at=$6 "+
-            "WHERE shop_key=$1 AND day_from=$2 AND day_to=$3",
-            [...key,changed.data,changed.summary,collectedAt]);
-        }
-        const summary=changed?.summary||old.summary;
-        await client.query("COMMIT");
-        return {written:changed?1:0,retained:changed?0:1,links:summary.links,
-          coverage:[coverageOf({...patch,summary})],collectedAt:changed?collectedAt:old.collected_at};
-      }
       // Keep the last complete period across stale uploads, retries and outages.
       const saved=await client.query(
         "INSERT INTO tiktok_review_periods AS t(shop_key,day_from,day_to,collected_at,node_id,summary,payload) "+
@@ -231,16 +156,10 @@ export function createReviewStore(url){
         "AND (NOT (t.summary->>'dual')::boolean OR (excluded.summary->>'dual')::boolean) "+
         "AND ((t.summary->>'links')::int=0 OR (excluded.summary->>'links')::int>0) RETURNING day_from",
         [p.shopKey,collectedAt,p.nodeId,JSON.stringify(periods),insertOnly]);
-      // Report the rows actually retained under lock, even when the client sent stale data.
-      const receipt=await client.query(
-        'SELECT p.start,p."end",t.summary,t.collected_at FROM jsonb_to_recordset($2::jsonb) AS p(start text,"end" text) '+
-        'JOIN tiktok_review_periods t ON t.shop_key=$1 AND t.day_from=p.start::date AND t.day_to=p."end"::date',
-        [p.shopKey,JSON.stringify(periods.map(({start,end})=>({start,end})))]);
-      const head=receipt.rows.find(r=>r.start===periods[0].start&&r.end===periods[0].end);
-      check(head&&receipt.rowCount===periods.length);
+      const receipt=await client.query("SELECT (summary->>'links')::int AS links,collected_at FROM tiktok_review_periods WHERE shop_key=$1 AND day_from=$2 AND day_to=$3",[p.shopKey,periods[0].start,periods[0].end]);
+      check(receipt.rowCount===1);
       await client.query("COMMIT");
-      return {written:saved.rowCount,retained:periods.length-saved.rowCount,links:head.summary.links,
-        collectedAt:head.collected_at,coverage:receipt.rows.map(coverageOf)};
+      return {written:saved.rowCount,retained:periods.length-saved.rowCount,links:receipt.rows[0].links,collectedAt:receipt.rows[0].collected_at};
     }catch(e){await client.query("ROLLBACK").catch(()=>{});throw e}finally{client.release()}
   }
   async function list(keys,date=null){

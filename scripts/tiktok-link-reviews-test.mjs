@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { verifyTikTokOrders } from "../server/tiktok-order-proof.js";
-import { applyMissingModule,prepareReview,projectReview,periodVisible,serveReviews } from "../server/tiktok-link-reviews.js";
+import { prepareReview,projectReview,periodVisible,serveReviews } from "../server/tiktok-link-reviews.js";
 import { sendTikTokReviewPage } from "../server/tiktok-review-page.js";
 const orderIds = ["1000000000000000001", "1000000000000000002", "1000000000000000003", "1000000000000000004"];
 const sellerId = "7000000000000999999";
@@ -84,49 +84,4 @@ test("daily view joins only authorised TikTok metrics and suppresses stale total
  const old=await serveReviews({...opts,metricsForDay:()=>[{...m,definitionVersion:"tiktok-daily-v1"}]});
  assert.deepEqual(old.periods[0].overview,{legacy:true});
  await assert.rejects(serveReviews({...opts,input:{day:"2026-09-31"}}));
-});
-
-function repair(part,overrides={}){
-  const {start,end,channels}=report.periods[0];
-  const ads={account:"9000000000000001",zone:"+07:00",currency:"USD",costTotal:2.1,rows:[row.ad]};
-  return ready({...report,version:3,kind:"module-repair",periods:[{start,end,part,ads,channels,...overrides}]}).patch;
-}
-function baseline(part) {
-  const r=clone(report),first=r.periods[0];
-  if(part==="ads"){first.costTotal=null;first.rows[0].ad=null}
-  if(part==="channels"){first.channels={tiktok:first.channels.tiktok}}
-  const x=ready(r).periods[0];return {payload:x.data,summary:x.summary};
-}
-test("module patches fill exactly one gap, preserve existing facts and are idempotent",()=>{
-  const complete=baseline("none");
-  for(const part of ["ads","channels"]){
-    const old=baseline(part),snapshot=clone(old),patch=repair(part);
-    const result=applyMissingModule(old,patch,site);
-    assert.deepEqual(old,snapshot);
-    assert.deepEqual(result.data,complete.payload);
-    assert.deepEqual(result.summary,complete.summary);
-    assert.equal(applyMissingModule(complete,patch,site),null);
-  }
-});
-test("repairs reject ambiguous periods, changed totals and invalid advertising rows",()=>{
-  for(const changes of [{part:"other"},{start:"2026-12-18"},{end:"2026-12-21"},{channels:{}},
-    {channels:{...period().channels,products:[]}}])assert.throws(()=>repair("channels",changes));
-  for(const ads of [{},{account:"9000000000000001",zone:"+07:00",currency:"USD",costTotal:2.1,rows:[row.ad,row.ad]}])
-    assert.throws(()=>repair("ads",{ads}));
-  const old=baseline("channels");
-  old.payload.channels.tiktok.orders++;
-  assert.throws(()=>applyMissingModule(old,repair("channels"),site),/发生变化/);
-  const partial=baseline("channels");
-  partial.payload.channels.tokopedia={orders:9};
-  assert.throws(()=>applyMissingModule(partial,repair("channels"),site),/冲突/);
-});
-test("verified zero channel totals and advertising with no product match remain distinguishable",()=>{
-  const channels=clone(report.periods[0].channels);
-  channels.products=[];channels.tokopedia={orders:0,gmv:0};delete channels.total;
-  const updated=applyMissingModule(baseline("channels"),repair("channels",{channels}),site);
-  assert.equal(updated.summary.dual,true);assert.equal(updated.data.channels.total.orders,1);
-  const ads={account:"9000000000000001",zone:"+08:00",currency:"USD",costTotal:2.1,rows:[{...row.ad,id:sellerId}]};
-  const actual=applyMissingModule(baseline("ads"),repair("ads",{ads}),site);
-  assert.equal(actual.data.adOnly.length,1);assert.equal(actual.data.rows[0].ad,null);
-  assert.equal(actual.data.gap,0);assert(actual.data.issues.includes("广告与店铺时区不同"));
 });
