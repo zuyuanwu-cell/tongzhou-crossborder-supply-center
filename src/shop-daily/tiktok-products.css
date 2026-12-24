@@ -16,7 +16,7 @@
 .tk-toolbar,.tk-options{padding:13px 16px}
 .tk-products{container:tk-report / inline-size}
 .tk-toolbar .tk-scope{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
-.tk-scope select{max-width:148px;text-overflow:ellipsis}
+.tk-scope select{max-width:175px;text-overflow:ellipsis}
 .tk-scope .tk-shop{max-width:none;flex:1;min-width:0}
 .tk-shop-count{color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
 .tk-scope .tk-reset{border:0;color:var(--blue);white-space:nowrap;padding-inline:4px}
@@ -24,7 +24,11 @@
 @container tk-report (max-width:1370px){
   .tk-toolbar .tk-scope{order:2;flex:1 0 100%;border-top:1px solid var(--line);padding-top:10px}
   .tk-toolbar .tk-date{margin-right:auto}
-  .tk-scope select:not(.tk-shop){flex:0 1 148px}
+  .tk-scope select:not(.tk-shop){flex:0 1 170px}
+}
+@container tk-report (max-width:835px){
+  .tk-toolbar>.tk-export{font-size:0;gap:0;padding:6px 8px}
+  .tk-toolbar .tk-switch button{padding-inline:8px}
 }
 @container tk-report (max-width:790px){
   .tk-toolbar .tk-scope{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
@@ -34,6 +38,7 @@
   .tk-scope .tk-shop-count{grid-column:1/3}
 }
 @container tk-report (max-width:460px){
+  .tk-toolbar .tk-switch button{padding-inline:5px}
   .tk-toolbar .tk-date{flex:1 0 100%;order:-1}
   .tk-toolbar .tk-date label{flex:1}
   .tk-toolbar>.tk-export{margin-left:auto}

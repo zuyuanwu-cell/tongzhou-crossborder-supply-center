@@ -5,17 +5,24 @@ import ts from "typescript";
 const src=fs.readFileSync(new URL("./tiktok-products.ts",import.meta.url),"utf8");
 const js=ts.transpileModule(src,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
 const {summarize,metric,compare,csvCell,weekEnd,shopChoices,chooseReportShop,allShops}=await import("data:text/javascript;base64,"+Buffer.from(js).toString("base64"));
-test("项目组、运营按国家联动，保留有效选择，不匹配时只清除下级条件",()=>{
-  const shops=[["a","ID","一组","小雨"],["b","MY","二组","阿明"],["c","MY","二组","阿明"],["d","MY","",""],["e","ID","二组","小雨"]]
-    .map(([key,site,projectGroup,operator])=>({key,site,projectGroup,operator}));
-  const scope={country:"MY",group:"二组",operator:"阿明"};
-  const pick=shopChoices(shops,scope);
+test("按组织和授权交叉筛选，跨组共管不重复，清除无效的下级筛选",()=>{
+  const shops=["a","b","c","d","e"].map((key,i)=>({key,site:i===0||i===4?"ID":"MY"}));
+  const menu={shops,access:{groups:[{id:"1",label:"一组"},{id:"2",label:"二组"},{id:"3",label:"空组"}],
+    operators:[{id:"x",label:"小雨",groupId:"1",shopKeys:["a","e"]},{id:"y",label:"阿明",groupId:"2",shopKeys:["b","c","e"]},
+     {id:"z",label:"同组共管",groupId:"2",shopKeys:["e"]}]}};
+  const scope={country:"MY",group:"2",operator:"y"};
+  const pick=shopChoices(menu,scope);
   assert.deepEqual(pick.shops.map(s=>s.key),["b","c"]);
-  assert.deepEqual(pick.operators,["阿明"]);
-  assert.deepEqual(shopChoices(shops,{...scope,country:"ID"}).filters,{country:"ID",group:"二组",operator:""});
-  assert.deepEqual(shopChoices(shops,{...scope,group:"一组",operator:"小雨"}).filters,{...allShops,country:"MY"});
-  assert.deepEqual(shopChoices(shops,{...allShops,operator:"未识别运营"}).shops,[shops[3]]);
-  assert.equal(shopChoices(shops,allShops).shops.length,5);
+  assert.deepEqual(pick.operators.map(o=>o.label),["阿明"]);
+  const both=shopChoices(menu,{...scope,country:"ID",operator:"x"});
+  assert.deepEqual(both.filters,{country:"ID",group:"2",operator:""});
+  assert.equal(both.shops.length,1);
+  assert.equal(both.groups.find(g=>g.id==="2").count,1);
+  assert(!both.caption(shops[4]).includes("小雨"));
+  assert.deepEqual(shopChoices(menu,{...scope,group:"1",operator:"x"}).filters,{...allShops,country:"MY"});
+  assert.deepEqual(shopChoices(menu,{...allShops,operator:"unassigned"}).shops,[shops[3]]);
+  assert.equal(shopChoices(menu,allShops).shops.length,5);
+  assert.equal(shopChoices(menu,allShops).groups.find(g=>g.id==="3").count,0);
   const periods=[{key:"a",start:"2026-12-14",end:"2026-12-20"},{key:"c",start:"2026-12-15",end:"2026-12-15"}];
   const choose=k=>chooseReportShop(pick.shops,k,periods,"2026-12-14","2026-12-20");
   assert.equal(choose("a"),"c");assert.equal(choose("b"),"b");

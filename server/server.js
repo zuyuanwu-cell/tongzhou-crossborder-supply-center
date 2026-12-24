@@ -132,7 +132,7 @@ import { createPerformanceAnalyticsQueryService } from "./performance-query-serv
 import { miaoshouBusinessDate, normalizeMiaoshouRevenueBasis, MIAOSHOU_REVENUE_BASES } from "./miaoshou-performance.js";
 import { formatDailyRow, buildShopDailyReport, normalizeShopFeeRule, parseShopDailyImport, prepareShopDailyMetrics, validateShopFeeRule, METRIC_FIELDS as SHOP_DAILY_METRIC_FIELDS } from "./shop-daily-report.js";
 import { buildShopDailyCoverage, dateTime as shopDailyDateTime, selectShopDailyRecollect } from "./shop-daily-coverage.js";
-import { createReviewStore as createTikTokReviewStore, prepareReview, serveReviews, validDate as validTikTokDate } from "./tiktok-link-reviews.js";
+import { createReviewStore as createTikTokReviewStore, prepareReview, reportShopAccess, serveReviews, validDate as validTikTokDate } from "./tiktok-link-reviews.js";
 import { currentTikTok,joinTikTok,readTrialLines } from "./tiktok-daily-join.js";
 import { sendTikTokReviewPage } from "./tiktok-review-page.js";
 import { verifyTikTokOrders, validateTikTokUpload } from "./tiktok-order-proof.js";
@@ -15856,6 +15856,12 @@ async function handleRequest(req, res) {
         const exact=validTikTokDate(input.start)&&validTikTokDate(input.end)&&input.start<=input.end&&Date.parse(input.end)-Date.parse(input.start)<=6*86400000;
         const context=await shopDailyContext(auth, day?{scopeOnly:true,dateFrom:day,dateTo:day}:exact?{scopeOnly:true,dateFrom:input.start,dateTo:input.end}:{scopeOnly:true, dateFrom:qualityAddDays(new Date(Date.now()+28800000).toISOString().slice(0,10),-127), dateTo:new Date(Date.now()+28800000).toISOString().slice(0,10)});
         const result=await serveReviews({store:tikTokReviews,context,permissions,actor:auth.user.id,input,writing,
+          shopAccess:visible=>reportShopAccess(visible,{
+            nodes:organization({cacheDir,users:cachedUsers.users,settings:cachedOrderAnalysisSettings,teams:[]}).nodes,
+            accounts:cachedUsers.users.map(publicAccessUser),
+            includeEmptyGroups:permissions.allShops,
+            scopeFor:(user,shops)=>resolveAccountShopScope({user,directory:{shops},canManageAll:false}).visibleShopKeys,
+          }),
           visibleCatalog:hasPermission(auth,"product_view")?()=>productResponsePayload(cachedProducts,auth,"list").catalog:null,
           metricsForDay:date=>shopDailyReportStore.listMetrics({dateFrom:date,dateTo:date}).filter(m=>dailyRecordVisible(context,m)),
           log:(shopKey,start,end,productId)=>appendActionLog(auth,"填写 TikTok 商品核对意见","tiktok_link_review",shopKey,{start,end,productId})});

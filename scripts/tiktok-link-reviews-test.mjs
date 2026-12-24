@@ -7,21 +7,37 @@ const orderIds = ["1000000000000000001", "1000000000000000002", "100000000000000
 const sellerId = "7000000000000999999";
 const storeId = "1234", site = "ID", shopId = "17", shopKey = "ID|tiktok|test";
 
-test("商品报表只提供可见店铺的归属，优先正式负责人，限定运营标记并去掉站点和序号",async()=>{
- const names=["TZ-运营-李明12-IDTK6000","TZ-运营-李明ID2-IDTK6001","TZ-运营-李明MY11-MYTK6002",
-   "TZ-运营-小王M4-MYTK6003","TZ-运营-陈静VN3-VNTK6004","TZ-运营-小陈(代管）-IDTK6005",
-   "TZ-运营-李明-运营-王明","品牌店铺6","TZ-运营-待定-IDTK999","TZ-运营-旧人8-IDTK6010", "TZ-运营-旧名-IDTK6011"];
- const shops=names.map((displayName,i)=>({key:"ID|tiktok|s"+i,displayName,projectGroup:"团队甲"}));
- Object.assign(shops[9],{ownerId:"user-private",ownerName:"新负责人"});
- Object.assign(shops[10],{ownerId:"user-hidden"});
- const visibleShopKeys=new Set(shops.map(s=>s.key));
- shops.push({key:"ID|tiktok|secret",displayName:"未授权",projectGroup:"其他团队",ownerName:"隐私"});
- const out=await serveReviews({context:{shops,visibleShopKeys},store:{list:async()=>[]},permissions:{view:true},input:{}});
- assert.deepEqual(out.shops.map(s=>s.operator),["李明","李明","李明","小王","陈静","小陈(代管)","","","","新负责人",""]);
- assert.equal(out.shops[9].operatorSource,"owner");
- assert.equal(out.shops[0].operatorSource,"alias");
- assert(out.shops.every(s=>s.projectGroup==="团队甲"&&!Object.hasOwn(s,"ownerId")));
- assert(!JSON.stringify(out).includes("隐私"));
+import { reportShopAccess } from "../server/tiktok-link-reviews.js";
+import { resolveShopScope } from "../server/shop-directory.js";
+
+test("授权中台账号与已启用的部门关联，排除全局权限、停用账号和不可见店铺",async()=>{
+ const accounts=["店主","获授权人","组长","继承人","全局管理员","停用","隐藏","无日报权限"].map((displayName,i)=>({
+   displayName,id:"private-"+i,role:i===2||i===4?"admin":"direct",status:i===5?"disabled":"active",
+   rolePermissions:i===7?[]:["shop_daily_view","performance_manage"]
+ }));
+ const shops=[
+   {key:shopKey,displayName:"TZ-运营-不相干的名字1",ownerId:"private-0",viewerIds:["private-1","private-5","private-7"],projectGroup:"店铺目录组"},
+   {key:"MY|tiktok|b",projectGroup:"店铺目录组"},
+   {key:"ID|tiktok|secret",ownerId:"private-6"}
+ ];
+ const nodes=[
+   {id:"dept1",kind:"department",name:"组织甲",status:"active",memberIds:["private-0","private-2"]},
+   {id:"dept2",kind:"department",name:"组织乙",status:"active",memberIds:["private-1"]},
+   {id:"archived",kind:"department",name:"已停用",status:"archived",memberIds:["private-3"]},
+   {id:"other",kind:"project",status:"draft",name:"草稿",memberIds:["private-0"]},
+   {id:"empty",kind:"department",status:"active",name:"空组",memberIds:["private-6"]}
+ ];
+ const team={name:"店铺目录组",leaderIds:["private-2"],memberIds:["private-3"],inheritUnassignedShops:true};
+ const grants={accounts,nodes,scopeFor:(user,shops)=>resolveShopScope({user,directory:{shops,projectGroupTeams:[team]},accounts,canManageAll:false}).visibleShopKeys};
+ const visibleShopKeys=new Set(shops.slice(0,2).map(s=>s.key));
+ const out=await serveReviews({context:{shops,visibleShopKeys},store:{list:async()=>[]},permissions:{view:true},input:{},
+   shopAccess:visible=>reportShopAccess(visible,grants)});
+ assert.deepEqual(out.access.groups.map(x=>x.label),["组织甲","组织乙"]);
+ assert.deepEqual(out.access.operators.map(o=>[o.label,o.shopKeys]),[["店主",[shopKey]],["获授权人",[shopKey]],["组长",[shopKey,shops[1].key]],["继承人",[shops[1].key]]]);
+ assert.equal(out.access.operators[1].groupId,out.access.groups[1].id);
+ assert.equal(out.access.operators[3].groupId,"");
+ assert(!/private-|secret|不相干|停用|全局管理员|草稿|隐藏/.test(JSON.stringify(out.access)));
+ assert.equal(reportShopAccess(shops.slice(0,2),{...grants,includeEmptyGroups:true}).groups.length,3);
 });
 const context = {
   secret: "unit-test", now: Date.parse("2026-12-21T01:00:00Z"),

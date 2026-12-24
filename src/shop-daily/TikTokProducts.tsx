@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, Download, Image as ImageIcon, RefreshCw, Search, X } from "lucide-react";
 import { requestJson } from "../api";
-import { allShops, blank, chooseReportShop, compare, csvCell, groupLabel, metric, operatorLabel, shift, shopChoices, summarize, weekEnd } from "./tiktok-products";
+import { allShops, blank, chooseReportShop, compare, csvCell, metric, shift, shopChoices, summarize, weekEnd } from "./tiktok-products";
 import type { Directory, Entry, Measure, Product, Report, ShopFilters, Summary, Value } from "./tiktok-products";
 import "./tiktok-products.css";
 
@@ -102,7 +102,7 @@ export default function TikTokProducts({shopKey,day}:{shopKey:string;day:string}
   const yesterday=shift(today,-1),lastSunday=shift(weekEnd(today),-7);
   const days=weekly?7:1,end=date||lastSunday,start=shift(end,1-days);
   const from=shift(start,-days),to=shift(end,-days);
-  const {shops,countries,groups,operators,filters:active}=useMemo(()=>shopChoices(meta?.shops||[],scope),[meta,scope]);
+  const {shops,countries,groups,operators,filters:active,caption}=useMemo(()=>shopChoices(meta,scope),[meta,scope]);
   const shop=shops.find(s=>s.key===selected);
   const tag=[selected,start,end,reload].join(":");
   const period=weekly?start+" ~ "+end:end,last=weekly?from+" ~ "+to:to;
@@ -114,7 +114,7 @@ export default function TikTokProducts({shopKey,day}:{shopKey:string;day:string}
   }
   function narrow(change:Partial<ShopFilters>){
     if(!meta)return;
-    const next=shopChoices(meta.shops,{...active,...change});
+    const next=shopChoices(meta,{...active,...change});
     setScope(next.filters);
     choose(chooseReportShop(next.shops,selected,meta.periods,start,end));
   }
@@ -129,7 +129,7 @@ export default function TikTokProducts({shopKey,day}:{shopKey:string;day:string}
       const ranked=m.periods.filter(p=>p.end===target&&(day?p.start===target:p.start===shift(target,-6)))
         .sort((a,b)=>Number(!!b.summary.ads)-Number(!!a.summary.ads)||b.summary.tt-a.summary.tt);
       const first=ranked[0]?.key||m.periods[0]?.key||m.shops[0]?.key||"";
-      setScope(old=>shopChoices(m.shops,old).filters);
+      setScope(old=>shopChoices(m,old).filters);
       setSelected(old=>old||first);setDate(old=>old||target);setMeta(m);
     }).catch(e=>{if(!c.signal.aborted)setDirectoryError(e.message)});
     return ()=>c.abort();
@@ -194,11 +194,11 @@ export default function TikTokProducts({shopKey,day}:{shopKey:string;day:string}
         <select value={active.country} aria-label="国家" onChange={e=>narrow({country:e.target.value})}>
           <option value="">全部国家</option>{countries.map(s=><option key={s} value={s}>{sites[s]||s}</option>)}
         </select>
-        <select aria-label="项目组" value={active.group} onChange={e=>narrow({group:e.target.value})}>
-          <option value="">全部项目组</option>{groups.map(g=><option key={g}>{g}</option>)}
+        <select aria-label="项目组" value={active.group} disabled={!meta?.access} onChange={e=>narrow({group:e.target.value})}>
+          <option value="">全部项目组</option>{groups.map(g=><option key={g.id} value={g.id} disabled={!g.count}>{g.label}（{g.count}）</option>)}
         </select>
-        <select aria-label="运营" value={active.operator} onChange={e=>narrow({operator:e.target.value})}>
-          <option value="">全部运营</option>{operators.map(o=><option key={o}>{o}</option>)}
+        <select aria-label="运营" value={active.operator} disabled={!meta?.access} onChange={e=>narrow({operator:e.target.value})}>
+          <option value="">全部运营</option>{operators.map(o=><option key={o.id} value={o.id}>{o.label}（{o.count}）</option>)}
         </select>
         <select className="tk-shop" aria-label="店铺" value={selected} title={shop?.name} onChange={e=>choose(e.target.value)}>
           {!shop&&<option value={selected}>请选择店铺</option>}
@@ -211,7 +211,7 @@ export default function TikTokProducts({shopKey,day}:{shopKey:string;day:string}
         setToko(t);setSort(t?"orders":"skuOrders");setAsc(false);resetList();
       }}>{t?"Tokopedia":"TikTok"}</button>)}</div>}
       <button aria-label="刷新商品报表" title="刷新" onClick={()=>setReload(x=>x+1)}><RefreshCw size={15}/></button>
-      <button className="tk-export" disabled={!rows.length||!shop||!hasData||!!issue} onClick={()=>exportRows(rows,cols,shop!.name,period,last,channel,now.currency,mode)}><Download size={15}/> 导出 CSV</button>
+      <button className="tk-export" aria-label="导出 CSV" title="导出 CSV" disabled={!rows.length||!shop||!hasData||!!issue} onClick={()=>exportRows(rows,cols,shop!.name,period,last,channel,now.currency,mode)}><Download size={15}/> 导出 CSV</button>
     </div>
     {issue?<div className="tk-empty" role="alert">{issue} <button onClick={()=>setReload(x=>x+1)}>重试</button></div>:
       !meta?<div className="tk-empty">正在读取可见店铺…</div>:!shop?<div className="tk-empty">{shops.length?"当前店铺不可用，请选择有权限的店铺。":"没有符合条件的可见店铺。"}</div>:
@@ -221,7 +221,7 @@ export default function TikTokProducts({shopKey,day}:{shopKey:string;day:string}
       </div>:<>
       <div className="tk-caption">
         <strong>{channel} · {now.items.filter(r=>r.listing).length} 条商品链接</strong>
-        <span>{groupLabel(shop)} · 运营 {operatorLabel(shop)}{shop.operatorSource==="alias"?"（店名识别）":""}</span>
+        {meta.access&&<span>{caption(shop)}</span>}
         <span>{weekly?(now.native?"平台原始周报":"按日汇总 · 已采 "+now.covered+"/7 天"):"平台原始日报"}</span>
         <span>对比 {last}{!prev.covered?"（暂无数据）":!prev.complete?"（数据不全）":""}</span>
         {now.updated&&<span>采集于 {new Date(now.updated).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false})} 北京时间</span>}

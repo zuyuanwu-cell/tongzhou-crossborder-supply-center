@@ -1,25 +1,51 @@
 export type Value = number | null;
 export type Product = {sku:string;name:string;category:string;image:string;partial?:boolean};
-export type Shop = {key:string;site:string;name:string;alias:string;projectGroup:string;operator:string;operatorSource:"owner"|"alias"|""};
+export type Shop = {key:string;site:string;name:string;alias:string};
+type Option = {id:string;label:string};
+type Operator = Option & {groupId:string;shopKeys:string[]};
 export type PeriodIndex = {key:string;start:string;end:string;summary:{ads?:boolean;tt:number;toko?:number}};
-export type Directory = {shops:Shop[];periods:PeriodIndex[];cost:boolean;revenue:boolean};
+export type Directory = {shops:Shop[];periods:PeriodIndex[];cost:boolean;revenue:boolean;access?:{groups:Option[];operators:Operator[]}};
 export type ShopFilters = {country:string;group:string;operator:string};
 export const allShops:ShopFilters={country:"",group:"",operator:""};
-export const groupLabel=(s:Shop)=>s.projectGroup||"未分配项目组";
-export const operatorLabel=(s:Shop)=>s.operator||"未识别运营";
+const unassigned="unassigned";
+const sortLabel=(a:Option,b:Option)=>a.label.localeCompare(b.label,"zh-CN")||a.id.localeCompare(b.id);
 
-// Higher-level changes only clear a child selection that is no longer possible.
-export function shopChoices(shops:Shop[],filters:ShopFilters){
+export function shopChoices(menu:Directory|undefined,filters:ShopFilters){
+  const shops=menu?.shops||[],access=menu?.access;
   const countries=[...new Set(shops.map(s=>s.site))].sort();
   const bySite=shops.filter(s=>!filters.country||s.site===filters.country);
-  const labels=(list:Shop[],key:(s:Shop)=>string)=>[...new Set(list.map(key))].sort((a,b)=>a.localeCompare(b,"zh-CN"));
-  const groups=labels(bySite,groupLabel);
-  const group=groups.includes(filters.group)?filters.group:"";
-  const byGroup=bySite.filter(s=>!group||groupLabel(s)===group);
-  const operators=labels(byGroup,operatorLabel);
-  const operator=operators.includes(filters.operator)?filters.operator:"";
-  return {countries,groups,operators,filters:{country:filters.country,group,operator},
-    shops:byGroup.filter(s=>!operator||operatorLabel(s)===operator)};
+  const usersByShop=new Map(bySite.map(s=>[s.key,[] as Operator[]]));
+  for(const user of access?.operators||[]){
+    for(const key of user.shopKeys)usersByShop.get(key)?.push(user);
+  }
+  const users=(s:Shop)=>usersByShop.get(s.key)||[];
+  const inGroup=(s:Shop,id:string)=>!id||(id===unassigned?!users(s).some(o=>o.groupId):users(s).some(o=>o.groupId===id));
+  const groups=(access?.groups||[]).map(g=>({...g,count:bySite.filter(s=>inGroup(s,g.id)).length})).sort(sortLabel);
+  const missingGroup=bySite.filter(s=>inGroup(s,unassigned)).length;
+  if(access&&missingGroup)groups.push({id:unassigned,label:"未关联项目组",count:missingGroup});
+  const group=groups.some(g=>g.id===filters.group&&g.count)?filters.group:"";
+  const byGroup=bySite.filter(s=>inGroup(s,group));
+  const candidates=new Map<string,Option & {count:number}>();
+  for(const shop of byGroup){
+    for(const user of users(shop)){
+      if(group&&(user.groupId||unassigned)!==group)continue;
+      const o=candidates.get(user.id);
+      if(o)o.count++;
+      else candidates.set(user.id,{id:user.id,label:user.label,count:1});
+    }
+  }
+  const operators=[...candidates.values()].sort(sortLabel);
+  const missing=byGroup.filter(s=>!users(s).length).length;
+  if(access&&missing)operators.push({id:unassigned,label:"未关联运营",count:missing});
+  const operator=operators.some(o=>o.id===filters.operator)?filters.operator:"";
+  const selected=byGroup.filter(s=>!operator||(operator===unassigned?!users(s).length:users(s).some(o=>o.id===operator)));
+  function caption(s:Shop){
+    if(!access)return "";
+    const people=users(s).filter(o=>!group||(o.groupId||unassigned)===group).sort(sortLabel);
+    const titles=access.groups.filter(g=>people.some(o=>o.groupId===g.id)).map(g=>g.label);
+    return (titles.join("、")||"未关联项目组")+" · "+(people.length?"运营 "+people.map(o=>o.label).join("、"):"未关联运营");
+  }
+  return {countries,groups,operators,filters:{country:filters.country,group,operator},shops:selected,caption};
 }
 
 export function chooseReportShop(shops:Shop[],selected:string,periods:PeriodIndex[],start:string,end:string){
