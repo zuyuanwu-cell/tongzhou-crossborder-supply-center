@@ -36,6 +36,10 @@ dialog.oq{color:#183963;background:#fff;width:min(1050px,96vw);max-width:96vw;pa
 .oq-shop label{font-weight:600}
 .oq-search{margin-left:1px}
 .oq-search svg{flex-shrink:0}
+.oq-filters{display:flex;align-items:center;gap:10px;margin-top:8px}
+.oq-filters select{max-width:185px}
+.oq-item label span{min-width:0;overflow-wrap:anywhere}
+.oq .oq-item strong{font-size:13px}
 .oq-body,.oq-pad{padding:20px 24px;min-width:0;border:none;margin:0}
 .oq-pad{display:grid;gap:14px}
 .oq-fields{border:0;min-width:0;padding:0;margin:0}

@@ -65,6 +65,25 @@ function normalizeFiles(value) {
   return items.map(normalizeFile).filter(Boolean);
 }
 
+// The previous projection labelled the certificate number as issuer, and the factory as market.
+// Upgrade the last successful snapshot in place conceptually, without triggering a network refresh.
+function certificateMetadata(row, raw = {}) {
+  const fields = JIANYUN_FORMS.qualifications.fields;
+  const factory = text(valueOf(raw, fields.factory), row.factory ?? row.market ?? "");
+  const certificateNumber = text(valueOf(raw, fields.certificateNumber), row.certificateNumber ?? row.issuer ?? "");
+  const market = ["俄罗斯","印尼","马来","越南"].find(prefix=>row.qualificationCategory?.startsWith(prefix));
+  return {
+    factory, certificateNumber, issuer: "",
+    market: ({印尼:"印度尼西亚",马来:"马来西亚"})[market] || market || "未配置市场",
+    dateCheck: text(valueOf(raw, fields.dateCheck), row.dateCheck ?? ""),
+    termType: text(valueOf(raw, fields.termType), row.termType ?? ""),
+  };
+}
+
+export function projectQualificationSnapshot(payload) {
+  return {...payload,qualifications:payload.qualifications.map(row=>({...row,...certificateMetadata(row,row.raw)}))};
+}
+
 export function normalizeQualifications(records) {
   const fields = JIANYUN_FORMS.qualifications.fields;
   return records.map((record) => {
@@ -79,9 +98,8 @@ export function normalizeQualifications(records) {
       sku,
       productName,
       qualificationCategory,
-      market: text(valueOf(record, fields.market), "未配置市场"),
+      ...certificateMetadata({qualificationCategory}, record),
       qualificationName: qualificationName || "未命名资质",
-      issuer: text(valueOf(record, fields.issuer)),
       effectiveDate: normalizeDate(valueOf(record, fields.effectiveDate)),
       expiryDate: normalizeDate(valueOf(record, fields.expiryDate)),
       files,

@@ -12,7 +12,7 @@ const dir=mkdtempSync(join(tmpdir(),"ozon-quality-"));
 const pdf=Buffer.from("%PDF-1.7\nfixture\n%%EOF");
 let db=await openQualityStore(dir);
 const shops=["a","b","c"].map(id=>({id,account:id,name:id}));
-const src=["R1","R2"].map(id=>({id,sku:id,qualificationName:id,files:[{name:"doc.pdf",id:"1"}]}));
+const src=["R1","R2"].map(id=>({id,sku:id,qualificationCategory:"俄罗斯EAC",qualificationName:id,files:[{name:"doc.pdf",id:"1"}]}));
 const users={a:{id:"a",role:"admin"},b:{id:"b",role:"direct"}};
 let write=false, revoke=false, submitted=[], calls=[], duringValidation, duringCreate, receipt, existing=false;
 const cert={certificate_id:302,status_code:"approved",certificate_number:"  00-Q c "};

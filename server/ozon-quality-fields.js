@@ -66,6 +66,12 @@ export function requirements(response, params) {
     check(Array.isArray(field.variants), "平台选项格式异常");
     if (field.variants.length) {
       const choices = field.variants.map(v=>v?.value).filter(v=>typeof v === "string" && v && v.toLowerCase() !== "unknown");
+      // Seller API returns the country code under name, with literal "unknown" in value.
+      if(key==="certificate_country" && !choices.length) {
+        const codes=field.variants.map(v=>v?.name).filter(v=>["RU","AM","KZ","BY","KG","NotEAEU"].includes(v));
+        check(codes.includes(value),"平台未返回可用的签发国选项");
+        continue;
+      }
       check(choices.includes(value) || (key === "certificate_country" && choices.includes("NotEAEU") && !["RU","KZ","AM","KG","BY"].includes(value)), "平台未提供对应选项，请转人工办理");
     }
   }
@@ -99,7 +105,7 @@ export function sourceOf(row) {
   const fallback = row.id === row.sku + "-" + row.qualificationName;
   const source = digest(JSON.stringify(fallback ? ["derived",row.productRecordId || row.sku,row.qualificationCategory] : ["id",row.id]));
   // Ignore rotation of signed URLs, include file identity and business metadata.
-  const fingerprint = digest(JSON.stringify([row.productRecordId,row.sku,row.qualificationName,row.market,row.issuer,row.effectiveDate,row.expiryDate,
+  const fingerprint = digest(JSON.stringify([row.productRecordId,row.sku,row.qualificationName,row.market,row.qualificationCategory,row.certificateNumber,row.dateCheck,row.termType,row.effectiveDate,row.expiryDate,
     row.files.map(f=>[f.name,f.fileId || String(f.url || "").split("?")[0]])]));
   return { source, fingerprint };
 }

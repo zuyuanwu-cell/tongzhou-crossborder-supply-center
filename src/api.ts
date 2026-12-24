@@ -593,6 +593,8 @@ export type QualificationFile = {
 };
 
 export type QualificationRecord = {
+  certificateNumber?: string;
+  factory?: string;
   id: string;
   productRecordId: string;
   sku: string;

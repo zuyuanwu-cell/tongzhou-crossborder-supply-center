@@ -28,7 +28,7 @@ import { createProductAttributeJobStore, createWmsProductAttributeSync } from ".
 import { createWmsProductImages } from "./wms-product-images.js";
 import { catalogMediaKey, catalogPrivateHeaders, createCatalogShareApi, createCatalogShareStore, createRequestThrottle, namedCookie, protectedCookie } from "./catalog-share.js";
 import { readWarehouseProductAttributes, warehouseProductAttributeAccount, writeWarehouseProductAttributes } from "./wms-adapters.js";
-import { buildQualificationPayload } from "./normalize-qualifications.js";
+import { buildQualificationPayload, projectQualificationSnapshot } from "./normalize-qualifications.js";
 import { buildAssetPayload } from "./normalize-assets.js";
 import { buildWarehouseInfoPayload } from "./normalize-warehouse-info.js";
 import { attachProductionMaterialProgress, buildOutsourcingOrderPayload, redactOutsourcingSupplierMentions } from "./normalize-outsourcing-orders.js";
@@ -174,6 +174,7 @@ import { createOzonIntegrationService } from "./ozon-integration.js";
 import { initOzonIntegrationStore } from "./ozon-integration-db.js";
 import { openQualityStore, QualityError } from "./ozon-quality-store.js";
 import { qualityService } from "./ozon-quality.js";
+import { qualityPermit } from "./ozon-quality-permit.js";
 import { initStockupCollaborationStore } from "./stockup-collaboration-db.js";
 import { createStockupCollaborationService } from "./stockup-collaboration-service.js";
 import { createStockupCollaborationApi } from "./stockup-collaboration-api.js";
@@ -455,7 +456,7 @@ const wmsProductPriceSyncService = createWmsProductPriceSyncService({
   fetchWarehouseCatalog: (connection) => syncWarehouseConnection(effectiveWarehousePriceConnection(connection)),
   updatePurchasePrice: (connection, input) => updateWarehouseProductPurchasePrice(effectiveWarehousePriceConnection(connection), input),
 });
-let cachedQualifications = jdy.get("qualifications") || buildQualificationPayload([], "empty");
+let cachedQualifications = projectQualificationSnapshot(jdy.get("qualifications") || buildQualificationPayload([], "empty"));
 let cachedAssets = jdy.get("assets") || buildAssetPayload([], "empty");
 let cachedWarehouseInfo = jdy.get("warehouse-info") || buildWarehouseInfoPayload([], "empty");
 let cachedQuickNav = loadJsonCache(quickNavCachePath) || buildQuickNavPayload([]);
@@ -808,8 +809,7 @@ try {
     },
     allowed: (user, key) => hasPermission({ user, role: user.role }, key),
     recordsFor: user => scopedPartnerPayload(cachedQualifications, "qualifications", { user }).qualifications,
-    mayWrite: (id, account) => process.env.OZON_QUALITY_WRITE === "1" &&
-      (process.env.OZON_QUALITY_VERIFIED_STORES || "").split(",").some(pair => pair.trim() === id + ":" + account),
+    mayWrite: qualityPermit,
   });
 } catch { console.error("Ozon 证书库不可用，证书操作已停用"); }
 
@@ -9563,13 +9563,17 @@ async function handleQualificationSync(req, res) {
   sendJson(res, 200, result);
 }
 
-const refreshQualification = createSingleFlight(() => jdy.run(["qualifications"], async () => {
+const refreshOzonQualifications = createSingleFlight(() => jdy.run(["qualifications"], async () => {
   const next = buildQualificationPayload(await fetchAllJdyQualifications(), "jiandaoyun");
   await jdy.publish({"qualifications":next});
   cachedQualifications = next;
-  void notifyQualificationExpiry(cachedQualifications, "qualification_sync");
   return next;
 }));
+const refreshQualification = createSingleFlight(async () => {
+  const next = await refreshOzonQualifications.run();
+  void notifyQualificationExpiry(next,"qualification_sync");
+  return next;
+});
 function refreshQualificationCache() { return refreshQualification.run(); }
 
 async function handleAssetSync(req, res) {
@@ -12028,6 +12032,12 @@ async function handleRequest(req, res) {
         let value;
         if (rest.length) throw new QualityError("请求路径无效", 404);
         if (key === "GET stores" && !id) value = ozonQuality.info(uid);
+        else if (key === "POST refresh" && !id) {
+          ozonQuality.access(uid,"submit");
+          if (!hasPermission(auth,"qualification_sync")) throw new QualityError("没有同步资质权限",403);
+          const fresh = await refreshOzonQualifications.run();
+          value = {ok:true,id:"qualifications",syncedAt:fresh.syncedAt};
+        }
         else if (key === "GET records" && id && command === "original") {
           const original = ozonQuality.download(uid,decodeURIComponent(id),Number(url.searchParams.get("version")),url.searchParams.get("sha"));
           res.writeHead(200, {
@@ -12038,6 +12048,7 @@ async function handleRequest(req, res) {
           return res.end(original.bytes);
         }
         else if (key === "GET stores" && id && command === "check") value = await ozonQuality.probe(uid,decodeURIComponent(id));
+        else if (key === "POST records" && id && command === "prepare") value = await ozonQuality.prepare(uid,decodeURIComponent(id),await body());
         else if (key === "PUT records" && id && !command) {
           ozonQuality.access(uid,"submit");
           value = await ozonQuality.save(uid, decodeURIComponent(id), await body(30 * 1024 * 1024));
@@ -12047,7 +12058,7 @@ async function handleRequest(req, res) {
         else if (key === "POST batches" && id && command === "cancel") value = ozonQuality.cancel(uid,id);
         else if (key === "POST items" && id && command === "reconcile") value = ozonQuality.reconcile(uid,id,await body());
         else throw new QualityError("请求路径无效",404);
-        if (req.method !== "GET") appendActionLog(auth, "Ozon 证书" + ({records:"保存资料",previews:"预检",batches:command?"停止批次":"确认提交",items:"核对回执"})[action],
+        if (req.method !== "GET") appendActionLog(auth, "Ozon 证书" + ({refresh:"刷新资质",records:"保存资料",previews:"预检",batches:command?"停止批次":"确认提交",items:"核对回执"})[action],
           "ozon_quality", value.id, { ref: value.id, count: value.rows?.length });
         return sendJson(res,200,value);
       } catch (e) {

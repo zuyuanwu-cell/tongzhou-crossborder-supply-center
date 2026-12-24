@@ -13925,8 +13925,8 @@ function QualificationCards({
             </div>
             <dl>
               <div>
-                <dt>签发方</dt>
-                <dd>{qualification.issuer || "未配置"}</dd>
+                <dt>证书编号</dt>
+                <dd>{qualification.certificateNumber || qualification.issuer || "未配置"}</dd>
               </div>
               <div>
                 <dt>有效期</dt>
@@ -14367,6 +14367,8 @@ function filterQualificationRecords(records: QualificationRecord[], keyword: str
       item.qualificationName,
       item.qualificationCategory,
       item.market,
+      item.certificateNumber || "",
+      item.factory || "",
       item.issuer,
       item.remark,
       ...item.files.map((file) => file.name),

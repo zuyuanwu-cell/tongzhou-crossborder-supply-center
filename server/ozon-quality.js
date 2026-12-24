@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { candidate, documentKey, kindOf, sourceProblem, validateDocument } from "./ozon-certificate-source.js";
 import { check, digest, QualityError } from "./ozon-quality-store.js";
 import { approved, dictionary, fields, issues, materialize, original, requirements, sourceOf, validId } from "./ozon-quality-fields.js";
 
@@ -7,7 +8,7 @@ const actorName = user => user.displayName || user.username || user.id;
 const generic = (e, fallback) => e instanceof QualityError ? e.message : [401,403].includes(e?.http) ? "请检查店铺的证书接口授权" : fallback;
 const unresolved = ["submitted","needs_review","failed","unknown"];
 const uniqueIds = ids => Array.isArray(ids) && ids.length && ids.length <= 100 && ids.every(x=>typeof x === "string" && x) && new Set(ids).size === ids.length;
-const publicRow = ({account,source,fingerprint,signature,locked,...row}) => row;
+const publicRow = ({account,source,fingerprint,signature,locked,related,...row}) => row;
 function publicReport(data, rows) {
   return { id:data.id, at:data.at, state:data.state, author:data.author, expires:data.expires, rows:rows.map(publicRow) };
 }
@@ -26,7 +27,7 @@ export function qualityService({db, ozon, actorFor, recordsFor, allowed, mayWrit
   function scope(uid, action) {
     const user = access(uid,action);
     const stores = ozon.qualityStores(user);
-    const records = recordsFor(user).map(row=>({...row,...sourceOf(row)}));
+    const records = recordsFor(user).filter(kindOf).map(row=>({...row,...sourceOf(row)}));
     function source(id) {
       const matches = records.filter(r=>r.id === id);
       check(matches.length === 1 && records.filter(r=>r.source === matches[0].source).length === 1, "资质不可访问或来源不唯一",403);
@@ -38,7 +39,8 @@ export function qualityService({db, ozon, actorFor, recordsFor, allowed, mayWrit
       return store;
     }
     function visible(row) {
-      return stores.some(s=>s.id === row.storeId && s.account === row.account) && records.some(r=>r.source === row.source);
+      return stores.some(s=>s.id === row.storeId && s.account === row.account) &&
+        [row,...(row.related || [])].every(ref=>records.some(r=>r.source === ref.source));
     }
     return {user,records,stores,source,shop,visible};
   }
@@ -48,6 +50,7 @@ export function qualityService({db, ozon, actorFor, recordsFor, allowed, mayWrit
     check(src.source === row.source && src.fingerprint === row.fingerprint && (record?.version || 0) === row.version,
       "资料版本或来源已变更，请重新预检",409);
     ctx.shop(row.storeId,row.account);
+    for (const ref of row.related || []) verify(ctx,{...ref,storeId:row.storeId,account:row.account});
     return record;
   }
   function checkWrite(uid, row) {
@@ -55,23 +58,37 @@ export function qualityService({db, ozon, actorFor, recordsFor, allowed, mayWrit
     const record = verify(ctx,row);
     check(mayWrite(row.storeId,row.account), "此店铺仅开放预检，未启用正式提交",403);
     check(record && !issues(record) && record.fingerprint === row.fingerprint, "资料需重新核实");
+    validateDocument(ctx.source(row.recordId),record.fields);
     return {record,user:ctx.user};
   }
-  function info(uid) {
-    const ctx = scope(uid);
-    const records = ctx.records.flatMap(src=>{
-      const r = latest(src.source);
-      if (!r) return [];
-      return [{ id:src.id, version:r.version, fields:r.fields, files:r.files, problem:src.fingerprint === r.fingerprint ? issues(r) : "来源已变，请重新保存" }];
-    });
-    const stores = ctx.stores.map(({id,name,account})=>({id,name,enabled:mayWrite(id,account)}));
-    return { stores, records, dictionary, submit:allowed(ctx.user,"ozon_quality_submit"), review:allowed(ctx.user,"ozon_quality_review") };
+  function project(src,r) {
+    const stale=r && r.fingerprint!==src.fingerprint;
+    const useSource=!r || (stale && r.automatic);
+    const d=useSource ? candidate(src) : r;
+    const problem=sourceProblem(src) || (useSource ? d.problem : stale ? "来源已变，请复核并重新保存" : issues(r));
+    return {id:src.id,kind:kindOf(src),version:r?.version||0,fields:d.fields,files:d.files,problem,
+      sourceTag:src.fingerprint,automatic:useSource || r.automatic,prepare:!!useSource && !problem};
   }
-  async function save(uid, id, input) {
+  function info(uid) {
+    const ctx=scope(uid);
+    const records=ctx.records.map(src=>project(src,latest(src.source)));
+    const stores=ctx.stores.map(({id,name,account})=>({id,name,enabled:mayWrite(id,account)}));
+    return {stores,records,dictionary,submit:allowed(ctx.user,"ozon_quality_submit"),review:allowed(ctx.user,"ozon_quality_review")};
+  }
+  async function prepare(uid,id,input) {
+    const src=scope(uid,"submit").source(id);
+    const d=project(src,latest(src.source));
+    check(input.sourceTag===src.fingerprint,"简道云资质已变化，请刷新页面",409);
+    if (!d.prepare && !d.problem && d.automatic) return d;
+    check(input.version===d.version && d.prepare && !d.problem,d.problem || "已有人编辑资料，请重新打开",409);
+    return save(uid,id,d,true);
+  }
+  async function save(uid, id, input, automatic=false) {
     const ctx = scope(uid,"submit"), src = ctx.source(id);
     const previous = latest(src.source);
     check((previous?.version || 0) === input.version, "其他人已修改这份资料，请重新打开",409);
     const data = fields(input.fields);
+    validateDocument(src,data);
     const files = [], selection = input.files;
     check(Array.isArray(selection) && selection.length <= 10, "每份证书最多 10 个原件");
     let total=0;
@@ -100,12 +117,12 @@ export function qualityService({db, ozon, actorFor, recordsFor, allowed, mayWrit
     const fresh = scope(uid,"submit").source(id);
     check(fresh.source === src.source && fresh.fingerprint === src.fingerprint && (latest(src.source)?.version || 0) === input.version, "资料已变化，请重新打开",409);
     const r = {source:src.source, id, productRecordId:src.productRecordId, fingerprint:src.fingerprint, fields:data, files, version:input.version+1, actor:uid, at:now(),
-      signature:digest(JSON.stringify([data,files])) };
+      automatic, signature:digest(JSON.stringify([data,files])) };
     db.transaction(()=>{
       db.run("INSERT INTO versions VALUES (?,?,?)",r.source,r.version,JSON.stringify(r));
       db.event(uid,"save",r.source,{version:r.version});
     });
-    return {id,version:r.version,fields:data,files,problem:issues(r)};
+    return project(src,r);
   }
   async function list(uid,store,action) {
     return approved(body=>{
@@ -130,14 +147,35 @@ export function qualityService({db, ozon, actorFor, recordsFor, allowed, mayWrit
     check(uniqueIds(input.recordIds) && uniqueIds(input.storeIds) && input.recordIds.length*input.storeIds.length<=500, "请选择不重复的资质和店铺，每次最多核对 500 个组合");
     const stores = input.storeIds.map(id=>ctx.shop(id));
     check(new Set(stores.map(s=>s.account)).size === stores.length, "多个配置指向同一店铺账号，请只选一个");
-    const drafts = input.recordIds.map(id=>{
+    const drafts = [];
+    const groups=new Map();
+    for(const id of input.recordIds) {
       const src=ctx.source(id), r=latest(src.source);
       check((r?.version || 0) === input.versions?.[id], "资质版本已变化，请重新打开",409);
-      let problem = !r ? "请先填写证书资料" : r.fingerprint !== src.fingerprint ? "来源已变，请复核并重新保存" : issues(r);
-      if (!problem) try { for (const f of r.files) db.readFile(f); } catch { problem="原件校验失败，请重新保存"; }
-      return {recordId:id,source:src.source,fingerprint:src.fingerprint,name:r?.fields.name || src.qualificationName,signature:r?.signature || "",
-        number:r?.fields.number || "",version:r?.version || 0,problem,bytes:r?.files.reduce((n,f)=>n+f.size,0) || 0};
-    });
+      const d=project(src,r);
+      let problem=d.problem || (d.prepare ? "原件未保存，请检查原件后重新预检" : "");
+      if (!problem) try {
+        validateDocument(src,r.fields);
+        for (const f of r.files) db.readFile(f);
+      } catch (e) { problem=generic(e,"原件校验失败，请重新保存"); }
+      const data={recordId:id,source:src.source,fingerprint:src.fingerprint,name:d.fields.name || src.qualificationName,signature:r?.signature || "",
+        number:d.fields.number || "",version:d.version,problem,bytes:r?.files.reduce((n,f)=>n+f.size,0) || 0,
+        kind:d.kind, country:d.fields.certificate_country,issueDate:d.fields.issue_date,expiry:d.fields.infinite?"长期有效":d.fields.expiry,
+        skus:[src.sku],related:[]};
+      const group=data.number && groups.get(data.number);
+      if(group) {
+        const match=!problem && !group.row.problem && src.certificateNumber && group.key && group.key===documentKey(r);
+        if(match && !group.row.conflict) {
+          group.row.related.push({source:data.source,version:data.version,recordId:id,fingerprint:data.fingerprint});
+          group.row.skus.push(src.sku);
+          continue;
+        }
+        group.row.conflict=data.conflict=true;
+      } else if(data.number) {
+        groups.set(data.number,{row:data,key:src.certificateNumber && documentKey(r)});
+      }
+      drafts.push(data);
+    }
     const rows=[];
     for (const store of stores) {
       let approvedMap, error;
@@ -149,7 +187,7 @@ export function qualityService({db, ozon, actorFor, recordsFor, allowed, mayWrit
         const {problem,...data}=draft;
         const row={ ...data, storeId:store.id,store:store.name,account:store.account,checkedAt:now(),writable:mayWrite(store.id,store.account) };
         const result = !row.number ? {state:"missing",message:problem} :
-          drafts.filter(d=>d.number === row.number).length>1 ? {state:"conflict",message:"所选资料中编号重复，请只选一份"} :
+          row.conflict ? {state:"conflict",message:"同号资料、有效期或原件不一致，请核对后只选一份"} :
           error ? {state:"check_failed",message:error} : verdict(row,approvedMap.get(row.number)) ||
           (problem ? {state:"missing",message:problem} : {state:"ready",message:"本地资料齐全，创建前仍需平台校验"});
         rows.push({...row,...result});
@@ -157,7 +195,7 @@ export function qualityService({db, ozon, actorFor, recordsFor, allowed, mayWrit
     }
     const fresh=scope(uid);
     for (const row of rows) verify(fresh,row);
-    const p={id:randomUUID(),actor:uid,author:actorName(ctx.user),at:now(),expires:Date.now()+1800000,rows,state:"preview"};
+    const p={id:randomUUID(),actor:uid,author:actorName(ctx.user),at:now(),expires:Date.now()+1800000,rows,state:"preview",schema:2};
     db.transaction(()=>{
       db.run("DELETE FROM previews WHERE expires<?",Date.now()-7*86400000);
       db.run("INSERT INTO previews VALUES (?,?,?)",p.id,p.expires,JSON.stringify(p));
@@ -190,10 +228,11 @@ export function qualityService({db, ozon, actorFor, recordsFor, allowed, mayWrit
     const p=db.one("SELECT data FROM previews WHERE id=?",input.previewId);
     const prior=db.one("SELECT data FROM batches WHERE preview=?",input.previewId);
     if (prior && prior.actor===uid) return detail(uid,prior.id);
-    check(p && p.actor===uid && p.expires>Date.now(),"预检已过期或不属于当前账号，请重新预检",409);
+    check(p && p.schema===2 && p.actor===uid && p.expires>Date.now(),"预检已过期或不属于当前账号，请重新预检",409);
     const planned=p.rows.filter(r=>r.state==="ready" && r.writable);
     check(planned.length && input.count === planned.length && input.confirmed === true,"请确认实际份数、历史待审记录及原件外发范围");
-    check(planned.reduce((n,r)=>n+Math.ceil(r.bytes/3)*4,0)<=100*1024*1024,"本批原件编码后超过 100 MB，请分批处理");
+    // Files are encoded and dispatched one certificate at a time. Keep a bounded total transfer budget.
+    check(planned.reduce((n,r)=>n+Math.ceil(r.bytes/3)*4,0)<=200*1024*1024,"本批原件编码后超过 200 MB，请分批处理");
     for (const row of p.rows) verify(ctx,row);
     for (const row of planned) {
       const {record}=checkWrite(uid,row);
@@ -348,5 +387,5 @@ export function qualityService({db, ozon, actorFor, recordsFor, allowed, mayWrit
     db.transaction(()=>db.event(uid,"download",src.source,{version,sha}));
     return {name:file.name,bytes};
   }
-  return {access,info,save,preview,history,detail,confirm,cancel,reconcile,drain,probe,download};
+  return {access,info,save,prepare,preview,history,detail,confirm,cancel,reconcile,drain,probe,download};
 }
