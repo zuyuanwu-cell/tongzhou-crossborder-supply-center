@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import "./report-watermark.css";
 
 const protectedViews = new Set([
+  "店铺余额",
   "店铺日报", "TikTok 商品日报", "经营贡献", "经营总览", "订单分析", "动销监控", "动销分析",
   "海外仓库存对账", "仓库货值", "滞销预警", "月度成本",
 ]);

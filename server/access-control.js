@@ -21,6 +21,8 @@ const permissionDefinitions = [
   ["order_analysis_manage", "维护订单分析设置", "运营分析操作"],
   ["performance_analysis", "经营贡献分析", "运营分析"],
   ["shop_daily_view", "查看店铺日报", "运营分析"],
+  ["shop_wallet_view", "查看和导出店铺余额", "资金管理"],
+  ["shop_wallet_manage", "刷新余额与设置提款门槛", "资金管理"],
   ["shop_daily_edit", "编辑店铺日报", "运营分析操作"],
   ["performance_revenue", "经营销售金额", "经营分析字段"],
   ["performance_cost", "经营成本", "经营分析字段"],
@@ -217,9 +219,9 @@ export const ROLE_DEFAULT_PERMISSIONS = Object.freeze({
   guest: Object.freeze([]),
 });
 
-const REQUIRED_ADMIN_PERMISSIONS = new Set(["operations", "users"]);
+const REQUIRED_ADMIN_PERMISSIONS = new Set(["operations", "users", "shop_wallet_view", "shop_wallet_manage"]);
 const DIRECT_PRICE_DENIED_ROLES = new Set(["distributor", "guest"]);
-const SHOP_DAILY_PERMISSION_KEYS = ["shop_daily_view", "shop_daily_edit"];
+const SHOP_DAILY_PERMISSION_KEYS = ["shop_daily_view", "shop_daily_edit", "shop_wallet_view", "shop_wallet_manage"];
 const SHOP_DAILY_DENIED_ROLES = new Set(["warehouse", "distributor", "guest"]);
 const PERFORMANCE_COST_DENIED_ROLES = new Set(["distributor", "guest"]);
 const SYSTEM_MANAGEMENT_DENIED_ROLES = new Set(["direct", "warehouse", "distributor", "guest"]);

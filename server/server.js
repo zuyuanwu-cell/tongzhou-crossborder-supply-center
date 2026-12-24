@@ -137,6 +137,7 @@ import { currentTikTok,joinTikTok,readTrialLines } from "./tiktok-daily-join.js"
 import { sendTikTokReviewPage } from "./tiktok-review-page.js";
 import { verifyTikTokOrders, validateTikTokUpload } from "./tiktok-order-proof.js";
 import { loadShopeeBindings } from "./shopee-bindings.js";
+import { createWalletStore, walletPermissions, walletPlan, walletRequest, validateSample } from "./shopee-wallet.js";
 import { initShopDailyReportStore } from "./shop-daily-report-db.js";
 import { projectShopDailyRow, projectShopDailyTikTok, projectShopReviewOrder, shopDailyPermissions } from "./shop-daily-access.js";
 import { createShopDailyIngestIdempotency } from "./shop-daily-ingest-idempotency.js";
@@ -472,6 +473,7 @@ const monthlyValuationReport = createMonthlyValuationReport(monthlyValuationStor
 const performanceAnalyticsStore = await initPerformanceAnalyticsStore(performanceAnalyticsDbPath);
 const shopDailyReportStore = await initShopDailyReportStore(shopDailyReportDbPath);
 const tikTokReviews = createTikTokReviewStore(storageUrl("daily", shopDailyReportDbPath));
+const shopWallets = createWalletStore(storageUrl("daily", shopDailyReportDbPath));
 const miaoshouReviewSync = createMiaoshouReviewSync({
   env: process.env,
   getShops: () => buildShopDirectory({
@@ -15783,6 +15785,39 @@ async function handleRequest(req, res) {
       return;
     }
 
+    if (url.pathname === "/api/shop-wallet" || url.pathname.startsWith("/api/shop-wallet/")) {
+      const auth = getAuth(req);
+      res.setHeader("Cache-Control", "private, no-store");
+      if (!walletPermissions(auth).view) {
+        sendJson(res, auth.user ? 403 : 401, {ok:false, message:"没有查看店铺余额的权限"});
+        return;
+      }
+      try {
+        const input = req.method === "POST" ? await parseRequestBody(req, 32768) : Object.fromEntries(url.searchParams);
+        const admin = auth.user.role === "admin";
+        const candidates = [...shopeeBindings.byStore.values()].filter(b => ["ID","MY"].includes(b.site));
+        const {scopes,materialization,exchangeRates} = await prepareDailyScope(auth);
+        const directory = materialization.shopDirectory;
+        const {visibleShopKeys} = resolveAccountShopScope({user:auth.user,directory,canManageAll:admin});
+        const shops = candidates.filter(b => admin || (visibleShopKeys?.has(b.shopKey) &&
+          !scopes.warehouseIds.length && !scopes.skus.length &&
+          (!scopes.countries.length || scopes.countries.some(c=>normalizedCountryKey(c)===b.site)))).map(b => {
+          const assignment = cachedOrderAnalysisSettings.shopAssignments[b.shopKey];
+          return {...b,group:assignment?.projectGroup || directory?.shops?.find(s=>s.key===b.shopKey)?.projectGroup || "",
+            owner:assignment?.ownerName || ""};
+        });
+        const paired = collectorCenter.listNodes().find(n=>shopeeBindings.protects(n.id));
+        const data = await walletRequest({auth,method:req.method,action:url.pathname.split("/")[3] || "",input,shops,
+          fullScope:admin || (shops.length>0 && shops.length===candidates.length),rates:exchangeRates,
+          center:collectorCenter,node:paired && collectorCenter.getNode(paired.id),store:shopWallets,
+          audit:(action,detail)=>appendActionLog(auth,action,"shop_wallet","店铺余额",detail)});
+        sendJson(res,200,{ok:true,...data});
+      } catch (error) {
+        sendJson(res,error.walletStatus || error.statusCode || 503,{ok:false,message:error.walletStatus?error.message:"余额服务暂不可用，请稍后重试"});
+      }
+      return;
+    }
+
     if (url.pathname === "/api/shop-daily-report/orders" && req.method === "GET") {
       const auth = getAuth(req);
       const permissions = shopDailyPermissions(auth);
@@ -15989,6 +16024,15 @@ async function handleRequest(req, res) {
           sendJson(res, 401, { ok: false, message: "采集节点令牌无效或节点已停用，请在采集器里重新登录中台。" });
           return;
         }
+        if (url.pathname === "/api/collector/agent/wallet" && req.method === "POST") {
+          try {
+            const values = validateSample(shopeeBindings,node,await parseRequestBody(req,4096));
+            sendJson(res,200,{ok:true,...await shopWallets.save(values)});
+          } catch (error) {
+            sendJson(res,error.walletStatus || 503,{ok:false,message:error.walletStatus?error.message:"余额记录暂未保存"});
+          }
+          return;
+        }
         if (url.pathname === "/api/collector/agent/heartbeat" && req.method === "POST") {
           const body = await parseRequestBody(req, 512 * 1024);
           const justFinished = node.id === collectorWatch.primaryNodeId && node.status?.running &&
@@ -15998,6 +16042,7 @@ async function handleRequest(req, res) {
             scheduleCollectorQualityCycle(5000);
           }
           beat.managed = collectorWatch.primaryNodeId === node.id;
+          if (body?.shopeeWallet && beat.managed) beat.walletStores = walletPlan(shopeeBindings,node);
           sendJson(res, 200, { ok: true, ...beat, quality: collectorQuality.nodeSettings(), miaoshou: miaoshouRuleSchedule.report(node.id, body?.miaoshou), miaoshouReviewSync: miaoshouReviewSync.assigned(node.id), update: collectorReleases.targetFor(node, collectorCenter.listNodes()) });
           return;
         }

@@ -2,6 +2,7 @@
 // arbitrary request bodies, customer details or file links.
 const modules = {
   products:"产品库", qualifications:"资质库", assets:"素材库", "warehouse-info":"仓库信息",
+  "shop-wallet":"店铺余额",
   "shop-daily":"店铺日报", "shop-daily-report":"店铺日报", "tiktok-product-daily":"TikTok 商品日报",
   "order-analysis":"订单分析", orders:"订单", inventory:"库存", "inventory-ledger":"库存流水",
   "inventory-value":"库存货值", "movement-history":"动销历史", movement:"动销分析",

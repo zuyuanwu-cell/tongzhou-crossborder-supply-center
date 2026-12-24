@@ -281,6 +281,7 @@ import { BusinessChainCenter } from "./business-chain/BusinessChainCenter";
 import { CollaborationIdentityAdmin } from "./CollaborationIdentityAdmin";
 import { ShopDailyReport } from "./shop-daily/ShopDailyReport";
 const TikTokProducts = React.lazy(() => import("./shop-daily/TikTokProducts"));
+const ShopWallet = React.lazy(() => import("./shop-daily/ShopWallet"));
 import { CollectorCenter } from "./collector/CollectorCenter";
 import { WmsProductPriceSyncDialog } from "./WmsProductPriceSyncDialog";
 import { WmsProductAttributeSyncDialog } from "./WmsProductAttributeSyncDialog";
@@ -520,6 +521,7 @@ const navItems = [
   { label: "俄罗斯仓月结", icon: FileText, hash: "#ru-warehouse-monthly", section: "analysis", permission: "ru_monthly" },
   { label: "TikTok 商品日报", icon: Store, hash: "#tiktok-daily", section: "analysis", permission: "shop_daily_view" },
   { label: "店铺日报", icon: Store, hash: "#shop-daily", section: "analysis", permission: "shop_daily_view" },
+  { label: "店铺余额", icon: Coins, hash: "#shop-wallet", section: "analysis", permission: "shop_wallet_view" },
   { label: "经营贡献", icon: BarChart3, hash: "#performance", section: "analysis", permission: "performance_analysis" },
   { label: "复盘中心", icon: Activity, hash: "#review-center", section: "analysis", permission: "action_log", adminOnly: true },
   { label: "同舟AI", icon: Bot, hash: "#tongzhou-ai", section: "settings", beta: true, permission: "tongzhou_ai" },
@@ -2318,6 +2320,8 @@ function App() {
           </React.Suspense>
         ) : activeView === "店铺日报" ? (
           <ShopDailyReport filters={dailyRoute().filters} />
+        ) : activeView === "店铺余额" ? (
+          <React.Suspense fallback={<div className="loading-screen">正在读取店铺余额…</div>}><ShopWallet /></React.Suspense>
         ) : activeView === "经营贡献" ? (
           <PerformanceAnalysisPage
             canViewDaily={canViewShopDaily(currentUser)}

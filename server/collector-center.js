@@ -15,7 +15,7 @@ const MAX_COMMANDS_PER_NODE = 100;
 const COMMAND_EXPIRE_MS = 24 * 60 * 60 * 1000;
 const COMMAND_RECEIPT_LEASE_MS = 3 * 60 * 1000;
 const COMMAND_FINAL_STATUSES = new Set(["done", "failed", "rejected", "expired"]);
-const COMMAND_TYPES = new Set(["collect", "refresh-stores", "collect-rebates"]);
+const COMMAND_TYPES = new Set(["collect", "refresh-stores", "collect-rebates", "collect-wallet"]);
 const NODE_FAILURE_COOLDOWN_MS = 15 * 60 * 1000;
 
 // The CLI can answer one probe between process-list timeouts. Avoid sending
@@ -321,6 +321,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
       } : null,
       commandProtocol: node.status?.commandProtocol || 0,
       shopeeRebateHistory: node.status?.shopeeRebateHistory === true,
+      shopeeWallet: node.status?.shopeeWallet === true,
       pendingCommands: node.commands.filter((command) => command.status === "pending" || command.status === "delivered").length,
       ...(detail ? {
         stores,
@@ -398,6 +399,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
         commandProtocol: payload.commandProtocol === 1 ? 1 : 0,
         scopedShopCommands: payload.scopedShopCommands === true,
         shopeeRebateHistory: payload.shopeeRebateHistory === true,
+        shopeeWallet: payload.shopeeWallet === true,
         running: Boolean(payload.running),
         currentRun: payload.currentRun && typeof payload.currentRun === "object" ? {
           id: text(payload.currentRun.id, 80),
@@ -459,6 +461,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
       }
       if (payload.running === false || (payload.running === true && node.status.currentRun?.id)) reconcileRunning(node, received);
       const commands = node.commands.filter((command) => (!command.targetShopKey || node.status.scopedShopCommands) &&
+        (command.type !== "collect-wallet" || node.status.shopeeWallet) &&
         (command.type !== "collect-rebates" || node.status.shopeeRebateHistory) && (
         command.status === "pending" || (receiptProtocol && command.status === "delivered" && !received.has(command.id) &&
           now() - (Date.parse(command.deliveredAt || command.createdAt) || 0) >= COMMAND_RECEIPT_LEASE_MS)
@@ -600,6 +603,10 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
         const error = new Error("历史重新采集需要明确指定一家店铺及日期，并使用写入模式。");
         error.statusCode = 400;
         throw error;
+      }
+      if (type === "collect-wallet" && (source !== "wallet" || !node.status?.shopeeWallet ||
+          !Array.isArray(storeIds) || !storeIds.length || storeIds.length > 100 || dates || refresh || targetShopKey || mode !== "upload")) {
+        throw Object.assign(new Error("请从店铺余额页面发起采集"), {statusCode:403});
       }
       if (type === "collect-rebates") {
         const supported = new Set((node.status?.stores || [])

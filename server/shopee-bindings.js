@@ -105,7 +105,7 @@ export function createShopeeBindings(plan, observed = {}, save = () => {}) {
   }
   const aliases = [...byKey].filter(([key, b]) => key !== b.shopKey)
     .map(([key, b]) => [key, { shopKey: b.shopKey, shopName: b.shopName }]);
-  return { profiles, directory, protects, validate, byKey, aliases };
+  return { profiles, directory, protects, validate, byKey, byStore, aliases };
 }
 
 export function canonicalDailyFacts(facts, aliases, visibleKeys) {
