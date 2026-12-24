@@ -10904,6 +10904,7 @@ if (warehouseConnectionBindingMigration.changed) {
 monitorLoop();
 const handleFeedback = createFeedbackHandler({
   cacheDir, getAuth, sendJson, parseRequestBody, appendActionLog, cors: corsHeaders(corsAllowedOrigin),
+  openbot: { encryptionSecret:integrationCredentialSecret, origin:process.env.PUBLIC_APP_ORIGIN || "https://gyl.tongzhoukuajing.com" },
 });
 const server = http.createServer((req, res) => {
   const { clientIp } = loginAudit.requestIp(req);
@@ -11231,6 +11232,11 @@ async function handleRequest(req, res) {
       return;
     }
 
+    // The OpenBot download is authenticated by a time-limited per-file capability.
+    if (url.pathname === "/api/feedback/openbot/file" && req.method === "GET") {
+      await handleFeedback(req,res,url);
+      return;
+    }
     if ((url.pathname.startsWith("/api/") || url.pathname.startsWith("/ai-videos/")) &&
         !anonymousApi.has(req.method + " " + url.pathname) && !getAuth(req).user && !hasSeparateApiCredential(req, url.pathname)) {
       catalogPrivateHeaders(res);

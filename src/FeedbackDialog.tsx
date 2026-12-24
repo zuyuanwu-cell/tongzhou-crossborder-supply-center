@@ -3,11 +3,13 @@ import { createPortal } from "react-dom";
 import { CheckCircle2, ChevronLeft, ChevronRight, Download, FileText, Film, History, Image as ImageIcon, Inbox, LoaderCircle, MessageSquarePlus, Paperclip, RefreshCw, Search, Send, UploadCloud, X } from "lucide-react";
 import { downloadFeedbackFile, requestJson } from "./api";
 import rules from "../config/feedback-files.json";
+import { Settings2 } from "lucide-react";
+import { FeedbackNotice, FeedbackOpenBot, OpenBotDelivery, type Delivery } from "./FeedbackOpenBot";
 
 type Tab = "new" | "mine" | "all";
 type Note = {date:string; items:{type:string;area:string;text:string}[]};
 type Attachment = {name:string;size:number;ext:string;kind:"video"|"document"|"image"};
-type Post = { id:string; page:string; author?:string; message:string; createdAt:string; status:string; attachments:Attachment[] };
+type Post = { id:string; page:string; author?:string; message:string; createdAt:string; status:string; attachments:Attachment[]; delivery?:Delivery };
 const statuses = ["待处理","处理中","已解决"];
 const formats = [...rules.images,...rules.videos,...rules.documents];
 const accept = formats.map(s=>"."+s).join(",");
@@ -97,6 +99,7 @@ function SavedFile({id,index,file}:{id:string;index:number;file:Attachment}) {
 }
 
 function InboxList({scope}:{scope:"mine"|"all"}) {
+  const [configure,setConfigure]=useState(false);
   const [status,setStatus] = useState("");
   const [page,setPage] = useState(1);
   const [refresh,setRefresh] = useState(0);
@@ -121,6 +124,7 @@ function InboxList({scope}:{scope:"mine"|"all"}) {
       else setData(prev=>prev && {...prev,items:prev.items.map(row=>row.id===id?item:row)});
     } catch(e){setError(errorText(e));} finally {setSaving(false);}
   }
+  if(configure && scope==="all")return <FeedbackOpenBot back={()=>{setConfigure(false);setRefresh(v=>v+1);}}/>;
   return <>
     <div className="fb-filters">
       <select aria-label="筛选处理进度" value={status} disabled={saving} onChange={e=>{setStatus(e.target.value);setPage(1);}}>
@@ -128,6 +132,7 @@ function InboxList({scope}:{scope:"mine"|"all"}) {
       </select>
       <button type="button" title="刷新" aria-label="刷新反馈" onClick={()=>setRefresh(v=>v+1)} disabled={saving}><RefreshCw size={15}/></button>
       {data && <small>共 {data.total} 条</small>}
+      {scope==="all" && <button type="button" className="fb-bot-entry" onClick={()=>setConfigure(true)}><Settings2 size={15}/>OpenBot 推送</button>}
       {data && data.total>15 && <div><button type="button" aria-label="上一页" disabled={saving || page===1} onClick={()=>setPage(page-1)}><ChevronLeft size={16}/></button>{page} / {Math.ceil(data.total/15)}
         <button type="button" aria-label="下一页" disabled={saving || page*15>=data.total} onClick={()=>setPage(page+1)}><ChevronRight size={16}/></button></div>}
     </div>
@@ -141,6 +146,7 @@ function InboxList({scope}:{scope:"mine"|"all"}) {
           : <span className="fb-tag" data-label={post.status}>{post.status}</span>}</header>
         {post.message && <p>{post.message}</p>}
         {post.attachments.map((file,i)=><SavedFile key={i} id={post.id} index={i} file={file}/>)}
+        {scope==="all" && post.delivery && <OpenBotDelivery id={post.id} delivery={post.delivery} onChange={()=>setRefresh(v=>v+1)}/>}
       </article>)}
     </div>
   </>;
@@ -244,7 +250,7 @@ export function FeedbackDialog({mode,page,manager,close}:{mode:"feedback"|"notes
           </div>)}</div>}
           {error && <p role="alert">{error}</p>}
         </div>
-        <footer className="fb-footer"><small>仅本人和管理员可见，请先遮挡敏感信息。</small>
+        <footer className="fb-footer"><FeedbackNotice/>
           <button type="button" className="fb-primary" disabled={sending || (!message.trim()&&!files.length)} onClick={()=>void send()}>
             {sending?<LoaderCircle className="spinning" size={16}/>:<Send size={16}/>}{sending?"提交中…":"提交反馈"}</button></footer>
       </> : <InboxList key={tab} scope={tab}/>}

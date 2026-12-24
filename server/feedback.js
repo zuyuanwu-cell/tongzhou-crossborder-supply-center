@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Response } from "undici";
 import { hasPermission } from "./access-control.js";
+import { createFeedbackOpenBot, OpenBotError } from "./feedback-openbot.js";
 
 const rules = JSON.parse(readFileSync(new URL("../config/feedback-files.json", import.meta.url)));
 const MB = 1024 * 1024;
@@ -85,8 +86,9 @@ async function parseSubmission(req) {
   return { id:meta.id, message, page, attachments, files, bytes };
 }
 
-export function createFeedbackHandler({ cacheDir, getAuth, sendJson, parseRequestBody, appendActionLog, cors = {} }) {
+export function createFeedbackHandler({ cacheDir, getAuth, sendJson, parseRequestBody, appendActionLog, cors = {}, openbot = {} }) {
   const root = join(cacheDir, "user-feedback");
+  const bot = createFeedbackOpenBot({...openbot,root});
   let loaded;
   const busy = new Set();
   let reserved = 0;
@@ -100,22 +102,69 @@ export function createFeedbackHandler({ cacheDir, getAuth, sendJson, parseReques
       if (data.id !== entry.name) throw new Error("Invalid feedback id");
       items.set(data.id, data);
     }
+    await bot.start(items);
     return items;
   }
-  const expose = ({ owner, author, digests, ...item }, auth) => ({
-    ...item, mine:owner === auth.user.id, ...(canManage(auth) ? {author} : {}),
+  const getRecords = () => loaded ??= load().catch(error => { loaded = null; throw error; });
+  void bot.initial.then(()=>{if(bot.notice().enabled)return getRecords();})
+    .catch(()=>console.warn("[feedback] OpenBot recovery pending"));
+  const expose = ({ owner, author, digests, dispatch, ...item }, auth) => ({
+    ...item, mine:owner === auth.user.id, ...(canManage(auth) ? {author,delivery:bot.describe({...item,dispatch})} : {}),
   });
+  async function download(res,record,index,privateHeaders) {
+    const file = record.attachments[Number(index)];
+    if (!file || String(Number(index)) !== index) missing();
+    const stream = createReadStream(join(root, record.id, index+".bin"));
+    res.writeHead(200, {...privateHeaders, "X-Content-Type-Options":"nosniff","Content-Type":"application/octet-stream",
+      "Content-Length":file.size,"Content-Disposition":"attachment; filename*=UTF-8''"+encodeURIComponent(file.name).replace(/'/g,"%27")});
+    await pipeline(stream,res);
+  }
   return async function handle(req, res, url) {
     const auth = getAuth(req);
     res.setHeader("Cache-Control", "private, no-store");
     const reply = (status, data) => sendJson(res, status, data);
     try {
+      await bot.initial;
+      if(req.method==="GET" && url.pathname==="/api/feedback/openbot/file"){
+        if(!bot.notice().includeFiles)missing();
+        const record=(await getRecords()).get(url.searchParams.get("id"));
+        if(!bot.authorize(url,record))missing();
+        await download(res,record,url.searchParams.get("index"),{
+          "Referrer-Policy":"no-referrer","X-Robots-Tag":"noindex, nofollow, noarchive","Content-Security-Policy":"default-src 'none'; sandbox",
+        });
+        return;
+      }
       if (!auth.user?.id) invalid("请先登录中台。", 401);
       const manager = canManage(auth);
+      if(req.method==="GET" && url.pathname==="/api/feedback/openbot/notice")
+        return reply(200,{ok:true,...bot.notice()});
+      if(url.pathname.startsWith("/api/feedback/openbot")){
+        if(!manager)invalid("仅管理员可管理 OpenBot 推送。",403);
+        const action=url.pathname.slice("/api/feedback/openbot".length);
+        if(!action && req.method==="GET")return reply(200,{ok:true,settings:bot.adminSettings()});
+        if(!["PUT","POST"].includes(req.method))missing();
+        const body=await parseRequestBody(req,4096).catch(()=>invalid("请检查推送配置格式。"));
+        if(!action && req.method==="PUT"){
+          const settings=await bot.configure(body);
+          appendActionLog(auth,"修改反馈推送","user_feedback","OpenBot",{enabled:settings.enabled,configured:settings.configured,includeFiles:settings.includeFiles,includeAuthor:settings.includeAuthor});
+          return reply(200,{ok:true,settings});
+        }
+        if(action==="/test" && req.method==="POST"){
+          appendActionLog(auth,"测试反馈推送","user_feedback","OpenBot",{});
+          return reply(200,{ok:true,code:await bot.test(body?.revision)});
+        }
+        if(action==="/retry" && req.method==="POST"){
+          const record=(await getRecords()).get(body?.id);
+          await bot.retry(record);
+          appendActionLog(auth,"重试反馈推送","user_feedback",record.id,{});
+          return reply(200,{ok:true});
+        }
+        missing();
+      }
       const match = /^\/api\/feedback(?:\/([a-f0-9-]+)(?:\/files\/(\d+))?)?$/.exec(url.pathname);
       if (!match) missing();
       const [, id, index] = match;
-      const records = await (loaded ??= load().catch(error => { loaded = null; throw error; }));
+      const records = await getRecords();
       if (req.method === "GET" && !id) {
         const scope = url.searchParams.get("scope");
         if (scope === "all" && !manager) invalid("仅管理员可查看全部反馈。", 403);
@@ -160,10 +209,12 @@ export function createFeedbackHandler({ cacheDir, getAuth, sendJson, parseReques
             record.digests.push(createHash("sha256").update(bytes).digest("hex"));
             await writeFile(join(temp, i+".bin"), bytes, {flag:"wx",mode:0o600});
           }
+          record.dispatch=bot.marker();
           await writeFile(join(temp,"record.json"), JSON.stringify(record), {mode:0o600});
           await rename(temp,join(root,record.id));
           temp = undefined;
           records.set(record.id,record);
+          if(record.dispatch)bot.schedule();
           appendActionLog(auth,"提交意见反馈","user_feedback",record.id,{attachmentCount:record.attachments.length});
           return reply(201,{ok:true,item:expose(record,auth)});
         } finally {
@@ -175,12 +226,7 @@ export function createFeedbackHandler({ cacheDir, getAuth, sendJson, parseReques
       const record = records.get(id);
       if (!record || (!manager && auth.user.id !== record.owner)) missing();
       if (req.method === "GET" && index !== undefined) {
-        const file = record.attachments[Number(index)];
-        if (!file || String(Number(index)) !== index) missing();
-        const stream = createReadStream(join(root, id, index+".bin"));
-        res.writeHead(200, {...cors, "X-Content-Type-Options":"nosniff","Content-Type":"application/octet-stream",
-          "Content-Length":file.size,"Content-Disposition":"attachment; filename*=UTF-8''"+encodeURIComponent(file.name).replace(/'/g,"%27")});
-        await pipeline(stream,res);
+        await download(res,record,index,cors);
         return;
       }
       if (req.method === "PATCH" && index === undefined) {
@@ -199,7 +245,7 @@ export function createFeedbackHandler({ cacheDir, getAuth, sendJson, parseReques
     } catch (error) {
       if (!req.complete) req.resume();
       if (res.headersSent) return res.destroy();
-      if (error instanceof FeedbackError) return reply(error.status,{ok:false,message:error.message});
+      if (error instanceof FeedbackError || error instanceof OpenBotError) return reply(error.status,{ok:false,message:error.message});
       console.warn("[feedback] request failed",error?.code || error?.name);
       return reply(500,{ok:false,message:"反馈服务暂时不可用，请稍后重试。"});
     }
