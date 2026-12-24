@@ -1,5 +1,6 @@
 import { WelcomeCaptain } from "./captain/WelcomeCaptain";
 import { FeedbackActions } from "./FeedbackActions";
+import { OzonQuality } from "./OzonQuality";
 import { RiskTab, RiskCenter } from "./RiskCenter";
 import { RoleVersions } from "./RoleVersions";
 import { ProjectPermissions, LeaderRequests } from "./ProjectPermissions";
@@ -2243,7 +2244,7 @@ function App() {
             resourceState={{ phase: loading ? (payload ? "refreshing" : "loading") : "success", error: "" }}
           />
         ) : activeView === "资质库" ? (
-          <QualificationLibrary products={catalog} qualificationPayload={qualificationPayload} onSyncQualifications={handleQualificationSync} syncing={syncing} canSync={hasUserPermission(currentUser, "qualification_sync")} />
+          <QualificationLibrary products={catalog} qualificationPayload={qualificationPayload} onSyncQualifications={handleQualificationSync} syncing={syncing} canSync={hasUserPermission(currentUser, "qualification_sync")} canQuality={hasUserPermission(currentUser, "ozon_quality_view")} />
         ) : activeView === "资质覆盖" ? (
           <QualificationCoveragePage products={catalog} productBase={payload?.productBase || []} warehouseOnlyInventory={payload?.warehouseOnlyInventory || []} qualificationPayload={qualificationPayload} />
         ) : activeView === "开品需求" ? (
@@ -14798,12 +14799,14 @@ function CatalogPriceMatrix({
 }
 
 function QualificationLibrary({
+  canQuality,
   products,
   qualificationPayload,
   onSyncQualifications,
   syncing,
   canSync = false,
 }: {
+  canQuality: boolean;
   products: CatalogProduct[];
   qualificationPayload: QualificationPayload | null;
   onSyncQualifications: () => Promise<void>;
@@ -14853,10 +14856,13 @@ function QualificationLibrary({
               选择产品后查看对应 SKU 的资质、有效期和附件。已同步 {formatNumber(qualificationPayload?.counts.qualifications || 0)} 条资质。
             </span>
           </div>
+          <div className="oq-actions">
+          {canQuality && <OzonQuality records={filteredQualifications} />}
           {canSync ? <button className="sync-button" type="button" onClick={onSyncQualifications} disabled={syncing}>
             <RefreshCw size={16} className={syncing ? "spinning" : ""} />
             同步资质库
           </button> : null}
+          </div>
         </div>
         <section className="qualification-expiry-overview" aria-label="资质到期预警">
           <div className="qualification-expiry-overview-head">

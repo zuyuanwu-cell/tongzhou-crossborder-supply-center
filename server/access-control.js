@@ -81,6 +81,9 @@ const permissionDefinitions = [
   ["direct_price", "直营价", "产品字段"],
   ["inventory", "产品库存", "产品字段"],
   ["qualifications", "资质库", "商品与协同"],
+  ["ozon_quality_view", "查看和预检 Ozon 证书", "Ozon 质量文件"],
+  ["ozon_quality_submit", "维护资料和提交 Ozon 证书", "Ozon 质量文件"],
+  ["ozon_quality_review", "核对 Ozon 证书回执与解除重发限制", "Ozon 质量文件"],
   ["assets", "素材库", "商品与协同"],
   ["product_launch_view", "开品需求查看", "商品与协同"],
   ["product_launch_submit", "开品需求提交", "商品与协同"],
@@ -115,7 +118,7 @@ const MIAOSHOU_PERMISSION_KEYS = Object.freeze([
   "miaoshou_automation",
   "miaoshou_config",
 ]);
-const OZON_PERMISSION_KEYS = Object.freeze(["ozon_orders", "ozon_order_push", "ozon_config"]);
+const OZON_PERMISSION_KEYS = Object.freeze(["ozon_orders", "ozon_order_push", "ozon_config", "ozon_quality_view", "ozon_quality_submit", "ozon_quality_review"]);
 export const STOCKUP_VIEW_PERMISSION_KEYS = Object.freeze([
   "stockup_workflow_view",
   "stockup_recommendations_view",

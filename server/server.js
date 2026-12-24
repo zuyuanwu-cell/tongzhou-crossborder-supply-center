@@ -172,6 +172,8 @@ import { createWarehouseRentSync } from "./warehouse-rent-sync.js";
 import { selectSeaThreeWarehouseIds } from "./order-analysis.js";
 import { createOzonIntegrationService } from "./ozon-integration.js";
 import { initOzonIntegrationStore } from "./ozon-integration-db.js";
+import { openQualityStore, QualityError } from "./ozon-quality-store.js";
+import { qualityService } from "./ozon-quality.js";
 import { initStockupCollaborationStore } from "./stockup-collaboration-db.js";
 import { createStockupCollaborationService } from "./stockup-collaboration-service.js";
 import { createStockupCollaborationApi } from "./stockup-collaboration-api.js";
@@ -794,6 +796,22 @@ const ozonIntegrationService = createOzonIntegrationService({
 function publicAccessUser(user) {
   return publicUser(user, cachedUsers.roles || []);
 }
+
+let ozonQuality;
+try {
+  ozonQuality = qualityService({
+    db: await openQualityStore(resolve(cacheDir, "ozon-quality")),
+    ozon: ozonIntegrationService,
+    actorFor: id => {
+      const user = cachedUsers.users.find(u => u.id === id && u.status !== "disabled");
+      return user && publicAccessUser(user);
+    },
+    allowed: (user, key) => hasPermission({ user, role: user.role }, key),
+    recordsFor: user => scopedPartnerPayload(cachedQualifications, "qualifications", { user }).qualifications,
+    mayWrite: (id, account) => process.env.OZON_QUALITY_WRITE === "1" &&
+      (process.env.OZON_QUALITY_VERIFIED_STORES || "").split(",").some(pair => pair.trim() === id + ":" + account),
+  });
+} catch { console.error("Ozon 证书库不可用，证书操作已停用"); }
 
 // Use the same verified shop assignments as the reporting APIs. This is a
 // navigation hint only. Every dataset still checks its own permission and scope.
@@ -11991,6 +12009,51 @@ async function handleRequest(req, res) {
         });
       }
       return;
+    }
+
+    if (url.pathname.startsWith("/api/ozon/quality/")) {
+      res.setHeader("Cache-Control", "no-store");
+      const auth = getAuth(req);
+      if (!auth.user?.id) return sendJson(res, 401, { ok: false, message: "请先登录。" });
+      if (!ozonQuality) return sendJson(res, 503, { ok: false, message: "证书库暂不可用，请联系管理员。" });
+      const uid = auth.user.id;
+      const [, action, id, command, ...rest] = url.pathname.slice("/api/ozon/quality".length).split("/");
+      const key = req.method + " " + action;
+      const body = async (limit = 65536) => {
+        try { return (await parseRequestBody(req, limit)) || {}; }
+        catch { throw new QualityError("请检查请求格式和附件大小"); }
+      };
+      try {
+        ozonQuality.access(uid);
+        let value;
+        if (rest.length) throw new QualityError("请求路径无效", 404);
+        if (key === "GET stores" && !id) value = ozonQuality.info(uid);
+        else if (key === "GET records" && id && command === "original") {
+          const original = ozonQuality.download(uid,decodeURIComponent(id),Number(url.searchParams.get("version")),url.searchParams.get("sha"));
+          res.writeHead(200, {
+            "Content-Type":"application/octet-stream", "X-Content-Type-Options":"nosniff",
+            "Content-Disposition":"attachment; filename*=UTF-8''" + encodeURIComponent(original.name),
+            "Content-Length":original.bytes.length,
+          });
+          return res.end(original.bytes);
+        }
+        else if (key === "GET stores" && id && command === "check") value = await ozonQuality.probe(uid,decodeURIComponent(id));
+        else if (key === "PUT records" && id && !command) {
+          ozonQuality.access(uid,"submit");
+          value = await ozonQuality.save(uid, decodeURIComponent(id), await body(30 * 1024 * 1024));
+        } else if (key === "POST previews" && !id) value = await ozonQuality.preview(uid, await body());
+        else if (key === "GET batches" && !command) value = id ? ozonQuality.detail(uid,id) : ozonQuality.history(uid,Math.max(0,Number.parseInt(url.searchParams.get("offset"),10)||0));
+        else if (key === "POST batches" && !id) value = ozonQuality.confirm(uid,await body());
+        else if (key === "POST batches" && id && command === "cancel") value = ozonQuality.cancel(uid,id);
+        else if (key === "POST items" && id && command === "reconcile") value = ozonQuality.reconcile(uid,id,await body());
+        else throw new QualityError("请求路径无效",404);
+        if (req.method !== "GET") appendActionLog(auth, "Ozon 证书" + ({records:"保存资料",previews:"预检",batches:command?"停止批次":"确认提交",items:"核对回执"})[action],
+          "ozon_quality", value.id, { ref: value.id, count: value.rows?.length });
+        return sendJson(res,200,value);
+      } catch (e) {
+        const known = e instanceof QualityError;
+        return sendJson(res, known ? e.status : 500, { ok:false, message: known ? e.message : "证书处理失败，请刷新核对记录后再操作。" });
+      }
     }
 
     if (url.pathname === "/api/ozon" && req.method === "GET") {

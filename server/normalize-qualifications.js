@@ -53,6 +53,7 @@ function normalizeFile(item, index) {
       name: text(item.name || item.filename || item.fileName || item.title, `资质附件 ${index + 1}`),
       url: typeof candidateUrl === "string" && /^https?:\/\//i.test(candidateUrl) ? candidateUrl : "",
       fileId: text(fileId),
+      previewOnly: !!candidateUrl && !(item.url || item.downloadUrl || item.fileUrl),
     };
   }
 

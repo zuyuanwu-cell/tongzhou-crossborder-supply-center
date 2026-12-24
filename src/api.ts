@@ -4448,6 +4448,12 @@ export async function requestJson<T>(path: string, init?: RequestInit): Promise<
   return payload as T;
 }
 
+export async function downloadOzonOriginal(id: string, version: number, sha: string) {
+  const response = await fetch(API_BASE+"/api/ozon/quality/records/"+encodeURIComponent(id)+"/original?version="+version+"&sha="+encodeURIComponent(sha), { headers:authHeaders() });
+  if (!response.ok || !response.headers.get("content-type")?.includes("application/octet-stream")) throw new Error("原件不可用，请检查权限或资料版本。");
+  return response.blob();
+}
+
 export async function downloadFeedbackFile(id: string, index: number) {
   const response = await fetch(`${API_BASE}/api/feedback/${encodeURIComponent(id)}/files/${index}`, { headers: authHeaders() });
   if (!response.ok || !response.headers.get("content-type")?.includes("application/octet-stream")) {

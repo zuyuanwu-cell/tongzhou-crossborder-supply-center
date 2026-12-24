@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 const REVIEW_STATUSES = new Set(["awaiting_packaging"]);
 const RECONCILIATION_STATUSES = new Set(["awaiting_deliver"]);
@@ -1693,6 +1693,36 @@ export function createOzonIntegrationService({
 
   return {
     payload,
+    qualityStores(actor) {
+      return state.stores.filter(s => actor?.id && storeAccessRole(s, actor) !== "none" && s.enabled && s.apiKey && s.clientId)
+        .map(s => ({ id: s.id, name: s.name, account: createHash("sha256").update(s.clientId.replace(/^0+(?=\d+$)/, "")).digest("hex") }));
+    },
+    async qualityRequest(actor, storeId, operation, body) {
+      if (!actor?.id) throw accessError();
+      const store = findStore(storeId, actor);
+      const path = new Map([
+        ["list", "/v1/product/certificate/list"],
+        ["params", "/v2/product/certification/params"],
+        ["create", "/v2/product/certificate/create"],
+      ]).get(operation);
+      if (!store.enabled || !store.apiKey || !store.clientId || !path) throw accessError();
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 45000);
+      try {
+        const response = await fetchImpl("https://api-seller.ozon.ru" + path, {
+          method: "POST", redirect: "error", signal: controller.signal,
+          headers: { "Client-Id": store.clientId, "Api-Key": store.apiKey, "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        if (!response.ok) {
+          await response.body?.cancel?.();
+          throw Object.assign(new Error("Ozon 请求未成功"), { http: response.status });
+        }
+        const value = JSON.parse(await response.text());
+        if (!value || Array.isArray(value) || typeof value !== "object" || value.error) throw new Error("Ozon 回执异常");
+        return value;
+      } finally { clearTimeout(timer); }
+    },
     upsertStore,
     saveStoreCollaborators,
     assignStoreOwner,
