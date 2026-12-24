@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import {walletRow,walletPlan,validateSample,walletRequest,walletPermissions,createWalletStore} from "../server/shopee-wallet.js";
 import pg from "pg";
-import {randomUUID} from "node:crypto";
 
 const b={shopKey:"ID|shopee|a",shopName:"A",site:"ID",storeId:"123",id:"12345678"};
 const bindings={byStore:new Map([["123",b]]),protects:id=>id==="node1"};
@@ -37,16 +36,18 @@ assert.equal(refresh.queued,1);
 console.log("WALLET_ACCESS_AND_VALIDATION_PASS");
 if(process.env.WALLET_TEST_DATABASE){
   const url=process.env.WALLET_TEST_DATABASE;
-  const schema="wallet_test_"+randomUUID().replaceAll("-","");
-  const admin=new pg.Client({connectionString:url});await admin.connect();
+  const schema=process.env.WALLET_TEST_SCHEMA;
+  assert(/^wallet_test_[a-f0-9]{32}$/.test(schema));
   let store;
   try{
-    await admin.query("CREATE SCHEMA "+schema);
     const scoped=new URL(url);
     scoped.searchParams.set("options","-c search_path="+schema);
     const check=new pg.Client({connectionString:scoped.href});
     await check.connect();
-    try{assert.equal((await check.query("select current_schema() as s")).rows[0].s,schema)}finally{await check.end()}
+    try{
+      assert.equal((await check.query("select current_schema() as s")).rows[0].s,schema);
+      assert.equal((await check.query("select count(*) from shop_wallet_snapshots")).rows[0].count,"0");
+    }finally{await check.end()}
     store=createWalletStore(scoped.href);
     const values=validateSample(bindings,node,row);
     assert.equal((await store.save(values)).written,1);
@@ -61,9 +62,11 @@ if(process.env.WALLET_TEST_DATABASE){
     assert.equal((await store.history(b,date,date)).length,2);
     await store.setRule("IDR","IDR",null,"actor");
     assert.equal((await store.list([b],rates)).rows[0].threshold,null);
+    await store.save(validateSample(bindings,node,{...event,runId:"test-cycle",trigger:"schedule"}));
+    assert.equal((await store.cycles([b]))[0].successes,1);
     console.log("WALLET_PG_PASS");
   }finally{
     await store?.close();
-    await admin.query("DROP SCHEMA IF EXISTS "+schema+" CASCADE");await admin.end();
+    // The provisioning script owns the isolated test schema and removes it after this process exits.
   }
 }

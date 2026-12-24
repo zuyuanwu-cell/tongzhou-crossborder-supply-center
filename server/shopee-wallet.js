@@ -62,22 +62,8 @@ export function walletPermissions(auth){
 export function createWalletStore(url){
   const pool=url?new pg.Pool({connectionString:url,application_name:"shop-wallet",max:3,connectionTimeoutMillis:5000,statement_timeout:15000}):null;
   pool?.on("error",()=>console.warn("[wallet] 数据库暂不可用"));
-  let ready;
-  async function db(){
+  function db(){
     if(!pool)bad("尚未启用余额数据库",503);
-    ready??=pool.query(`
-      CREATE TABLE IF NOT EXISTS shop_wallet_snapshots(
-        node_id text NOT NULL, run_id text NOT NULL, store_id text NOT NULL, shop_key text NOT NULL,
-        shop_id text NOT NULL, site text NOT NULL, currency text NOT NULL, at timestamptz NOT NULL,
-        code text NOT NULL, amount numeric(15,2), duration_ms int NOT NULL, trigger_type text NOT NULL,
-        received_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(node_id,run_id,store_id),
-        CHECK ((code='ok')=(amount IS NOT NULL)), CHECK(amount>=0),
-        CHECK((site='ID' AND currency='IDR' AND amount=trunc(amount)) OR (site='MY' AND currency='MYR')));
-      CREATE INDEX IF NOT EXISTS shop_wallet_time ON shop_wallet_snapshots(shop_id,at DESC);
-      CREATE TABLE IF NOT EXISTS shop_wallet_rules(
-        rule_key text PRIMARY KEY,currency text NOT NULL,threshold numeric(15,2) CHECK(threshold>0),
-        updated_by text NOT NULL,updated_at timestamptz NOT NULL DEFAULT now());`).catch(e=>{ready=null;throw e;});
-    await ready;
     return pool;
   }
   async function save(values){
@@ -107,7 +93,7 @@ export function createWalletStore(url){
     const start=Date.parse(beijing(now)+"T00:00:00+08:00");
     const read=async(condition,params=[]) => (await pool.query(`SELECT DISTINCT ON (shop_id) shop_id,shop_key,code,amount,at
       FROM shop_wallet_snapshots WHERE shop_id=ANY($1) ${condition} ORDER BY shop_id,at DESC,received_at DESC`,[ids,...params])).rows;
-    await db();
+    db();
     const [latest,success,yesterday,thresholds]=await Promise.all([
       read(""),read("AND code='ok'"),read("AND code='ok' AND at >= $2 AND at < $3",[new Date(start-day),new Date(start)]),
       pool.query("SELECT rule_key,threshold FROM shop_wallet_rules WHERE threshold IS NOT NULL AND rule_key=ANY($1)",[["IDR","MYR",...shops.map(b=>b.shopKey)]])
