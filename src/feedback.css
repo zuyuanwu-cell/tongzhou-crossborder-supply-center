@@ -9,8 +9,15 @@
 }
 .topbar-actions .fb-action-write {color:#1352ac;background:#f1f6ff;border-color:#cbdff9}
 .topbar-actions .fb-action:hover {color:#104daf;background:#e4eeff;border-color:#a6c4ed}
-.catalog-page-heading .catalog-heading-actions {flex-wrap:wrap;align-items:center}
-.catalog-heading-actions .catalog-sync-products {white-space:nowrap}
+.library-page .catalog-page-heading {flex-wrap:wrap;align-items:center;gap:10px 18px;min-width:0}
+.library-page .catalog-page-heading>div:first-child {flex:none;flex-wrap:wrap;max-width:100%}
+.library-page .catalog-page-heading h1,.catalog-heading-actions .catalog-sync-products {white-space:nowrap}
+.catalog-page-heading .catalog-heading-actions {flex-flow:row wrap;align-items:center;gap:8px;min-width:0;max-width:100%}
+@media(max-width:760px) {
+  .library-page .catalog-page-heading {width:100%;max-width:calc(100vw - 32px);align-items:flex-start;flex-direction:column}
+  .catalog-page-heading .catalog-heading-actions {width:100%;justify-content:flex-start}
+  .catalog-page-heading .catalog-heading-actions>button {max-width:100%;min-width:0;white-space:normal}
+}
 .fb-dialog {
   --fb-blue:#1657b5;--fb-muted:#59708d;--fb-line:#dce5f1;
   position:fixed;inset:0;box-sizing:border-box;margin:auto;border:1px solid #d9e4f1;
