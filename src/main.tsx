@@ -1,4 +1,5 @@
 import { WelcomeCaptain } from "./captain/WelcomeCaptain";
+import { FeedbackActions } from "./FeedbackActions";
 import { RiskTab, RiskCenter } from "./RiskCenter";
 import { RoleVersions } from "./RoleVersions";
 import { ProjectPermissions, LeaderRequests } from "./ProjectPermissions";
@@ -299,6 +300,7 @@ import { OutboundTrend } from "./OutboundTrend";
 import "./workspace-polish.css";
 import "../collaboration/shared/ui-tokens.css";
 import "../collaboration/shared/operational-ui.css";
+import "./feedback.css";
 import loginBackgroundVideoUrl from "./assets/login-bg.mp4";
 import loginBackgroundPosterUrl from "./assets/login-poster.jpg";
 
@@ -2165,12 +2167,8 @@ function App() {
                 {localeOptions.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}
               </select>
             </label>
-            {hasUserPermission(currentUser, "product_sync") ? (
-                  <button className="sync-button header-sync-button" onClick={handleSync} disabled={syncing}>
-                    <RefreshCw size={16} className={syncing ? "spinning" : ""} />
-                    {translate(currentLocale, syncing ? "同步中" : "同步产品数据")}
-                  </button>
-                ) : null}
+            <FeedbackActions key={currentUser.id} page={navigationDisplayLabel(activeView)}
+              manager={currentUser.role === "admin" && hasUserPermission(currentUser, "users")} />
                 {currentUser.role === "direct" && !hasUserPermission(currentUser, "users") && <LeaderRequests key={currentUser.id} />}
                 <button className="account-button" onClick={() => handleLogout()} aria-label={`${translate(currentLocale, "退出")} ${currentUser.displayName || currentUser.roleLabel}`}>
                   <span className="account-avatar" aria-hidden="true">
@@ -2224,6 +2222,12 @@ function App() {
         ) : activeView === "产品库" ? (
           <ProductLibrary
             products={catalog}
+            syncAction={hasUserPermission(currentUser, "product_sync") ? (
+              <button className="ghost-button compact-button catalog-sync-products" type="button" onClick={handleSync} disabled={syncing}>
+                <RefreshCw size={16} className={syncing ? "spinning" : ""} />
+                {translate(currentLocale, syncing ? "同步中" : "同步产品数据")}
+              </button>
+            ) : null}
             internal={internal}
             currentUser={currentUser}
             loading={loading}
@@ -15068,6 +15072,7 @@ function ProductDetailNotFound({ sku, onClose }: { sku: string; onClose: () => v
 
 function ProductLibrary({
   products,
+  syncAction,
   internal,
   currentUser,
   loading,
@@ -15091,6 +15096,7 @@ function ProductLibrary({
   productBase: ProductBase[];
   externalKeyword: string;
   onNeedDetails: () => Promise<void>;
+  syncAction: React.ReactNode;
   resourceState: CoreResourceState;
 }) {
   const defaultChannel = internal ? "全部" : "分销";
@@ -15297,6 +15303,7 @@ function ProductLibrary({
           </span>
         </div>
         <div className="catalog-heading-actions">
+          {syncAction}
           {currentUser.role === "admin" && <button className="ghost-button compact-button" type="button" onClick={() => setCatalogShareOpen(true)}>临时分享</button>}
           {catalogShareOpen && currentUser.role === "admin" && <CatalogShareDialog products={products} onClose={() => setCatalogShareOpen(false)} />}
           {internal && hasUserPermission(currentUser, "product_sync") ? (

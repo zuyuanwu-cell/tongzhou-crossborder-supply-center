@@ -1,0 +1,32 @@
+{
+  "maxCount": 8,
+  "maxTotalMB": 49,
+  "fileMB": 10,
+  "videoMB": 49,
+  "images": [
+    "png",
+    "jpg",
+    "jpeg",
+    "webp",
+    "gif",
+    "bmp"
+  ],
+  "videos": [
+    "mp4",
+    "mov",
+    "webm",
+    "m4v"
+  ],
+  "documents": [
+    "pdf",
+    "doc",
+    "docx",
+    "xls",
+    "xlsx",
+    "ppt",
+    "pptx",
+    "txt",
+    "csv",
+    "zip"
+  ]
+}

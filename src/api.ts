@@ -4415,7 +4415,7 @@ function authHeaders(): Record<string, string> {
 
 export async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const headers: Record<string, string> = {
-    "Content-Type": "application/json",
+    ...(init?.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
     ...authHeaders(),
     ...((init?.headers as Record<string, string> | undefined) || {}),
   };
@@ -4446,6 +4446,14 @@ export async function requestJson<T>(path: string, init?: RequestInit): Promise<
     throw Object.assign(new Error(payload.message || "请求失败"), { code: payload.code, status: response.status });
   }
   return payload as T;
+}
+
+export async function downloadFeedbackFile(id: string, index: number) {
+  const response = await fetch(`${API_BASE}/api/feedback/${encodeURIComponent(id)}/files/${index}`, { headers: authHeaders() });
+  if (!response.ok || !response.headers.get("content-type")?.includes("application/octet-stream")) {
+    throw new Error("无法读取附件，请刷新后重试。");
+  }
+  return response.blob();
 }
 
 export function resolveApiUrl(value: string) {

@@ -7,7 +7,7 @@ import { forms,hash } from "./jdy-store.js";
 // Capture every operational JSON document. Skip obsolete imports, derived indexes and
 // the order mirror already in the ledger. Vendor credentials never enter the row index.
 const skipped=new Set([...Object.keys(forms),"action-log","orders-sync","ozon-integration","performance-analytics-materialized.meta"]);
-const dirs=new Set(["warehouse-rent","collector-quality","warehouse-ticket-uploads","after-sales-uploads",
+const dirs=new Set(["warehouse-rent","collector-quality","warehouse-ticket-uploads","after-sales-uploads","user-feedback",
   "catalog-images-private","stockup-dispatch-documents","ai-uploads","wms-product-attribute-images",
   "wms-product-attribute-jobs","miaoshou-order-alias-jobs","movement-review","collector-releases"]);
 export function listSources(root) {
@@ -71,6 +71,10 @@ export function indexRows(path,dataset,doc) {
   }
   if(path===dataset+".json" || (dataset==="warehouse-rent" && path.endsWith(".json")) || path==="collector-quality/quality.json"){
     for(const k of collections[dataset]||[])add(k,doc[k]);
+  }
+  // Keep descriptions, author identities and filenames in the encrypted document only.
+  if(dataset==="user-feedback" && path.endsWith("/record.json")) {
+    add("items",[doc],["id","createdAt","updatedAt","status","bytes"]);
   }
   if(dataset==="users"){
     add("users",doc.users,["id","username","displayName","role","status","enabled","dataScopes","updatedAt"]);

@@ -28,9 +28,13 @@ assert.match(reconciliation, /\.oir-page\s+:where[\s\S]*max\(12px,\s*1em\)/);
 assert.match(main, /#products\?\$\{params\.toString\(\)\}/);
 assert.match(main, /role="dialog" aria-modal="true"/);
 assert.match(main, /HashChangeEvent\("hashchange"\)/);
-assert.match(main, /批量采纳 \$\{pendingRecommendations\.length\} 项/);
+const topbar = main.slice(main.indexOf('<header className="topbar">'), main.indexOf("</header>",main.indexOf('<header className="topbar">')));
+assert.match(topbar, /<FeedbackActions/);
+assert.doesNotMatch(topbar, /handleSync|同步产品数据/);
+assert.match(main, /<ProductLibrary\s+products=\{catalog\}\s+syncAction=\{hasUserPermission\(currentUser, "product_sync"\)/);
+assert.match(main, /className="catalog-heading-actions">\s+\{syncAction\}/);
 assert.match(main, /<OverflowMenu label=\{`\$\{robot\.name\} 更多操作`\}>/);
-assert.match(main, /className="sync-button header-sync-button"/);
+assert.match(main, /批量采纳 \$\{pendingRecommendations\.length\} 项/);
 
 const tinySharedSizes = [...`${tokens}\n${operational}`.matchAll(/font-size:\s*(\d+(?:\.\d+)?)px/g)]
   .map((match) => Number(match[1]))

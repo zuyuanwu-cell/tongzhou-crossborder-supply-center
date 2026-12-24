@@ -19,6 +19,8 @@ import { gunzipSync } from "node:zlib";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { basename, extname, relative, resolve } from "node:path";
 import { fetch as undiciFetch } from "undici";
+import { createFeedbackHandler } from "./feedback.js";
+import { readReleaseNotes } from "./release-notes.js";
 import { createJdyData, deleteJdyData, fetchAllJdyAssets, fetchAllJdyOutsourcingOrders, fetchAllJdyProductionMaterials, fetchAllJdyProducts, fetchAllJdyQualifications, fetchAllJdyWarehouseInfo, fetchJdyDataList, fetchJdyOutsourcingOrdersByFactoryId, hasJdyCredentials, updateJdyData } from "./jiandaoyun-client.js";
 import { buildProductPayload } from "./normalize-products.js";
 import { withCatalogSkuDates } from "./catalog-sku-order.js";
@@ -10900,6 +10902,9 @@ if (warehouseConnectionBindingMigration.changed) {
 }
 
 monitorLoop();
+const handleFeedback = createFeedbackHandler({
+  cacheDir, getAuth, sendJson, parseRequestBody, appendActionLog, cors: corsHeaders(corsAllowedOrigin),
+});
 const server = http.createServer((req, res) => {
   const { clientIp } = loginAudit.requestIp(req);
   const audit = { clientIp };
@@ -11230,6 +11235,16 @@ async function handleRequest(req, res) {
         !anonymousApi.has(req.method + " " + url.pathname) && !getAuth(req).user && !hasSeparateApiCredential(req, url.pathname)) {
       catalogPrivateHeaders(res);
       sendJson(res, 401, { ok: false, code: "authentication_required", message: "请先登录中台。" });
+      return;
+    }
+
+    if (url.pathname === "/api/feedback" || url.pathname.startsWith("/api/feedback/")) {
+      await handleFeedback(req, res, url);
+      return;
+    }
+    if (url.pathname === "/api/release-notes" && req.method === "GET") {
+      res.setHeader("Cache-Control", "private, no-store");
+      sendJson(res, 200, { ok:true, notes:await readReleaseNotes() });
       return;
     }
 

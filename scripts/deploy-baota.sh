@@ -66,6 +66,7 @@ if [[ -n "$VERIFIED_STAGE" ]]; then
 fi
 
 FRONTEND_PATHS=(
+  'config/feedback-files.json'
   'src/**'
   'public/**'
   'index.html'
@@ -93,7 +94,7 @@ case "$DEPLOY_COMPONENT" in
     CHANGED_PATHS="$(git diff --no-renames --name-only "$BEFORE_COMMIT" "$DEPLOY_TARGET_COMMIT")"
     while IFS= read -r file; do
       case "$file" in
-        src/*|public/*|index.html|vite.config.ts|tsconfig.json|tsconfig.node.json|scripts/deploy-baota.sh|"") ;;
+        src/*|public/*|config/release-notes.json|index.html|vite.config.ts|tsconfig.json|tsconfig.node.json|scripts/deploy-baota.sh|"") ;;
         *) echo "[deploy] frontend-only release includes a non-frontend file: $file" >&2; exit 24 ;;
       esac
     done <<< "$CHANGED_PATHS"
@@ -227,6 +228,7 @@ NODE
   rmdir "$STAGING_DIR/probe-a" "$STAGING_DIR/probe-b"
 fi
 
+node scripts/check-release-notes.mjs "$BEFORE_COMMIT" "$DEPLOY_TARGET_COMMIT"
 echo "__UPDATE__"
 test "$(git rev-parse HEAD)" = "$BEFORE_COMMIT"
 git diff --quiet && git diff --cached --quiet || exit 22
