@@ -195,6 +195,20 @@ export function periodVisible(context,key,start,end){
   return true;
 }
 
+// Display labels only. Never use a name parsed from a shop alias for authorization.
+function shopFilters(shop){
+  const projectGroup=String(shop.projectGroup||"").trim();
+  const owner=String(shop.ownerName||"").trim();
+  if(owner||shop.ownerId)return {projectGroup,operator:owner,operatorSource:owner?"owner":""};
+  // Only an explicit 运营 segment qualifies. Remove site/sequence suffixes, not names.
+  const label=String(shop.displayName||shop.rawName||"").normalize("NFKC").replace(/[–—－]/g,"-");
+  const tokens=label.split("-").map(part=>part.trim());
+  const i=tokens.indexOf("运营");
+  const match=i>=0&&tokens.lastIndexOf("运营")===i&&tokens[i+1]?.match(/^(\p{Script=Han}{2,8}(?:\(\p{Script=Han}{2,8}\))?)(?:\s*(?:ID|MY|VN|M)?\d+)?$/iu);
+  const operator=match&& !/^(?:未分配|待分配|未设置|待定|未知|测试|运营)$/.test(match[1]) ? match[1] : "";
+  return {projectGroup,operator,operatorSource:operator?"alias":""};
+}
+
 export async function serveReviews({store,context,permissions,actor,input,writing,log,metricsForDay,visibleCatalog}){
   if(!permissions.view)err("该账号无权查看店铺日报",403);
   const shops=context.shops.filter(s=>/^(ID|MY|VN)\|tiktok\|/.test(s.key)&&
@@ -237,5 +251,5 @@ export async function serveReviews({store,context,permissions,actor,input,writin
   }
   return {ok:true,canNote,cost:permissions.cost,revenue:permissions.revenue,periods,
     shops:shops.filter(s=>date?periodVisible(context,s.key,date,date):!context.wholeDays||periods.some(p=>p.key===s.key)).map(s=>({key:s.key,site:s.key.split("|")[0],
-      name:s.displayName||s.rawName||s.key,alias:s.miaoshouShopName||s.rawName||"",linked:!!s.miaoshouShopId&&!s.miaoshouBindingStale}))};
+      name:s.displayName||s.rawName||s.key,alias:s.miaoshouShopName||s.rawName||"",...shopFilters(s),linked:!!s.miaoshouShopId&&!s.miaoshouBindingStale}))};
 }

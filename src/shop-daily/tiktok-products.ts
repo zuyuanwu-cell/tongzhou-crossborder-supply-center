@@ -1,8 +1,34 @@
 export type Value = number | null;
 export type Product = {sku:string;name:string;category:string;image:string;partial?:boolean};
-export type Shop = {key:string;site:string;name:string;alias:string};
+export type Shop = {key:string;site:string;name:string;alias:string;projectGroup:string;operator:string;operatorSource:"owner"|"alias"|""};
 export type PeriodIndex = {key:string;start:string;end:string;summary:{ads?:boolean;tt:number;toko?:number}};
 export type Directory = {shops:Shop[];periods:PeriodIndex[];cost:boolean;revenue:boolean};
+export type ShopFilters = {country:string;group:string;operator:string};
+export const allShops:ShopFilters={country:"",group:"",operator:""};
+export const groupLabel=(s:Shop)=>s.projectGroup||"未分配项目组";
+export const operatorLabel=(s:Shop)=>s.operator||"未识别运营";
+
+// Higher-level changes only clear a child selection that is no longer possible.
+export function shopChoices(shops:Shop[],filters:ShopFilters){
+  const countries=[...new Set(shops.map(s=>s.site))].sort();
+  const bySite=shops.filter(s=>!filters.country||s.site===filters.country);
+  const labels=(list:Shop[],key:(s:Shop)=>string)=>[...new Set(list.map(key))].sort((a,b)=>a.localeCompare(b,"zh-CN"));
+  const groups=labels(bySite,groupLabel);
+  const group=groups.includes(filters.group)?filters.group:"";
+  const byGroup=bySite.filter(s=>!group||groupLabel(s)===group);
+  const operators=labels(byGroup,operatorLabel);
+  const operator=operators.includes(filters.operator)?filters.operator:"";
+  return {countries,groups,operators,filters:{country:filters.country,group,operator},
+    shops:byGroup.filter(s=>!operator||operatorLabel(s)===operator)};
+}
+
+export function chooseReportShop(shops:Shop[],selected:string,periods:PeriodIndex[],start:string,end:string){
+  if(shops.some(s=>s.key===selected))return selected;
+  const inRange=periods.filter(p=>p.start>=start&&p.end<=end);
+  const exact=new Set(inRange.filter(p=>p.start===start&&p.end===end).map(p=>p.key));
+  const available=new Set(inRange.map(p=>p.key));
+  return (shops.find(s=>exact.has(s.key))||shops.find(s=>available.has(s.key))||shops[0])?.key||"";
+}
 type Ad = {id:string;title:string;cost:Value;adOrders:Value;adRevenue?:Value};
 type Listing = {
   id:string;title:string;impressions:Value;clicks?:Value;uniqueImpressions?:Value;uniqueClicks?:Value;

@@ -4,7 +4,25 @@ import fs from "node:fs";
 import ts from "typescript";
 const src=fs.readFileSync(new URL("./tiktok-products.ts",import.meta.url),"utf8");
 const js=ts.transpileModule(src,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
-const {summarize,metric,compare,csvCell,weekEnd}=await import("data:text/javascript;base64,"+Buffer.from(js).toString("base64"));
+const {summarize,metric,compare,csvCell,weekEnd,shopChoices,chooseReportShop,allShops}=await import("data:text/javascript;base64,"+Buffer.from(js).toString("base64"));
+test("项目组、运营按国家联动，保留有效选择，不匹配时只清除下级条件",()=>{
+  const shops=[["a","ID","一组","小雨"],["b","MY","二组","阿明"],["c","MY","二组","阿明"],["d","MY","",""],["e","ID","二组","小雨"]]
+    .map(([key,site,projectGroup,operator])=>({key,site,projectGroup,operator}));
+  const scope={country:"MY",group:"二组",operator:"阿明"};
+  const pick=shopChoices(shops,scope);
+  assert.deepEqual(pick.shops.map(s=>s.key),["b","c"]);
+  assert.deepEqual(pick.operators,["阿明"]);
+  assert.deepEqual(shopChoices(shops,{...scope,country:"ID"}).filters,{country:"ID",group:"二组",operator:""});
+  assert.deepEqual(shopChoices(shops,{...scope,group:"一组",operator:"小雨"}).filters,{...allShops,country:"MY"});
+  assert.deepEqual(shopChoices(shops,{...allShops,operator:"未识别运营"}).shops,[shops[3]]);
+  assert.equal(shopChoices(shops,allShops).shops.length,5);
+  const periods=[{key:"a",start:"2026-12-14",end:"2026-12-20"},{key:"c",start:"2026-12-15",end:"2026-12-15"}];
+  const choose=k=>chooseReportShop(pick.shops,k,periods,"2026-12-14","2026-12-20");
+  assert.equal(choose("a"),"c");assert.equal(choose("b"),"b");
+  periods.push({key:"b",start:"2026-12-14",end:"2026-12-20"});
+  assert.equal(choose("a"),"b");
+  assert.equal(chooseReportShop([],"a",periods,"2026-12-14","2026-12-20"),"");
+});
 const a={id:"1736399316416300457",gmv:1000,skuOrders:10,orders:9,uniqueImpressions:200,uniqueClicks:50,impressions:800,clicks:80,
   ad:{cost:1,adRevenue:5,adOrders:4}};
 const b={...a,id:"1736399316416300458",gmv:500,skuOrders:2,uniqueClicks:10,uniqueImpressions:800,ad:null};

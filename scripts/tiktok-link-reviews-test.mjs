@@ -6,6 +6,23 @@ import { sendTikTokReviewPage } from "../server/tiktok-review-page.js";
 const orderIds = ["1000000000000000001", "1000000000000000002", "1000000000000000003", "1000000000000000004"];
 const sellerId = "7000000000000999999";
 const storeId = "1234", site = "ID", shopId = "17", shopKey = "ID|tiktok|test";
+
+test("商品报表只提供可见店铺的归属，优先正式负责人，限定运营标记并去掉站点和序号",async()=>{
+ const names=["TZ-运营-李明12-IDTK6000","TZ-运营-李明ID2-IDTK6001","TZ-运营-李明MY11-MYTK6002",
+   "TZ-运营-小王M4-MYTK6003","TZ-运营-陈静VN3-VNTK6004","TZ-运营-小陈(代管）-IDTK6005",
+   "TZ-运营-李明-运营-王明","品牌店铺6","TZ-运营-待定-IDTK999","TZ-运营-旧人8-IDTK6010", "TZ-运营-旧名-IDTK6011"];
+ const shops=names.map((displayName,i)=>({key:"ID|tiktok|s"+i,displayName,projectGroup:"团队甲"}));
+ Object.assign(shops[9],{ownerId:"user-private",ownerName:"新负责人"});
+ Object.assign(shops[10],{ownerId:"user-hidden"});
+ const visibleShopKeys=new Set(shops.map(s=>s.key));
+ shops.push({key:"ID|tiktok|secret",displayName:"未授权",projectGroup:"其他团队",ownerName:"隐私"});
+ const out=await serveReviews({context:{shops,visibleShopKeys},store:{list:async()=>[]},permissions:{view:true},input:{}});
+ assert.deepEqual(out.shops.map(s=>s.operator),["李明","李明","李明","小王","陈静","小陈(代管)","","","","新负责人",""]);
+ assert.equal(out.shops[9].operatorSource,"owner");
+ assert.equal(out.shops[0].operatorSource,"alias");
+ assert(out.shops.every(s=>s.projectGroup==="团队甲"&&!Object.hasOwn(s,"ownerId")));
+ assert(!JSON.stringify(out).includes("隐私"));
+});
 const context = {
   secret: "unit-test", now: Date.parse("2026-12-21T01:00:00Z"),
   node: { id: "device", status: { stores: [{ storeId, enabled: true, site, platform: "TikTok Shop" }] } },
