@@ -18,6 +18,7 @@ import {
 import { DataQuality } from "./DataQuality";
 import { MiaoshouRules } from "./MiaoshouRules";
 import { Releases } from "./Releases";
+import { ShopHandover } from "./ShopHandover";
 import "./collector-center.css";
 
 type DetailTab = "schedule" | "runs" | "logs" | "stores";
@@ -95,7 +96,7 @@ function RunTag({ status }: { status: string }) {
   return <span className={`cc-tag ${tone}`}>{label}</span>;
 }
 
-function WatchSummary({ monitor, primary, unavailable }: { monitor: CollectorMonitoring; primary?: CollectorNodeSummary; unavailable: boolean }) {
+function WatchSummary({ monitor, primary, unavailable, onHandover }: { monitor: CollectorMonitoring; primary?: CollectorNodeSummary; unavailable: boolean; onHandover: () => void }) {
   const data = monitor.coverage;
   const stale = unavailable || data.stale || Date.now() - Date.parse(monitor.checkedAt) > 120000;
   const pct = data.expected ? Math.round(data.complete / data.expected * 1000) / 10 : 0;
@@ -118,7 +119,7 @@ function WatchSummary({ monitor, primary, unavailable }: { monitor: CollectorMon
     <div className="cc-watch-lists">
       <details><summary>需人工处理 · {data.blockers.length}</summary>{data.blockers.map((s,i) => <div key={i}>{s}</div>)}</details>
       <details><summary>待补明细 · {data.attention.length}</summary>{data.attention.map((s,i) => <div key={i}>{s}</div>)}</details>
-      <details><summary>办公电脑待交接 · {data.handover.length}</summary>{data.handover.map((s,i) => <div key={i}>{s}</div>)}</details>
+      <details><summary>上次巡检待交接 · {data.handover.length}</summary>{data.handover.map((s,i) => <div key={i}>{s}</div>)}<button type="button" className="cc-btn small" onClick={onHandover}>查看店铺交接</button></details>
       <details><summary>告警与恢复记录 · {monitor.events.length}</summary>
         {monitor.events.map((event,i) => <div key={i}><b>{formatTime(event.at)} · {event.muted ? "仅记录" : event.ok ? "已送达" : "发送失败"}</b>
           <p>{event.message.replace(/\*\*/g, "").split("[打开采集中心]")[0]}</p></div>)}
@@ -137,7 +138,7 @@ export function CollectorCenter({ canEdit = true }: { canEdit?: boolean }) {
   const [selectedId, setSelectedId] = React.useState("");
   const [detail, setDetail] = React.useState<CollectorNodeDetail | null>(null);
   const [tab, setTab] = React.useState<DetailTab>("schedule");
-  const [view, setView] = React.useState<"quality" | "nodes" | "miaoshou" | "releases">("quality");
+  const [view, setView] = React.useState<"quality" | "nodes" | "miaoshou" | "releases" | "handover">("quality");
   const [runs, setRuns] = React.useState<CollectorRun[]>([]);
   const [expandedRun, setExpandedRun] = React.useState("");
   const [logs, setLogs] = React.useState<CollectorLogLine[]>([]);
@@ -292,15 +293,17 @@ export function CollectorCenter({ canEdit = true }: { canEdit?: boolean }) {
       </header>
 
       {monitor && (view === "quality" || view === "nodes") &&
-        <WatchSummary monitor={monitor} primary={nodes.find(n => n.id === monitor.nodeId)} unavailable={!!error} />}
+        <WatchSummary monitor={monitor} primary={nodes.find(n => n.id === monitor.nodeId)} unavailable={!!error} onHandover={() => setView("handover")} />}
       <div className="cc-view-switch">
         <button type="button" className={view === "quality" ? "active" : ""} onClick={() => setView("quality")}><ShieldCheck size={15} />数据质量</button>
         <button type="button" className={view === "nodes" ? "active" : ""} onClick={() => setView("nodes")}><Server size={15} />采集节点 <span>{nodes.length}</span></button>
+        <button type="button" className={view === "handover" ? "active" : ""} onClick={() => setView("handover")}><Store size={15} />店铺交接</button>
         <button type="button" className={view === "miaoshou" ? "active" : ""} onClick={() => setView("miaoshou")}><AlarmClock size={15} />妙手排单</button>
         <button type="button" className={view === "releases" ? "active" : ""} onClick={() => setView("releases")}><ArrowUpCircle size={15} />版本更新</button>
       </div>
 
       {view === "quality" ? <DataQuality canEdit={canEdit} /> : null}
+      {view === "handover" ? <ShopHandover canEdit={canEdit} /> : null}
       {view === "miaoshou" ? <MiaoshouRules canEdit={canEdit} /> : null}
       {view === "releases" ? <Releases canEdit={canEdit} /> : null}
 

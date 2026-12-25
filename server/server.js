@@ -137,6 +137,7 @@ import { currentTikTok,joinTikTok,readTrialLines } from "./tiktok-daily-join.js"
 import { sendTikTokReviewPage } from "./tiktok-review-page.js";
 import { verifyTikTokOrders, validateTikTokUpload } from "./tiktok-order-proof.js";
 import { loadShopeeBindings } from "./shopee-bindings.js";
+import { createCollectorHandover } from "./collector-handover.js";
 import { createWalletStore, walletPermissions, walletPlan, walletRequest, validateSample } from "./shopee-wallet.js";
 import { initShopDailyReportStore } from "./shop-daily-report-db.js";
 import { projectShopDailyRow, projectShopDailyTikTok, projectShopReviewOrder, shopDailyPermissions } from "./shop-daily-access.js";
@@ -277,6 +278,10 @@ const shopMetricsIngestToken = resolveShopMetricsIngestToken();
 const collectorCenter = createCollectorCenter({ filePath: resolve(cacheDir, "collector-center.json") });
 const shopDailyIngestIdempotency = createShopDailyIngestIdempotency({ filePath: shopDailyIngestIdempotencyPath });
 const collectorWatch = loadJsonCache(resolve(cacheDir, "collector-watch.json")) || {};
+const collectorHandover = createCollectorHandover({
+  center: collectorCenter, bindings: shopeeBindings, primaryNodeId: collectorWatch.primaryNodeId,
+  master: () => miaoshouAutomation.shopDirectoryContext().shops || [],
+});
 const collectorQuality = createCollectorQuality({ dir: resolve(cacheDir, "collector-quality"), primaryNodeId: collectorWatch.primaryNodeId });
 const miaoshouRuleSchedule = createMiaoshouRuleSchedule({ filePath: resolve(cacheDir, "miaoshou-rule-schedule.json") });
 
@@ -7536,6 +7541,10 @@ async function importShopDailyMetrics({ rows = [], source = "import", dryRun = f
   };
   if (dryRun || !visibleRows.length || (source === "import" && context.visibleShopKeys !== null && (scopeRejected || prepared.errors.length))) {
     return preview;
+  }
+  if (collectorInput && !shopeeBindings.protects(collectorInput.node?.id) &&
+      visibleRows.some(row => shopeeBindings.byKey.has(row.shopKey))) {
+    throw Object.assign(Error("该店已交由主电脑采集，整批未写入。"), { code: "STORE_MAPPING_REQUIRED" });
   }
   pinIdentities?.();
   const result = shopDailyReportStore.upsertMetrics(visibleRows, { source, updatedBy: shopDailyActor(auth) || source, preserveAdRebate, tikTokProofs });
@@ -16104,6 +16113,11 @@ async function handleRequest(req, res) {
           sendJson(res, 401, { ok: false, message: "采集节点令牌无效或节点已停用，请在采集器里重新登录中台。" });
           return;
         }
+        if (url.pathname === "/api/collector/agent/shopee-check" && req.method === "POST") {
+          const input = await parseRequestBody(req,4096);
+          sendJson(res,200,{ok:true, ...collectorHandover.check(node.id,input || {})});
+          return;
+        }
         if (url.pathname === "/api/collector/agent/wallet" && req.method === "POST") {
           try {
             const values = validateSample(shopeeBindings,node,await parseRequestBody(req,4096));
@@ -16122,6 +16136,7 @@ async function handleRequest(req, res) {
             scheduleCollectorQualityCycle(5000);
           }
           beat.managed = collectorWatch.primaryNodeId === node.id;
+          if (body.shopeeRouting === 1) beat.shopeeRoute = collectorHandover.routing(node.id);
           if (body?.shopeeWallet && beat.managed) beat.walletStores = walletPlan(shopeeBindings,node);
           sendJson(res, 200, { ok: true, ...beat, quality: collectorQuality.nodeSettings(), miaoshou: miaoshouRuleSchedule.report(node.id, body?.miaoshou), miaoshouReviewSync: miaoshouReviewSync.assigned(node.id), update: collectorReleases.targetFor(node, collectorCenter.listNodes()) });
           return;
@@ -16269,6 +16284,25 @@ async function handleRequest(req, res) {
         sendJson(res, 403, { ok: false, message: "没有管理采集节点的权限。" });
         return false;
       };
+      if (url.pathname === "/api/collector/handover" && req.method === "GET") {
+        sendJson(res, 200, {ok:true, canManage:permissions.collectorManage, ...collectorHandover.board()});
+        return;
+      }
+      if (url.pathname === "/api/collector/handover" && req.method === "POST") {
+        if (!requireEdit()) return;
+        try {
+          const input = await parseRequestBody(req,4096);
+          const context = await shopDailyContext(directAuth, {scopeOnly:true});
+          const directory = context.shops.map(s => ({key:s.key, miaoshouShopId:String(s.miaoshouShopId || ""),
+            site:normalizedCountryKey(s.country), platform:s.platform}));
+          const result = collectorHandover.transfer(input, auth.user.displayName || auth.user.username, directory);
+          appendActionLog(auth, "交接 Shopee 采集店铺", "collector_node", result.to, result);
+          sendJson(res,200,{ok:true, result});
+        } catch (error) {
+          sendJson(res,error.statusCode || 500,{ok:false, message:error.statusCode ? error.message : "交接未能确认，请刷新查看交接记录。"});
+        }
+        return;
+      }
       // ---- 同舟智数版本更新 ----
       if (url.pathname === "/api/collector/releases" && req.method === "GET") {
         sendJson(res, 200, { ok: true, ...collectorReleases.view({ nodes: collectorCenter.listNodes() }) });
@@ -16562,7 +16596,14 @@ async function handleRequest(req, res) {
       }).filter((row) => /^\d{4}-\d{2}-\d{2}$/.test(row.date));
       const source = String(body.source || "ziniao").replace(/[^a-z0-9_-]/gi, "").slice(0, 32) || "ziniao";
       try {
-        const pinIdentities = shopeeBindings.validate(ingestNode, rows, inputRows, normalizedCountryKey);
+        const bindingRevision = shopeeBindings.revision;
+        const pin = shopeeBindings.validate(ingestNode, rows, inputRows, normalizedCountryKey);
+        const pinIdentities = () => {
+          if (bindingRevision !== shopeeBindings.revision && rows.some(r => /shopee/i.test(r.platform + "|" + r.shopKey))) {
+            throw Object.assign(Error("采集归属已变化，请刷新店铺后重试。"), {code:"STORE_MAPPING_REQUIRED"});
+          }
+          pin();
+        };
         if (source === "shopee_ad_history") {
           const stores = new Map(collectorCenter.storeIndex()
             .filter(store => store.nodeId === ingestNode?.id && store.enabled && store.matched && /shopee/i.test(store.platform))

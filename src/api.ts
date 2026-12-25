@@ -8567,6 +8567,29 @@ export function fetchCollectorLogs(nodeId: string, after = 0, signal?: AbortSign
   return requestJson<{ ok: boolean; lines: CollectorLogLine[]; lastSeq: number }>(`/api/collector/nodes/${encodeURIComponent(nodeId)}/logs?after=${after}&limit=500`, { signal });
 }
 
+export type HandoverNode = {
+  id: string; name: string; online: boolean; running: boolean; disabled: boolean;
+  synced: boolean; upgraded: boolean; storeListAt: string;
+};
+export type HandoverShop = {
+  fromId: string; fromName: string; storeId: string; storeName: string; site: string;
+  shopName: string; platformShopName: string; shopeeShopId: string; miaoshouShopId: string;
+  targetStoreName: string; reasons: string[]; token: string;
+};
+export type HandoverBoard = {
+  canManage: boolean;
+  duplicates: Array<{fromName: string; fromId: string; storeId: string; shopName: string; aligned: boolean; suppressed: boolean}>;
+  primary: HandoverNode | null; sources: HandoverNode[]; configured: boolean;
+  candidates: HandoverShop[]; shared: number; overlap: number; suppressed: number;
+  history: Array<{at: string; by: string; fromName: string; shopName: string; storeId: string; sourceSynced: boolean; targetSynced: boolean}>;
+};
+export function fetchHandoverBoard(signal?: AbortSignal) {
+  return requestJson<HandoverBoard>("/api/collector/handover", {signal});
+}
+export function transferCollectorShop(token: string) {
+  return requestJson<{ok: boolean}>("/api/collector/handover", {method:"POST", body: JSON.stringify({token, confirmed:true})});
+}
+
 export function sendCollectorCommand(nodeId: string, input: { type: "collect" | "refresh-stores"; storeIds?: string[]; dates?: string[]; mode?: "upload" | "preview" }) {
   return requestJson<{ ok: boolean; command: CollectorCommand }>(`/api/collector/nodes/${encodeURIComponent(nodeId)}/commands`, { method: "POST", body: JSON.stringify(input) });
 }

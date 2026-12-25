@@ -1,17 +1,31 @@
 import { existsSync, readFileSync, writeFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
 
 const token = value => String(value || "").normalize("NFKC").toLowerCase().replace(/[\s\p{P}\p{S}_]+/gu, "");
 const read = (file, fallback) => existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : fallback;
 
 export function loadShopeeBindings(dir) {
   const observedFile = join(dir, "shopee-observed-ids.json");
-  const plan = read(join(dir, "shopee-store-bindings.json"), null);
+  const file = join(dir, "shopee-store-bindings.json");
+  let plan = read(file, null);
   if (!plan && existsSync(observedFile)) throw Error("缺少已启用的 Shopee 店铺绑定表");
-  return createShopeeBindings(plan, read(observedFile, {}), ids => {
+  const active = createShopeeBindings(plan, read(observedFile, {}), ids => {
     writeFileSync(observedFile + ".tmp", JSON.stringify(ids), { mode: 0o600 });
     renameSync(observedFile + ".tmp", observedFile);
   });
+  active.append = item => {
+    if (!plan || JSON.stringify(read(file,null)) !== JSON.stringify(plan)) throw Error("绑定表已变化，请重新加载后再交接");
+    const next = { ...plan, stores: [...plan.stores,item] };
+    const observed = read(observedFile, {});
+    const checked = createShopeeBindings(next, observed, active.saveObserved);
+    const temp = file + "." + randomUUID() + ".tmp";
+    writeFileSync(temp, JSON.stringify(next,null,2), {flag:"wx",mode:0o600});
+    renameSync(temp,file);
+    plan = next;
+    Object.assign(active,checked);
+  };
+  return active;
 }
 
 // The node, Ziniao store, marketplace shop and ERP shop have separate ID namespaces.
@@ -59,7 +73,7 @@ export function createShopeeBindings(plan, observed = {}, save = () => {}) {
     return shops.filter(s => !byKey.has(s.shopKey) || byKey.get(s.shopKey).shopKey === s.shopKey).map(s => {
       const b = byKey.get(s.shopKey);
       const verified = b && s.miaoshouShopId === b.miaoshouShopId && s.countryCode === b.site && token(s.platform) === "shopee";
-      return { ...s, bindingRequired: true, ...(verified ? { ziniaoStoreId: b.storeId, expectedShopId: b.id,
+      return { ...s, bindingRequired: true, ...(verified ? { ziniaoStoreId: b.storeId, expectedShopId: b.id, requireFullShopId: !!b.handover,
         expectedSuffix: b.suffix, verifiedNames: [b.platformShopName, ...b.aliases.map(k => k.split("|")[2])] } : {}) };
     });
   }
@@ -69,16 +83,17 @@ export function createShopeeBindings(plan, observed = {}, save = () => {}) {
     const reject = () => { throw Object.assign(Error("Shopee 店铺身份与已核验绑定不一致或证据不足，整批未写入。请刷新店铺并核实紫鸟店铺编号、站点和 Shopee ID。"), { code: "STORE_MAPPING_REQUIRED" }); };
     for (const row of rows) {
       const b = byKey.get(row.shopKey);
-      if (!protects(node?.id)) {
-        if (b && b.shopKey !== row.shopKey) reject();
-        continue;
-      }
       const ev = raw[row.line - 1]?.evidence || {};
       const store = byStore.get(String(ev.storeId || ""));
+      if (!protects(node?.id)) {
+        if (b || store || owners.has(String(ev.shopeeShopId || ""))) reject();
+        continue;
+      }
       if (!b && !store && token(row.platform) && token(row.platform) !== "shopee" && !row.shopKey.includes("|shopee|")) continue;
       if (!b || store !== b || countryKey(row.country) !== b.site || token(row.platform) !== "shopee" ||
           (ev.site && countryKey(ev.site) !== b.site) || (ev.shopRegion && countryKey(ev.shopRegion) !== b.site)) reject();
       const id = String(ev.shopeeShopId || "");
+      if (b.handover && !id) reject();
       const expected = b.id || additions.get(b);
       const named = byKey.get(b.site + "|shopee|" + token(ev.platformShopName));
       if (named && named !== b) reject();
@@ -105,7 +120,8 @@ export function createShopeeBindings(plan, observed = {}, save = () => {}) {
   }
   const aliases = [...byKey].filter(([key, b]) => key !== b.shopKey)
     .map(([key, b]) => [key, { shopKey: b.shopKey, shopName: b.shopName }]);
-  return { profiles, directory, protects, validate, byKey, byStore, aliases };
+  const revision = createHash("sha256").update(JSON.stringify(plan || null)).digest("hex");
+  return { profiles, directory, protects, validate, byKey, byStore, aliases, revision, saveObserved: save };
 }
 
 export function canonicalDailyFacts(facts, aliases, visibleKeys) {
