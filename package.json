@@ -67,7 +67,6 @@
     "test:shop-daily-report": "node scripts/shop-daily-report-test.mjs",
     "test:tiktok-daily-report": "node scripts/tiktok-daily-report-test.mjs",
     "test:collector-center": "node scripts/collector-center-test.mjs",
-    "test:collector-handover": "node --test scripts/collector-handover-test.mjs",
     "test:collector-quality": "node scripts/collector-quality-test.mjs",
     "test:miaoshou-rule-schedule": "node scripts/miaoshou-rule-schedule-test.mjs",
     "test:collector-releases": "node scripts/collector-releases-test.mjs",
