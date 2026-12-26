@@ -575,6 +575,11 @@ export async function initShopDailyReportStore(dbPath) {
     setFeeRules,
     listMetrics,
     tikTokPins,
+    tikTokAssignments: () => JSON.parse(getMeta("tiktokCollectorAssignmentsV1") || '{"owners":{},"history":[]}'),
+    saveTikTokAssignments(state) {
+      atomic(() => setMeta("tiktokCollectorAssignmentsV1", JSON.stringify(state)));
+      persist();
+    },
     upsertMetrics,
     deleteMetric,
     listImportLog,

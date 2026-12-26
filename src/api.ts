@@ -8513,7 +8513,21 @@ export type CollectorNodeSummary = {
   pendingCommands: number;
 };
 
-export type CollectorNodeStore = { storeId: string; storeName: string; platform: string; site: string; enabled: boolean; shopName: string; shopKey: string; matched: boolean; lastStatus: string; lastMessage: string };
+export type TikTokWindow = {storeId:string; label:string; ownerName:string; block:string; allowed:boolean; preview:boolean; verified:boolean};
+export type TikTokHandoverBoard = {
+  canManage:boolean;
+  devices:{id:string;name:string;role:string;online:boolean;running:boolean;schedule:string;synced:boolean;upgraded:boolean;storeListAt:string}[];
+  rows:{storeId:string;storeName:string;site:string;shopName:string;ownerName:string;ownerId:string;state:string;hint:string;verified:boolean;
+    copies:(TikTokWindow & {name:string;nodeId:string})[];targets:{id:string;name:string;token:string;reasons:string[]}[]}[];
+  history:{at:string;by:string;fromName:string;toName:string;shopName:string;storeId:string}[];
+};
+export function fetchTikTokHandover(signal:AbortSignal) {
+  return requestJson<TikTokHandoverBoard>("/api/collector/tiktok-handover",{signal});
+}
+export function transferTikTokShop(token:string) {
+  return requestJson<{ok:boolean}>("/api/collector/tiktok-handover",{method:"POST",body:JSON.stringify({confirmed:true,token})});
+}
+export type CollectorNodeStore = { tikTok?:TikTokWindow; storeId: string; storeName: string; platform: string; site: string; enabled: boolean; shopName: string; shopKey: string; matched: boolean; lastStatus: string; lastMessage: string };
 
 export type CollectorCommand = { id: string; type: string; storeIds: string[] | null; dates: string[] | null; mode: string; fromRunId: string; createdBy: string; createdAt: string; status: string; message?: string; runId?: string; finishedAt?: string; source?: string; note?: string };
 

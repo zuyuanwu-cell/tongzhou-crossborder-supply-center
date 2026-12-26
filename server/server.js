@@ -137,6 +137,7 @@ import { currentTikTok,joinTikTok,readTrialLines } from "./tiktok-daily-join.js"
 import { sendTikTokReviewPage } from "./tiktok-review-page.js";
 import { verifyTikTokOrders, validateTikTokUpload } from "./tiktok-order-proof.js";
 import { loadShopeeBindings } from "./shopee-bindings.js";
+import { createTikTokRouting } from "./tiktok-routing.js";
 import { createCollectorHandover } from "./collector-handover.js";
 import { createWalletStore, walletPermissions, walletPlan, walletRequest, validateSample } from "./shopee-wallet.js";
 import { initShopDailyReportStore } from "./shop-daily-report-db.js";
@@ -481,6 +482,11 @@ const monthlyValuationReport = createMonthlyValuationReport(monthlyValuationStor
 const performanceAnalyticsStore = await initPerformanceAnalyticsStore(performanceAnalyticsDbPath);
 const shopDailyReportStore = await initShopDailyReportStore(shopDailyReportDbPath);
 const tikTokReviews = createTikTokReviewStore(storageUrl("daily", shopDailyReportDbPath));
+const tikTokRouting = createTikTokRouting({
+  center:collectorCenter, daily:shopDailyReportStore, reviews:tikTokReviews,
+  policy:loadJsonCache(resolve(cacheDir,"tiktok-collector-policy.json")),
+  master:()=>miaoshouAutomation.shopDirectoryContext().shops || [],
+});
 const shopWallets = createWalletStore(storageUrl("daily", shopDailyReportDbPath));
 const miaoshouReviewSync = createMiaoshouReviewSync({
   env: process.env,
@@ -7505,11 +7511,14 @@ async function importShopDailyMetrics({ rows = [], source = "import", dryRun = f
       }
     }
   }
-  const tikTokProofs = collectorInput && rows.some(row => /tiktok|tokopedia/i.test(row.platform + "|" + row.shopKey) ||
-    collectorInput.raw[row.line - 1]?.evidence?.tiktokProof) ? validateTikTokUpload({
+  const hasTikTokInput = collectorInput && rows.some(row => /tiktok|tokopedia/i.test(row.platform + "|" + row.shopKey) ||
+    collectorInput.raw[row.line - 1]?.evidence?.tiktokProof);
+  if (hasTikTokInput) await tikTokRouting.ready();
+  const tikTokProofs = hasTikTokInput ? validateTikTokUpload({
       ...collectorInput, rows, directory: context.shops, master: miaoshouAutomation.shopDirectoryContext().shops || [],
       pins: shopDailyReportStore.tikTokPins(), secret: sessionSecret, countryKey: normalizedCountryKey,
     }) : [];
+  for (const proof of tikTokProofs) tikTokRouting.guard(collectorInput.node.id,proof,dryRun);
   const prepared = prepareShopDailyMetrics(rows, context.shops);
   const visibleRows = context.visibleShopKeys === null
     ? prepared.rows
@@ -16113,6 +16122,12 @@ async function handleRequest(req, res) {
           sendJson(res, 401, { ok: false, message: "采集节点令牌无效或节点已停用，请在采集器里重新登录中台。" });
           return;
         }
+        if (url.pathname === "/api/collector/agent/tiktok-check" && req.method==="POST") {
+          const input=await parseRequestBody(req,4096);
+          await tikTokRouting.ready();
+          sendJson(res,200,{ok:true,...tikTokRouting.check(node.id,input || {})});
+          return;
+        }
         if (url.pathname === "/api/collector/agent/shopee-check" && req.method === "POST") {
           const input = await parseRequestBody(req,4096);
           sendJson(res,200,{ok:true, ...collectorHandover.check(node.id,input || {})});
@@ -16136,6 +16151,16 @@ async function handleRequest(req, res) {
             scheduleCollectorQualityCycle(5000);
           }
           beat.managed = collectorWatch.primaryNodeId === node.id;
+          if (body.tikTokRouting===1) {
+            try {
+              await tikTokRouting.ready();
+              tikTokRouting.initialize();
+              beat.tikTokRoute=tikTokRouting.route(node.id);
+            } catch {
+              // Keep update delivery and the independent Shopee heartbeat alive.
+              console.warn("[collector] TikTok 归属暂不可用，等待下次同步");
+            }
+          }
           if (body.shopeeRouting === 1) beat.shopeeRoute = collectorHandover.routing(node.id);
           if (body?.shopeeWallet && beat.managed) beat.walletStores = walletPlan(shopeeBindings,node);
           sendJson(res, 200, { ok: true, ...beat, quality: collectorQuality.nodeSettings(), miaoshou: miaoshouRuleSchedule.report(node.id, body?.miaoshou), miaoshouReviewSync: miaoshouReviewSync.assigned(node.id), update: collectorReleases.targetFor(node, collectorCenter.listNodes()) });
@@ -16148,7 +16173,8 @@ async function handleRequest(req, res) {
             const context=await shopDailyContext(directAuth,{scopeOnly:true});
             const report=prepareReview(input,{node,directory:context.shops,master:miaoshouAutomation.shopDirectoryContext().shops||[],
               pins:shopDailyReportStore.tikTokPins(),secret:sessionSecret});
-            const receipt=await tikTokReviews.save(report);
+            await tikTokRouting.ready();
+            const receipt=await tikTokRouting.saveReport(node.id,report);
             if(receipt.written)tkProductRevision++;
             sendJson(res,200,{ok:true,...receipt});
           } catch(error) {
@@ -16162,10 +16188,12 @@ async function handleRequest(req, res) {
           const input = await parseRequestBody(req, 8192);
           try {
             const context = await shopDailyContext(directAuth, { scopeOnly: true });
+            await tikTokRouting.ready();
             const result = verifyTikTokOrders({ node, input, directory: context.shops,
               findOrders: performanceAnalyticsStore.findMiaoshouOrdersByPlatformOrderSns,
               master: miaoshouAutomation.shopDirectoryContext().shops || [],
               pins: shopDailyReportStore.tikTokPins(), secret: sessionSecret });
+            tikTokRouting.guard(node.id,result.proof,input.preview===true);
             sendJson(res, 200, { ok: true, ...result });
           } catch (error) {
             if (error.code !== "STORE_MAPPING_REQUIRED") throw error;
@@ -16284,6 +16312,25 @@ async function handleRequest(req, res) {
         sendJson(res, 403, { ok: false, message: "没有管理采集节点的权限。" });
         return false;
       };
+      if (url.pathname==="/api/collector/tiktok-handover" && ["GET","POST"].includes(req.method)) {
+        if(req.method==="POST" && !requireEdit()) return;
+        try {
+          const input=req.method==="POST" ? await parseRequestBody(req,4096) : null;
+          await tikTokRouting.ready();
+          const context=await shopDailyContext(directAuth,{scopeOnly:true});
+          if(req.method==="GET") {
+            sendJson(res,200,{ok:true,canManage:permissions.collectorManage,...tikTokRouting.board(context.shops)});
+          } else {
+            const result=tikTokRouting.transfer(input,auth.user.displayName || auth.user.username,context.shops);
+            await shopDailyReportStore.flush();
+            appendActionLog(auth,"交接 TikTok 采集店铺","collector_node",result.to,result);
+            sendJson(res,200,{ok:true,result});
+          }
+        } catch(error) {
+          sendJson(res,error.statusCode || 503,{ok:false,message:error.code==="STORE_MAPPING_REQUIRED" ? error.message : "暂时无法核对 TikTok 归属，请刷新查看交接记录。"});
+        }
+        return;
+      }
       if (url.pathname === "/api/collector/handover" && req.method === "GET") {
         sendJson(res, 200, {ok:true, canManage:permissions.collectorManage, ...collectorHandover.board()});
         return;
@@ -16434,7 +16481,9 @@ async function handleRequest(req, res) {
           if (!health?.checkedAt || Date.now() - Date.parse(health.checkedAt) > 15 * 60_000) monitoring.alerts.push("数据库巡检超过 15 分钟没有更新");
           for (const store of storageStatus()) if (store.failed) monitoring.alerts.push(store.name + " 数据库写入异常");
         }
-        sendJson(res, 200, { ok: true, nodes: collectorCenter.listNodes(), monitoring, onlineWindowSeconds: 180, serverTime: new Date().toISOString() });
+        let nodes=collectorCenter.listNodes();
+        try { await tikTokRouting.ready(); nodes=nodes.map(tikTokRouting.decorate); } catch { /* Keep other platforms usable. */ }
+        sendJson(res, 200, { ok: true, nodes, monitoring, onlineWindowSeconds: 180, serverTime: new Date().toISOString() });
         return;
       }
       const nodeMatch = url.pathname.match(/^\/api\/collector\/nodes\/([^/]+)(\/[a-z-]+)?(\/[^/]+)?(\/[a-z-]+)?$/);
@@ -16443,7 +16492,9 @@ async function handleRequest(req, res) {
         const action = nodeMatch[2] || "";
         try {
           if (!action && req.method === "GET") {
-            sendJson(res, 200, { ok: true, node: collectorCenter.getNode(nodeId) });
+            let detail=collectorCenter.getNode(nodeId);
+            try { await tikTokRouting.ready(); detail=tikTokRouting.decorate(detail); } catch { /* Show local status only. */ }
+            sendJson(res, 200, { ok:true, node:detail });
             return;
           }
           if (!action && req.method === "PATCH") {
@@ -18433,6 +18484,14 @@ async function handleRequest(req, res) {
   }
 }
 
+// Bootstrap from the last paired inventories before upgraded desktops receive their first route.
+try {
+  await tikTokRouting.ready();
+  tikTokRouting.initialize();
+  await shopDailyReportStore.flush();
+} catch {
+  console.warn("[collector] TikTok 归属初始化待重试，未确认前暂停 TikTok 写入");
+}
 server.listen(port, () => {
   console.log(`Tongzhou API server listening on http://localhost:${port}`);
   if (backgroundJobsEnabled) {

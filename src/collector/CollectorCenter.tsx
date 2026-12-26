@@ -18,6 +18,7 @@ import {
 import { DataQuality } from "./DataQuality";
 import { MiaoshouRules } from "./MiaoshouRules";
 import { Releases } from "./Releases";
+import { TikTokHandover } from "./TikTokHandover";
 import { ShopHandover } from "./ShopHandover";
 import "./collector-center.css";
 
@@ -138,6 +139,7 @@ export function CollectorCenter({ canEdit = true }: { canEdit?: boolean }) {
   const [selectedId, setSelectedId] = React.useState("");
   const [detail, setDetail] = React.useState<CollectorNodeDetail | null>(null);
   const [tab, setTab] = React.useState<DetailTab>("schedule");
+  const [transferPlatform,setTransferPlatform] = React.useState("shopee");
   const [view, setView] = React.useState<"quality" | "nodes" | "miaoshou" | "releases" | "handover">("quality");
   const [runs, setRuns] = React.useState<CollectorRun[]>([]);
   const [expandedRun, setExpandedRun] = React.useState("");
@@ -293,7 +295,7 @@ export function CollectorCenter({ canEdit = true }: { canEdit?: boolean }) {
       </header>
 
       {monitor && (view === "quality" || view === "nodes") &&
-        <WatchSummary monitor={monitor} primary={nodes.find(n => n.id === monitor.nodeId)} unavailable={!!error} onHandover={() => setView("handover")} />}
+        <WatchSummary monitor={monitor} primary={nodes.find(n => n.id === monitor.nodeId)} unavailable={!!error} onHandover={() => {setTransferPlatform("shopee");setView("handover");}} />}
       <div className="cc-view-switch">
         <button type="button" className={view === "quality" ? "active" : ""} onClick={() => setView("quality")}><ShieldCheck size={15} />数据质量</button>
         <button type="button" className={view === "nodes" ? "active" : ""} onClick={() => setView("nodes")}><Server size={15} />采集节点 <span>{nodes.length}</span></button>
@@ -303,7 +305,13 @@ export function CollectorCenter({ canEdit = true }: { canEdit?: boolean }) {
       </div>
 
       {view === "quality" ? <DataQuality canEdit={canEdit} /> : null}
-      {view === "handover" ? <ShopHandover canEdit={canEdit} /> : null}
+      {view === "handover" && <>
+        <div className="cc-transfer-line cc-platform-toggle" aria-label="交接平台">
+          {["shopee","tiktok"].map(p=><button key={p} type="button" aria-pressed={transferPlatform===p}
+            className={"cc-btn small"+(transferPlatform===p?" primary":"")} onClick={()=>setTransferPlatform(p)}>{p==="shopee"?"Shopee":"TikTok"}</button>)}
+        </div>
+        {transferPlatform==="shopee" ? <ShopHandover canEdit={canEdit} /> : <TikTokHandover canEdit={canEdit} />}
+      </>}
       {view === "miaoshou" ? <MiaoshouRules canEdit={canEdit} /> : null}
       {view === "releases" ? <Releases canEdit={canEdit} /> : null}
 
@@ -492,15 +500,18 @@ export function CollectorCenter({ canEdit = true }: { canEdit?: boolean }) {
                           <td>{store.storeName}</td>
                           <td>{store.platform}</td>
                           <td>{store.site || "—"}</td>
-                          <td>{store.shopName || store.storeName}{store.matched ? null : <em className="cc-warn"> · 未对应，按独立店铺写入</em>}</td>
-                          <td>{store.enabled ? "是" : <span className="cc-muted">否</span>}</td>
+                          <td>{store.tikTok ? <>
+                            {store.shopName || "—"} <span className={"cc-tag "+(store.tikTok.label==="已验证"?"good":"warning")}>{store.tikTok.label}</span>
+                            <small>{store.tikTok.ownerName ? "主采集 · "+store.tikTok.ownerName : "待分配"}</small>
+                          </> : <>{store.shopName || store.storeName}{store.matched ? null : <em className="cc-warn">{/tiktok/i.test(store.platform)?" · 待订单核验":" · 未对应，按独立店铺写入"}</em>}</>}</td>
+                          <td>{store.tikTok?.block || (store.enabled ? "是" : <span className="cc-muted">否</span>)}</td>
                           <td>{store.lastStatus ? <RunTag status={store.lastStatus} /> : "—"} <small className="cc-muted">{store.lastMessage}</small></td>
                         </tr>
                       ))}
                       {!detail.stores.length ? <tr><td colSpan={6} className="cc-muted">节点还没有上报店铺</td></tr> : null}
                     </tbody>
                   </table>
-                  <p className="cc-muted"><Cpu size={12} /> 店铺的启用、对应中台店铺在节点电脑的同舟智数「店铺」页调整。</p>
+                  <p className="cc-muted"><Cpu size={12} /> TikTok 归属在「店铺交接」中管理。每次开窗后仍需核验订单和卖家身份。</p>
                 </div>
               ) : null}
             </section>

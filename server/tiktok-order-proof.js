@@ -12,7 +12,7 @@ function checkStore(node, storeId, site) {
   }
 }
 
-function checkDirectory({ site, shopKey, miaoshouShopId, sellerId }, directory, master) {
+export function checkDirectory({ site, shopKey, miaoshouShopId, sellerId }, directory, master) {
   const entries = directory.filter(s => String(s.miaoshouShopId) === miaoshouShopId &&
     platform(s.platform) && s.key?.startsWith(site + "|tiktok|"));
   const shops = master.filter(s => String(s.shopId) === miaoshouShopId && s.platform === "tiktok" && s.site === site);

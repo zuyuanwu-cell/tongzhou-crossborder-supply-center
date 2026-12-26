@@ -273,6 +273,14 @@
 .cc-transfer .cc-table tbody tr:not(.cc-run-detail) { cursor: default; }
 .cc-transfer td { max-width: 320px; overflow-wrap: anywhere; }
 .cc-transfer ul { padding-left: 15px; margin: 0; color: #955318; }
+.cc-platform-toggle > button, .cc-tk-filters select { margin-left: 0; }
+.cc-tk-devices { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,300px),1fr)); gap: 10px; }
+.cc-tk-devices .cc-transfer-device + .cc-transfer-device { margin-top: 0; }
+.cc-tk-filters label { display: inline-flex; align-items: center; gap: 6px; }
+.cc-tk-filters input { width: 180px; }
+.cc-tk-rows { max-height: 55vh; overflow: auto; }
+.cc-tk-rows thead th { position: sticky; top: 0; z-index: 1; background: #eef4fa; }
+.cc-tk-rows td small { display: block; white-space: normal; }
 .cc-transfer summary { cursor: pointer; color: var(--blue, var(--orange)); line-height: 2; }
 .cc-transfer-confirm { display: grid; gap: 6px; min-width: 170px; }
 @media (max-width: 850px) {

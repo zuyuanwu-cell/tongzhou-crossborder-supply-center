@@ -185,7 +185,11 @@ export function createReviewStore(url){
       [key,start,end,productId,actor,comment.trim(),JSON.stringify([{id:productId}])]);
     if(!result.rowCount)err("未找到对应商品",404);
   }
-  return {save,list,detail,note,dailyFacts:(keys,range)=>readDailyFacts(db(),keys,range),close:()=>pool?.end(),
+  async function bindings() {
+    if (!pool) return [];
+    return (await db().query('SELECT store_id AS "storeId", shop_key AS "shopKey", seller_id AS "sellerId", shop_id AS "miaoshouShopId", site FROM tiktok_review_shops')).rows;
+  }
+  return {save,bindings,list,detail,note,dailyFacts:(keys,range)=>readDailyFacts(db(),keys,range),close:()=>pool?.end(),
     rememberLinks:payload=>rememberLinks(db(),payload),
     report:(input,permissions,rates,catalog)=>readProductReport(db(),input,permissions,rates,catalog,projectReview)};
 }
