@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, Download, Image as ImageIcon, RefreshCw, Search, X } from "lucide-react";
 import { requestJson } from "../api";
-import { allShops, blank, chooseReportShop, compare, csvCell, latestDaily, metric, reportDates, shift, shopChoices, summarize, weekEnd } from "./tiktok-products";
+import { allShops, blank, chooseReportShop, compare, csvCell, latestDaily, metric, reportDates, reportWindow, shopChoices, summarize } from "./tiktok-products";
 import type { Directory, Entry, Measure, Report, ShopFilters, Summary, Value } from "./tiktok-products";
 import "./tiktok-products.css";
 
@@ -36,7 +36,7 @@ function columns(toko:boolean,meta:Directory,report:Summary):Column[]{
   if(!toko)out.push(["orders","链接订单"],["cartUsers","加购人数"],["impressions","曝光次数"],["clicks","点击次数"]);
   out.push(["units","售出件数"]);
   if(!toko&&meta.revenue)out.push(["videoGMV","自营视频"],["liveGMV","自营直播"],["creatorGMV","达人"],["cardGMV","商品卡"],["refunds","退款金额"]);
-  return out;
+  return report.native?out:out.filter(([k])=>!["uniqueImpressions","uniqueClicks","ctr","cvr","cpm"].includes(k));
 }
 function exportRows(rows:Entry[],cols:Column[],shop:string,period:string,last:string,channel:string,currency:string,mode:string){
   const data:unknown[][]=[["店铺","渠道","本期","上期","维度","商品 ID","标题","中台 SKU","品类","本币","本期状态",...cols.flatMap(([,name])=>[name,"上期"+name])]];
@@ -85,7 +85,7 @@ function PhotoViewer({viewer,close}:{viewer:Viewer;close:()=>void}){
   </div>;
 }
 
-function Breakdown({now,prev,weekly,toko,meta}:{now:Summary;prev:Summary;weekly:boolean;toko:boolean;meta:Directory}){
+function Breakdown({now,prev,last,toko,meta}:{now:Summary;prev:Summary;last:string;toko:boolean;meta:Directory}){
   const keys:Column[]=toko?[["orders","链接订单"],["impressions","展示次数"],["views","浏览次数"]]:
     [["skuOrders","SKU 订单"],...(now.native?
       [["uniqueImpressions","去重曝光"],["uniqueClicks","去重点击"],["ctr","点击率"],["cvr","成交转化率"]] as Column[]:
@@ -95,7 +95,6 @@ function Breakdown({now,prev,weekly,toko,meta}:{now:Summary;prev:Summary;weekly:
   if(!toko&&meta.cost&&meta.revenue)keys.push(["roi","商品 ROI"]);
   const comparable=prev.complete&&now.complete;
   const channels:Column[]=[["cardGMV","商品卡"],["videoGMV","自营视频"],["liveGMV","自营直播"],["creatorGMV","达人"]];
-  const last=weekly?"上周":"前日";
   return <>
     <div className="tk-kpis">{keys.map(([key,label])=>{
       const a=metric(now.totals,key),b=comparable?metric(prev.totals,key):null;
@@ -136,9 +135,9 @@ export default function TikTokProducts({shopKey,day}:{shopKey:string;day:string}
   const shop=shops.find(s=>s.key===selected);
   const {yesterday,lastSunday}=reportDates(shop?.site);
   const latest=useMemo(()=>latestDaily(meta?.periods||[],selected,toko,yesterday),[meta,selected,toko,yesterday]);
-  const days=weekly?7:1,end=date||lastSunday,start=shift(end,1-days);
-  const from=shift(start,-days),to=shift(end,-days);
-  const tag=[selected,start,end,reload].join(":");
+  const {start,end,days,from,to,previous,next,partial}=reportWindow(weekly,date,yesterday);
+  const comparison=partial?"上周同期":weekly?"上周":"前日";
+  const tag=[selected,start,end,from,to,reload].join(":");
   const period=weekly?start+" ~ "+end:end,last=weekly?from+" ~ "+to:to;
   function resetList(){setFilter("all");setCat("");setQ("");setPhoto(undefined)}
   function choose(key:string){
@@ -157,19 +156,17 @@ export default function TikTokProducts({shopKey,day}:{shopKey:string;day:string}
     setDirectoryError("");
     requestJson<Directory>(base,{signal:c.signal}).then(m=>{
       if(c.signal.aborted)return;
-      const native=m.periods.filter(p=>p.end===shift(p.start,6)&&p.end===weekEnd(p.end));
-      const available=native.map(p=>p.end).sort().at(-1)||lastSunday;
-      const target=day||available;
-      const ranked=m.periods.filter(p=>p.end===target&&(day?p.start===target:p.start===shift(target,-6)))
-        .sort((a,b)=>Number(!!b.summary.ads)-Number(!!a.summary.ads)||b.summary.tt-a.summary.tt);
+      const target=day||yesterday;
+      const ranked=m.periods.filter(p=>p.start===p.end&&p.end<=target)
+        .sort((a,b)=>b.end.localeCompare(a.end)||Number(!!b.summary.ads)-Number(!!a.summary.ads)||b.summary.tt-a.summary.tt);
       const first=ranked[0]?.key||m.periods[0]?.key||m.shops[0]?.key||"";
       setScope(old=>shopChoices(m,old).filters);
-      setSelected(old=>old||first);setDate(old=>old||target);setMeta(m);
+      setSelected(old=>old||first);setMeta(m);
     }).catch(e=>{if(!c.signal.aborted)setDirectoryError(e.message)});
     return ()=>c.abort();
-  },[reload,day,lastSunday]);
+  },[reload,day,yesterday]);
   useEffect(()=>{
-    if(!shop||!meta||!date)return;
+    if(!shop||!meta)return;
     const c=new AbortController();setError("");
     function read(start:string,end:string){
       if(!meta!.periods.some(p=>p.key===selected&&p.start>=start&&p.end<=end))return Promise.resolve(blank());
@@ -212,20 +209,20 @@ export default function TikTokProducts({shopKey,day}:{shopKey:string;day:string}
   const channel=toko?"Tokopedia":"TikTok";
   const hasData=!!ready&&now.covered>0;
   const notices=now.issues.filter(x=>x!=="广告账户总额和商品明细存在差额");
-  function move(end:string){setDate(end);resetList()}
-  function changeMode(next:boolean){if(next===weekly)return;setWeekly(next);move(next?(weekEnd(end)>lastSunday?lastSunday:weekEnd(end)):latest||yesterday)}
+  function move(value:string){setDate(value===yesterday?"":value);resetList()}
+  function changeMode(next:boolean){if(next===weekly)return;setWeekly(next);move(next?end:latest||yesterday)}
   const dailyShortcut=latest&&(weekly||end!==latest)&&<button className="tk-latest" title={channel+" 最新商品日报 · "+latest} onClick={()=>{setWeekly(false);move(latest)}}>
     最新日报 {latest.slice(5).replace("-","/")} →
   </button>;
   const issue=directoryError||error;
-  const max=weekly?lastSunday:yesterday;
+  const max=yesterday;
   return <section className="tk-products" aria-label="TikTok 商品报表">
     <div className="tk-toolbar">
       <div className="tk-switch">{[true,false].map(w=><button key={String(w)} aria-pressed={weekly===w} onClick={()=>changeMode(w)}>{w?"周报":"日报"}</button>)}</div>
       <div className="tk-date">
-        <button aria-label="上一期" onClick={()=>move(shift(end,-days))}><ChevronLeft size={16}/></button>
-        <label>{period}<input type="date" aria-label="选择日期" max={max} value={end} onChange={e=>{const v=e.target.value;if(v&&v<=max)move(weekly?weekEnd(v):v)}}/></label>
-        <button aria-label="下一期" disabled={shift(end,days)>max} onClick={()=>move(shift(end,days))}><ChevronRight size={16}/></button>
+        <button aria-label="上一期" onClick={()=>move(previous)}><ChevronLeft size={16}/></button>
+        <label>{period}<input type="date" aria-label="选择日期" max={max} value={end} onChange={e=>{const v=e.target.value;if(v&&v<=max)move(v)}}/></label>
+        <button aria-label="下一期" disabled={next===end} onClick={()=>move(next)}><ChevronRight size={16}/></button>
       </div>
       <div className="tk-scope" role="group" aria-label="店铺筛选">
         <select value={active.country} aria-label="国家" onChange={e=>narrow({country:e.target.value})}>
@@ -254,22 +251,24 @@ export default function TikTokProducts({shopKey,day}:{shopKey:string;day:string}
       !meta?<div className="tk-empty">正在读取可见店铺…</div>:!shop?<div className="tk-empty">{shops.length?"当前店铺不可用，请选择有权限的店铺。":"没有符合条件的可见店铺。"}</div>:
       !ready?<div className="tk-empty">正在读取本期和上期数据…</div>:!hasData?<div className="tk-empty">
         {shop.name} 在 {period} 暂无 {channel} 商品数据，未计为零。{dailyShortcut}
+        {partial&&<button onClick={()=>move(previous)}>查看上周</button>}
         {toko&&<button onClick={()=>{setToko(false);setSort("skuOrders");resetList()}}>看 TikTok</button>}
       </div>:<>
       <div className="tk-caption">
         <strong>{channel} · {now.items.filter(r=>r.listing).length} 条商品链接</strong>
         {meta.access&&<span>{caption(shop)}</span>}
-        <span>{weekly?(now.native?"平台原始周报 · 仅显示完整周":"按日汇总 · 已采 "+now.covered+"/7 天"):"平台原始日报 · 仅统计当地已结束的日期"}</span>
+        <span>{partial?"本周累计 · 截至当地昨日 · 已采 "+now.covered+"/"+days+" 天":weekly?(now.native?"平台原始周报":"按日汇总 · 已采 "+now.covered+"/7 天"):"平台原始日报 · 仅统计当地已结束的日期"}</span>
+        {weekly&&end<yesterday&&yesterday>lastSunday&&<button className="tk-latest" onClick={()=>move(yesterday)}>回到本周</button>}
         {dailyShortcut}
-        <span>对比 {last}{!prev.covered?"（暂无数据）":!prev.complete?"（数据不全）":""}</span>
+        <span>{partial?"上周同期":"对比"} {last}{!prev.covered?"（暂无数据）":!prev.complete?"（数据不全）":""}</span>
         {now.updated&&<span>采集于 {new Date(now.updated).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false})} 北京时间</span>}
         <a href={"#shop-daily?"+new URLSearchParams({shopKey:selected,platform:"tiktok",day:end})}>查看店铺日报{weekly?" "+end.slice(5).replace("-","/"):""} ↗</a>
       </div>
-      {(ready.warning||!now.native||notices.length>0||!now.complete)&&<div className="tk-note">
-        {ready.warning} {!now.native&&"按日累计无法跨天去重，周去重指标和对应比率留空。 "}
+      {(ready.warning||(!toko&&!now.native)||notices.length>0||!now.complete)&&<div className="tk-note">
+        {ready.warning} {!toko&&!now.native&&"按日累计无法跨天去重，暂不展示去重指标和对应比率。 "}
         {!now.complete&&"仅列已采天数，暂停环比。 "}{notices.join(" · ")}
       </div>}
-      <Breakdown now={now} prev={prev} weekly={weekly} toko={toko} meta={meta}/>
+      <Breakdown now={now} prev={prev} last={comparison} toko={toko} meta={meta}/>
       <div className="tk-panel">
         <div className="tk-options">
           <div className="tk-switch">{["链接","产品","品类"].map(s=><button key={s} aria-pressed={mode===s} onClick={()=>{setMode(s);resetList()}}>按{s}</button>)}</div>
@@ -286,7 +285,7 @@ export default function TikTokProducts({shopKey,day}:{shopKey:string;day:string}
         }}>{label} <b>{found.filter(match).length}</b></button>)}</div>
         {pick[0]==="ads"&&<div className="tk-foot">以下链接仅出现在广告明细中，未计入本期商品链接数。缺少商品成交记录，无法判断是否出单。</div>}
         <div className="tk-grid" tabIndex={0}>
-          <table><thead><tr><th>{byCategory?"品类 / 对应链接":bySku?"产品 / 对应链接":"商品 / 链接 ID"} <small>本期 · {weekly?"上周":"前日"}</small></th>
+          <table><thead><tr><th>{byCategory?"品类 / 对应链接":bySku?"产品 / 对应链接":"商品 / 链接 ID"} <small>本期 · {comparison}</small></th>
             {cols.map(([k,label,hint])=><th key={k} aria-sort={sort===k?asc?"ascending":"descending":"none"}>
               <button title={hint||label} onClick={()=>{setAsc(sort===k?!asc:false);setSort(k)}}>{label}{sort===k?asc?" ↑":" ↓":""}</button>
             </th>)}</tr></thead>
@@ -314,7 +313,7 @@ export default function TikTokProducts({shopKey,day}:{shopKey:string;day:string}
         </div>
         <div className="tk-foot">显示 {rows.length} 行 · 每格上方为本期，下方为上期。— 表示缺项或不适用。{mode==="链接"&&!showSku&&"链接原图取自该渠道最近采集的商品主图。原图不可用时，仓库图会标注「SKU 图」。"}</div>
         <details className="tk-info"><summary>统计口径和数据来源</summary>
-          <p>周报按店铺当地时间周一至周日统计。商品指标按链接相加，同一人看过多个链接会分别计算。店铺去重订单请看店铺日报。商品数据保留平台口径，未按视频成交或测评订单估减。</p>
+          <p>周报按店铺当地时间统计。本周从周一累计至昨天，与上周相同星期范围对比。周一当天尚无已结束的本周日期，默认显示上周。历史周优先使用平台原始周报。商品指标按链接相加，同一人看过多个链接会分别计算。店铺去重订单请看店铺日报。</p>
           {!toko&&<p>点击率 = 去重点击 ÷ 去重曝光。成交转化率 = SKU 订单 ÷ 去重点击。商品 ROI = 商品总成交额 ÷ 商品广告费。广告 ROAS = 广告归因成交额 ÷ 广告费。汇总比率用合计值重算，分母为零时留空。人民币按中台对应数据期末汇率换算，按日汇总时逐日换算。成交来源和退款按本币展示。</p>}
           <p>单个 SKU 可以对应多条链接。仓库 SKU 图仅使用该店铺在妙手有记录且当前账号可查看的中台商品。组合装无法确定各款占比时整条链接单列，未匹配的商品保留原始标题和 ID。</p>
         </details>

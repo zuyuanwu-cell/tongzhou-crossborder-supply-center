@@ -4,8 +4,23 @@ import fs from "node:fs";
 import ts from "typescript";
 const src=fs.readFileSync(new URL("./tiktok-products.ts",import.meta.url),"utf8");
 const js=ts.transpileModule(src,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
-const {summarize,metric,compare,csvCell,weekEnd,reportDates,latestDaily,shopChoices,chooseReportShop,allShops}=await import("data:text/javascript;base64,"+Buffer.from(js).toString("base64"));
-test("周六只展示上个完整周，最新日报按店铺、渠道和当地日期选择",()=>{
+const {summarize,metric,compare,csvCell,weekEnd,reportDates,reportWindow,latestDaily,shopChoices,chooseReportShop,allShops}=await import("data:text/javascript;base64,"+Buffer.from(js).toString("base64"));
+test("本周累计按店铺已结束日期截断，周日可看周一至周六，向前后翻周可返回本周",()=>{
+ const saturday=reportWindow(true,"","2026-12-25");
+ assert.deepEqual(saturday,{start:"2026-12-21",end:"2026-12-25",days:5,from:"2026-12-14",to:"2026-12-18",previous:"2026-12-20",next:"2026-12-25",partial:true});
+ const sunday=reportWindow(true,"","2026-12-26");
+ assert.equal(sunday.days,6);assert.equal(sunday.to,"2026-12-19");assert.equal(sunday.start,"2026-12-21");
+ const prior=reportWindow(true,sunday.previous,"2026-12-26");
+ assert.equal(prior.days,7);assert.equal(prior.start,"2026-12-14");assert.equal(prior.end,"2026-12-20");
+ assert.deepEqual(reportWindow(true,prior.next,"2026-12-26"),sunday);
+ assert.deepEqual(reportWindow(true,"2026-12-21","2026-12-26"),sunday);
+ assert.equal(reportWindow(true,"","2026-12-27").partial,false);
+ const tuesday=reportWindow(true,"","2026-12-28");
+ assert.equal(tuesday.days,1);assert.equal(tuesday.from,"2026-12-21");assert.equal(tuesday.to,tuesday.from);
+ assert.equal(reportWindow(true,"","2027-01-02").start,"2026-12-28");
+ assert.equal(reportWindow(false,"2026-12-23","2026-12-26").from,"2026-12-22");
+});
+test("最新日报按店铺、渠道和当地日期选择",()=>{
  const asOf=Date.parse("2026-12-26T11:27:00Z");
  const dates=reportDates("ID",asOf);
  assert.deepEqual(dates,{yesterday:"2026-12-25",lastSunday:"2026-12-20"});

@@ -74,6 +74,20 @@ export function reportDates(site:string|undefined,now=Date.now()){
   const today=new Date(now+(site==="MY"?8:7)*3600000).toISOString().slice(0,10);
   return {yesterday:shift(today,-1),lastSunday:shift(weekEnd(today),-7)};
 }
+// The date picker anchors a calendar week. Only elapsed shop-local days
+// belong to the open week. Comparison always shifts by a full seven days.
+export function reportWindow(weekly:boolean,date:string,yesterday:string){
+  const pick=date&&date<yesterday?date:yesterday;
+  const sunday=weekEnd(pick);
+  const start=weekly?shift(sunday,-6):pick;
+  const end=weekly?(sunday<yesterday?sunday:yesterday):pick;
+  const days=1+(Date.parse(end)-Date.parse(start))/86400000;
+  const offset=weekly?-7:-1;
+  const forward=weekly?shift(sunday,7):shift(pick,1);
+  return {start,end,days,from:shift(start,offset),to:shift(end,offset),
+    previous:weekly?shift(sunday,-7):shift(pick,-1),next:forward>yesterday?yesterday:forward,
+    partial:weekly&&days<7};
+}
 export function latestDaily(periods:PeriodIndex[],key:string,toko:boolean,yesterday:string){
   let latest="";
   for(const p of periods){
