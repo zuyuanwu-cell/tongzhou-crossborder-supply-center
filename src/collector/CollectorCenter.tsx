@@ -20,6 +20,7 @@ import { MiaoshouRules } from "./MiaoshouRules";
 import { Releases } from "./Releases";
 import { TikTokHandover } from "./TikTokHandover";
 import { ShopHandover } from "./ShopHandover";
+import { NodeHealth } from "./NodeHealth";
 import "./collector-center.css";
 
 type DetailTab = "schedule" | "runs" | "logs" | "stores";
@@ -83,8 +84,10 @@ function dateList(from: string, to: string) {
 function nodeState(node: CollectorNodeSummary) {
   if (node.disabled) return { label: "已停用", tone: "muted" };
   if (!node.online) return { label: "离线", tone: "bad" };
+  if (node.health?.resources?.state === "paused") return { label: "资源暂停", tone: "bad" };
   if (node.health?.bridge === "checking") return { label: "紫鸟复检中", tone: "info" };
   if (node.health?.ziniaoCli === false) return { label: "紫鸟异常", tone: "bad" };
+  if (node.health?.resources?.state === "slow") return { label: "降速运行", tone: "info" };
   if (node.currentRun?.waitUntil && Date.parse(node.currentRun.waitUntil) > Date.now()) return { label: "限流等待", tone: "info" };
   if (node.running && node.currentRun?.progressedAt && Date.now() - Date.parse(node.currentRun.progressedAt) >= 600000)
     return { label: "采集停滞", tone: "bad" };
@@ -385,6 +388,8 @@ export function CollectorCenter({ canEdit = true }: { canEdit?: boolean }) {
                 ) : null}
               </div>
 
+              {detail.health?.windowProtocol === 1 && <NodeHealth node={detail} stale={detailStale || Boolean(error)}
+                editable={canEdit && selectedId===detail.id && !busy} act={act} />}
               {canEdit ? <form className="cc-alias-form" onSubmit={saveAlias}>
                 <label className="cc-field"><span>节点别名</span><input maxLength={60} value={aliasDraft} onChange={(event) => setAliasDraft(event.target.value)} placeholder="例如 天翼云 · Shopee 采集" /></label>
                 <button type="submit" className="cc-btn" disabled={Boolean(busy) || aliasDraft.trim() === (detail.alias ?? (detail.name === detail.hostname ? "" : detail.name))}><Save size={14} />保存别名</button>
@@ -429,7 +434,7 @@ export function CollectorCenter({ canEdit = true }: { canEdit?: boolean }) {
                     <ul className="cc-commands">
                       {detail.commands.slice(0, 8).map((command) => (
                         <li key={command.id}>
-                          <span>{command.source === "quality" ? (command.note === "手动补采" ? "手动补采" : `自动补采（${command.note || "数据质量"}）`) : command.fromRunId ? "重试" : command.type === "collect" ? "立即采集" : "刷新店铺"}{command.storeIds ? ` · ${command.storeIds.length} 店` : ""}{command.dates ? ` · ${command.dates[0]}${command.dates.length > 1 ? ` ~ ${command.dates[command.dates.length - 1]}` : ""}` : ""}</span>
+                          <span>{command.type === "cleanup-windows" ? "安全回收闲置窗口" : command.source === "quality" ? (command.note === "手动补采" ? "手动补采" : `自动补采（${command.note || "数据质量"}）`) : command.fromRunId ? "重试" : command.type === "collect" ? "立即采集" : "刷新店铺"}{command.storeIds ? ` · ${command.storeIds.length} 店` : ""}{command.dates ? ` · ${command.dates[0]}${command.dates.length > 1 ? ` ~ ${command.dates[command.dates.length - 1]}` : ""}` : ""}</span>
                           <small>{command.createdBy} · {formatTime(command.createdAt)} · <b className={command.status}>{COMMAND_STATUS[command.status] || command.status}</b></small>
                         </li>
                       ))}

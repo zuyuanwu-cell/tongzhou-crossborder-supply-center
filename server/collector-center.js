@@ -7,6 +7,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { runtimeHealth } from "./collector-health.js";
 
 export const COLLECTOR_ONLINE_WINDOW_MS = 3 * 60 * 1000;
 const MAX_RUNS_PER_NODE = 200;
@@ -15,7 +16,7 @@ const MAX_COMMANDS_PER_NODE = 100;
 const COMMAND_EXPIRE_MS = 24 * 60 * 60 * 1000;
 const COMMAND_RECEIPT_LEASE_MS = 3 * 60 * 1000;
 const COMMAND_FINAL_STATUSES = new Set(["done", "failed", "rejected", "expired"]);
-const COMMAND_TYPES = new Set(["collect", "refresh-stores", "collect-rebates", "collect-wallet"]);
+const COMMAND_TYPES = new Set(["collect", "refresh-stores", "collect-rebates", "collect-wallet", "cleanup-windows"]);
 const NODE_FAILURE_COOLDOWN_MS = 15 * 60 * 1000;
 
 // The CLI can answer one probe between process-list timeouts. Avoid sending
@@ -305,6 +306,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
       online,
       schedule: node.schedule,
       autoClosePendingWindow: node.autoClosePendingWindow === true,
+      windowPolicy: node.windowPolicy || { enabled:false, limit:1 },
       running: Boolean(node.status?.running),
       currentRun: node.status?.currentRun || null,
       health: node.status?.health || null,
@@ -335,6 +337,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
       routeRevision: node.status?.routeRevision || "",
       pendingCommands: node.commands.filter((command) => command.status === "pending" || command.status === "delivered").length,
       ...(detail ? {
+        resourceHistory:(node.resourceHistory || []).filter(p=>p.at>now()-86400000),
         stores,
         commands: node.commands.slice(-30).reverse(),
       } : {}),
@@ -405,6 +408,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
       const oldRun = node.status?.currentRun;
       const sameProgress = oldRun && oldRun.id === payload.currentRun?.id &&
         oldRun.progress === text(payload.currentRun?.progress, 200) && oldRun.sequence === Number(payload.currentRun?.sequence || 0);
+      const stores = sanitizeStores(payload.stores);
       node.status = {
         managed: payload.managed === true,
         commandProtocol: payload.commandProtocol === 1 ? 1 : 0,
@@ -430,6 +434,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
           waitUntil: text(payload.currentRun.waitUntil, 40),
         } : null,
         health: payload.health && typeof payload.health === "object" ? {
+          ...runtimeHealth(node,payload.health,stores,now()),
           ziniaoCli: Boolean(payload.health.ziniaoCli),
           bridge: text(payload.health.bridge, 30), checkedAt: text(payload.health.checkedAt, 40),
           uploadPendingSince: text(payload.health.uploadPendingSince, 40),
@@ -438,7 +443,7 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
           nodeFailure: sanitizeFailure(payload.health.nodeFailure),
           zhongtai: payload.health.zhongtai !== false,
         } : null,
-        stores: sanitizeStores(payload.stores),
+        stores,
         nextRunAt: text(payload.nextRunAt, 40),
         // 自动更新状态（同舟智数 0.5.1 起上报）。
         update: payload.update && typeof payload.update === "object" ? {
@@ -489,7 +494,8 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
       }
       scheduleSave();
       return {
-        node: { id: node.id, name: nodeDisplayName(node), autoClosePendingWindow: node.autoClosePendingWindow === true },
+        node: { id: node.id, name: nodeDisplayName(node), autoClosePendingWindow: node.autoClosePendingWindow === true,
+          windowPolicy: node.windowPolicy || {enabled:false,limit:1} },
         schedule: node.schedule,
         commands: commands.map(({ id, type, storeIds, dates, mode, refresh, fromRunId, source, note, targetShopKey, createdAt, repairKeys }) => ({
           id, type, storeIds, dates, mode, createdAt, ...(repairKeys ? { autoRepair: true } : {}), ...(refresh === true ? { refresh: true } : {}), fromRunId, source: source || "", note: note || "",
@@ -576,6 +582,12 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
 
     updateNode(nodeId, patch = {}) {
       const node = nodeOrThrow(nodeId);
+      if (patch.windowPolicy !== undefined) {
+        const p = patch.windowPolicy;
+        if (node.status?.health?.windowProtocol!==1 || typeof p?.enabled!=="boolean" || ![1,2].includes(p.limit))
+          throw Object.assign(Error("请升级采集端，等待验证窗口上限可设为1或2"),{statusCode:409});
+        node.windowPolicy = {enabled:p.enabled,limit:p.limit};
+      }
       if (typeof patch.alias === "string") node.alias = text(patch.alias, 60);
       else if (typeof patch.name === "string" && text(patch.name, 60)) node.alias = text(patch.name, 60);
       if (patch.disabled !== undefined) node.disabled = Boolean(patch.disabled);
@@ -601,6 +613,14 @@ export function createCollectorCenter({ filePath, now = () => Date.now(), saveDe
         const error = new Error("不支持的命令。");
         error.statusCode = 400;
         throw error;
+      }
+      if (type === "cleanup-windows") {
+        if (!publicNode(node).online || node.status?.health?.windowProtocol!==1 ||
+            !node.autoClosePendingWindow || !node.status?.health?.windows || storeIds || dates || refresh ||
+            targetShopKey || mode!=="upload" || fromRunId || source)
+          throw Object.assign(Error("仅支持已在线并启用安全回收的新版节点，不能指定窗口"),{statusCode:409});
+        const pending=node.commands.find(c=>c.type===type && !COMMAND_FINAL_STATUSES.has(c.status));
+        if (pending && now()-Date.parse(pending.createdAt)<1800000) return pending;
       }
       if (node.disabled) {
         const error = new Error("节点已停用。");

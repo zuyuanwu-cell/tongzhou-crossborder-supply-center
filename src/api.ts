@@ -8558,6 +8558,17 @@ export type CollectorSchedule = { enabled: boolean; times: string[]; lookbackDay
 
 export type CollectorRunUpload = { ok: boolean; dryRun: boolean; rowCount: number; written: number; shopCount: number; message: string } | null;
 
+export type CollectorResourcePoint = {at:number;cpu:number;memory:number;state:"normal"|"slow"|"paused"};
+export type CollectorWindowPolicy = {enabled:boolean;limit:1|2};
+export type CollectorHealth = {
+  ziniaoCli: boolean; ziniaoMessage: string; zhongtai: boolean; bridge?: string; checkedAt?: string;
+  recovery?: string; uploadPendingSince?: string; scheduledAt?: string; windowProtocol?:number;
+  resources?:CollectorResourcePoint & {pausedSince:number;alert:number;recoveredAt:number;highSince:number;
+    inspectedAt:number;ownCpu:number|null;processes:{name:string;count:number;cpu:number}[]};
+  windows?:{total:number|null;recovered:number;pending:string[];checkedAt:number;
+    items:{id:string;state:"active"|"operator"|"waiting"|"protected"|"residue";reason:string;since:number;expiresAt:number|null}[];
+    events:{id:string;result:"closed"|"unconfirmed";at:number}[]};
+};
 export type CollectorNodeSummary = {
   alias?: string;
   id: string;
@@ -8573,7 +8584,10 @@ export type CollectorNodeSummary = {
   schedule: CollectorSchedule;
   running: boolean;
   currentRun: { id: string; startedAt: string; progress: string; phase?: string; storeId?: string; progressedAt?: string; waitUntil?: string; completed?: number; total?: number } | null;
-  health: { ziniaoCli: boolean; ziniaoMessage: string; zhongtai: boolean; bridge?: string; checkedAt?: string; recovery?: string; uploadPendingSince?: string; scheduledAt?: string } | null;
+  health: CollectorHealth | null;
+  windowPolicy?:CollectorWindowPolicy;
+  autoClosePendingWindow?:boolean;
+  resourceHistory?:CollectorResourcePoint[];
   storeCount: number;
   enabledStoreCount: number;
   unmatchedStoreCount: number;
@@ -8634,7 +8648,7 @@ export function fetchCollectorNode(nodeId: string, signal?: AbortSignal) {
   return requestJson<{ ok: boolean; node: CollectorNodeDetail }>(`/api/collector/nodes/${encodeURIComponent(nodeId)}`, { signal });
 }
 
-export function updateCollectorNode(nodeId: string, patch: { name?: string; alias?: string; disabled?: boolean; schedule?: Partial<CollectorSchedule> }) {
+export function updateCollectorNode(nodeId: string, patch: { name?: string; alias?: string; disabled?: boolean; schedule?: Partial<CollectorSchedule>;autoClosePendingWindow?:boolean;windowPolicy?:CollectorWindowPolicy }) {
   return requestJson<{ ok: boolean; node: CollectorNodeDetail }>(`/api/collector/nodes/${encodeURIComponent(nodeId)}`, { method: "PATCH", body: JSON.stringify(patch) });
 }
 
@@ -8673,7 +8687,7 @@ export function transferCollectorShop(token: string) {
   return requestJson<{ok: boolean}>("/api/collector/handover", {method:"POST", body: JSON.stringify({token, confirmed:true})});
 }
 
-export function sendCollectorCommand(nodeId: string, input: { type: "collect" | "refresh-stores"; storeIds?: string[]; dates?: string[]; mode?: "upload" | "preview" }) {
+export function sendCollectorCommand(nodeId: string, input: { type: "collect" | "refresh-stores" | "cleanup-windows"; storeIds?: string[]; dates?: string[]; mode?: "upload" | "preview" }) {
   return requestJson<{ ok: boolean; command: CollectorCommand }>(`/api/collector/nodes/${encodeURIComponent(nodeId)}/commands`, { method: "POST", body: JSON.stringify(input) });
 }
 

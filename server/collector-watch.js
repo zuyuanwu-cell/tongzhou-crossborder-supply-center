@@ -70,7 +70,11 @@ export function assess(node, quality, now, apiOk = true) {
       !(health.scheduledAt && localDay(Date.parse(health.scheduledAt) || 0) === date) &&
       !node.runs?.some(r => r.trigger === "schedule" && localDay(Date.parse(r.startedAt) || 0) === date) && coverage.complete < coverage.expected)
       issues.schedule = "14:30 定时采集未启动，请检查任务队列";
-    if (health.nodeFailure && !issues.bridge && age(now, health.nodeFailure.at) < 30 * minute)
+    if (health.resources?.state === "paused" && !issues.bridge) {
+      const r=health.resources;
+      const elapsed=Math.max(0,Math.floor((now-r.pausedSince)/minute));
+      issues.paused = "电脑负载高，已暂停新开店铺 " + elapsed + " 分钟，CPU " + r.cpu + "%，内存 " + r.memory + "%。负载稳定后自动继续。";
+    } else if (health.nodeFailure && !issues.bridge && age(now, health.nodeFailure.at) < 30 * minute)
       issues.paused = "采集暂停，请检查 " + clean(health.nodeFailure.stage);
     const outage = recentCollectorOutage(node, now);
     if (outage && !issues.bridge && !issues.paused) issues.paused = outage.message;

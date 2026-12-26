@@ -175,6 +175,42 @@ beatWithReceipts([{ id: lost.id, status: "running" }]);
 assert.equal(protocol.activeCommands(pilot).length, 0, "迟到的执行中回执不能覆盖完成状态");
 
 const shared = protocol.pairNode({ hostname: "SHARED" }).node.id;
+{
+  const machine = protocol.pairNode({hostname:"health-test"}).node.id;
+  protocol.updateNode(machine,{autoClosePendingWindow:true});
+  const clean={type:"cleanup-windows"};
+  assert.throws(()=>protocol.createCommand(machine,clean),/新版节点/);
+  const payload = {version:"0.6.64",stores:[{storeId:"s1",storeName:"A"}],health:{
+    windowProtocol:1,ziniaoCli:true,resources:{state:"paused",at:clock,pausedSince:clock-31*60000,cpu:12,memory:87,
+      processes:"危险路径/密钥不入库 · ziniaobrowser×12 18.3%",ownCpu:"同舟智数 2 个持续进程合计 3%"},
+    windows:{total:3,checkedAt:clock,recovered:2,pending:["s1","unknown"],items:[
+      {id:"s1",state:"waiting",instance:"secret",reason:"login",expiresAt:clock+60000},{id:"unknown",state:"active"}],
+      events:[{id:"s1",result:"closed",at:clock,secret:"secret"}]}}};
+  protocol.heartbeat(machine,payload);
+  const first=protocol.getNode(machine);
+  assert.equal(first.health.resources.alert,2);
+  assert.equal(first.health.resources.ownCpu,3);
+  assert.equal(first.health.resources.processes[0].cpu,18.3);
+  assert.deepEqual(first.health.windows.pending,["s1"]);
+  assert.equal(first.health.windows.items.length,1);
+  assert.doesNotMatch(JSON.stringify(first.health),/secret|密钥/);
+  assert.ok(!protocol.listNodes().find(x=>x.id===machine).resourceHistory);
+  assert.throws(()=>protocol.createCommand(machine,{...clean,storeIds:["s1"]}),/不能指定窗口/);
+  const job=protocol.createCommand(machine,clean);
+  assert.equal(protocol.createCommand(machine,clean).id,job.id);
+  assert.throws(()=>protocol.updateNode(machine,{windowPolicy:{enabled:true,limit:6}}),/上限/);
+  protocol.updateNode(machine,{windowPolicy:{enabled:true,limit:1}});
+  payload.health.resources.state="normal";
+  const response=protocol.heartbeat(machine,payload);
+  assert.equal(response.node.windowPolicy.limit,1);
+  assert.equal(response.commands[0].type,clean.type);
+  assert.equal(protocol.getNode(machine).resourceHistory.length,2);
+  protocol.ackCommand(machine,job.id,{status:"done"});
+  protocol.heartbeat(machine,{health:{ziniaoCli:true}});
+  assert.equal(protocol.getNode(machine).health.windows,undefined);
+  assert.throws(()=>protocol.createCommand(machine,clean),/新版节点/);
+  protocol.removeNode(machine);
+}
 assert.equal(protocol.heartbeat(pilot).node.autoClosePendingWindow, false);
 protocol.updateNode(pilot, { autoClosePendingWindow: true });
 assert.equal(protocol.getNode(pilot).autoClosePendingWindow, true);

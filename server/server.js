@@ -16817,8 +16817,8 @@ async function handleRequest(req, res) {
           if (!action && req.method === "PATCH") {
             if (!requireEdit()) return;
             const body = await parseRequestBody(req, 64 * 1024);
-            const node = collectorCenter.updateNode(nodeId, { name: body?.name, alias: body?.alias, disabled: body?.disabled, schedule: body?.schedule, autoClosePendingWindow: body?.autoClosePendingWindow });
-            appendActionLog(auth, "修改采集节点", "collector_node", node.name, { nodeId, alias: node.alias, schedule: node.schedule, disabled: node.disabled, autoClosePendingWindow: node.autoClosePendingWindow });
+            const node = collectorCenter.updateNode(nodeId, { name: body?.name, alias: body?.alias, disabled: body?.disabled, schedule: body?.schedule, autoClosePendingWindow: body?.autoClosePendingWindow, windowPolicy:body?.windowPolicy });
+            appendActionLog(auth, "修改采集节点", "collector_node", node.name, { nodeId, alias: node.alias, schedule: node.schedule, disabled: node.disabled, autoClosePendingWindow: node.autoClosePendingWindow, windowPolicy:node.windowPolicy });
             sendJson(res, 200, { ok: true, node });
             return;
           }
