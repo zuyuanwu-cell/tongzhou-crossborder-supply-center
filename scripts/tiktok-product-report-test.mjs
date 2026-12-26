@@ -33,6 +33,25 @@ test("report enforces every day of shop scope before resolving any product",asyn
  await assert.rejects(serveReviews(cfg),e=>e.reviewCode===403);assert.equal(calls,0);
  cfg.context.wholeDays=null; await serveReviews(cfg);assert.equal(calls,1);
 });
+test("authorized listing pictures follow the shop, exact ID and channel without unlocking the SKU catalog",async()=>{
+ const url="https://p16.tiktokcdn.com/goods.jpg",other="1736399316416300458";
+ const payload={rows:[{id}],channels:{products:[{id},{id:other}]},adOnly:[],issues:[]};
+ const db={query:async(sql,params)=>{
+   if(sql.includes("tiktok_listing_images")){
+     assert.match(sql,/shop_key=\$1 AND product_id=ANY/);
+     assert.deepEqual(params,[key,[id,other]]);
+     return {rows:[{channel:"tiktok",id,url},{channel:"tiktok",id:other,url},{channel:"tokopedia",id,url:url+"?toko"}]};
+   }
+   assert.match(sql,/WITH native/);
+   return {rows:[{start,end_day:end,payload}]};
+ }};
+ const result=await readProductReport(db,{key,start,end},{},[],null,projectReview);
+ assert.deepEqual(result.products,{});
+ assert.equal(result.periods[0].rows[0].listingImage,url);
+ assert.equal(result.periods[0].channels.products[0].listingImage,url+"?toko");
+ assert.equal(result.periods[0].channels.products[1].listingImage,undefined);
+ assert.equal(payload.rows[0].listingImage,undefined);
+});
 test("sales, ads and product images obey independent permissions",async()=>{
  const payload={rows:[{id,gmv:12,ad:{cost:2}}],adOnly:[],costTotal:2,currency:"MYR",adCurrency:"USD",issues:[]};
  const db={query:async()=>({rows:[{start,end_day:end,payload}]})};

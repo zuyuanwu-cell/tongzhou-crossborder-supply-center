@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, Download, Image as ImageIcon, RefreshCw, Search, X } from "lucide-react";
 import { requestJson } from "../api";
-import { allShops, blank, chooseReportShop, compare, csvCell, metric, shift, shopChoices, summarize, weekEnd } from "./tiktok-products";
-import type { Directory, Entry, Measure, Product, Report, ShopFilters, Summary, Value } from "./tiktok-products";
+import { allShops, blank, chooseReportShop, compare, csvCell, latestDaily, metric, reportDates, shift, shopChoices, summarize, weekEnd } from "./tiktok-products";
+import type { Directory, Entry, Measure, Report, ShopFilters, Summary, Value } from "./tiktok-products";
 import "./tiktok-products.css";
 
 const base = "/api/shop-daily-report/tiktok-links";
@@ -45,11 +45,44 @@ function exportRows(rows:Entry[],cols:Column[],shop:string,period:string,last:st
   const url=URL.createObjectURL(new Blob(["\uFEFF"+data.map(row=>row.map(csvCell).join(",")).join("\r\n")],{type:"text/csv;charset=utf-8"}));
   const a=document.createElement("a");a.href=url;a.download=channel+"-"+mode+"-"+period+".csv";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
-function Thumb({product,open}:{product:Product;open:(product:Product)=>void}){
+type Photo={src:string;label:string;caption:string};
+type Viewer={current:Photo;photos:Photo[]};
+function ItemPhotos({row,showSku,open}:{row:Entry;showSku:boolean;open:(viewer:Viewer)=>void}){
+  const [failed,setFailed]=useState<string[]>([]);
+  const cover=row.listingImage&&!failed.includes(row.listingImage)?
+    {src:row.listingImage,label:"链接原图",caption:"链接原图 · "+row.ids[0]+" · "+row.title}:null;
+  const skus=row.products.map(p=>({src:p.image,label:p.sku,caption:"仓库 SKU 图 · "+p.sku+" · "+p.name}));
+  const available=skus.filter(p=>p.src&&!failed.includes(p.src));
+  const photos=cover?[cover,...available]:available;
+  const fallback=!showSku&&!cover&&available.length>0;
+  const visible=!showSku&&cover?[cover]:skus;
+  const missing=showSku?"暂无仓库 SKU 图":"暂无链接原图或仓库 SKU 图";
+  return <div className="tk-pictures">
+    <div className="tk-images">
+      {!visible.length&&<span className="tk-placeholder" role="img" aria-label={missing} title={missing}><ImageIcon size={18}/></span>}
+      {visible.map(p=>p.src&&!failed.includes(p.src)?
+        <button type="button" className="tk-photo" key={p.label} title={p.caption} aria-label={"放大"+p.caption} onClick={()=>open({current:p,photos})}>
+          <img src={p.src} alt={p.label} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={()=>setFailed(old=>[...old,p.src])}/>
+        </button>:
+        <span className="tk-placeholder" key={p.label} title={p.label+" 暂无仓库图"}><ImageIcon size={17}/></span>)}
+    </div>
+    {fallback&&<span className="tk-photo-source" title="链接原图暂不可用，已显示仓库 SKU 图">SKU 图</span>}
+  </div>;
+}
+
+function PhotoViewer({viewer,close}:{viewer:Viewer;close:()=>void}){
+  const [current,setCurrent]=useState(viewer.current);
   const [failed,setFailed]=useState(false);
-  if(!product.image||failed)return <span className="tk-placeholder" title={product.sku}><ImageIcon size={17}/></span>;
-  return <button type="button" className="tk-photo" onClick={()=>open(product)} title={product.name+" · "+product.sku}>
-    <img src={product.image} alt={product.sku} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={()=>setFailed(true)}/></button>;
+  return <div className="tk-lightbox" role="dialog" aria-modal="true" aria-label="商品大图" onClick={close}>
+    <figure onClick={e=>e.stopPropagation()}>
+      <button className="tk-close" autoFocus aria-label="关闭大图" onClick={close}><X size={20}/></button>
+      {failed?<p role="status">图片暂不可用</p>:<img key={current.src} alt={current.label} src={current.src} referrerPolicy="no-referrer" onError={()=>setFailed(true)}/>}
+      <figcaption>{current.caption}</figcaption>
+      {viewer.photos.length>1&&<div className="tk-switch" role="group" aria-label="切换大图">
+        {viewer.photos.map(p=><button key={p.label} aria-pressed={p===current} onClick={()=>{setFailed(false);setCurrent(p)}}>{p.label}</button>)}
+      </div>}
+    </figure>
+  </div>;
 }
 
 function Breakdown({now,prev,weekly,toko,meta}:{now:Summary;prev:Summary;weekly:boolean;toko:boolean;meta:Directory}){
@@ -95,15 +128,16 @@ export default function TikTokProducts({shopKey,day}:{shopKey:string;day:string}
   const bySku=mode==="产品",byCategory=mode==="品类";
   const [q,setQ]=useState(""),[cat,setCat]=useState(""),[filter,setFilter]=useState("all");
   const [sort,setSort]=useState<Measure>("skuOrders"),[asc,setAsc]=useState(false);
-  const [photo,setPhoto]=useState<Product>(),[reload,setReload]=useState(0);
+  const [photo,setPhoto]=useState<Viewer>(),[reload,setReload]=useState(0);
+  const [showSku,setShowSku]=useState(false);
   const [error,setError]=useState(""),[directoryError,setDirectoryError]=useState("");
   const [data,setData]=useState<{tag:string;now:Report;prev:Report;warning:string}>();
-  const today=new Date(Date.now()+7*3600000).toISOString().slice(0,10);
-  const yesterday=shift(today,-1),lastSunday=shift(weekEnd(today),-7);
-  const days=weekly?7:1,end=date||lastSunday,start=shift(end,1-days);
-  const from=shift(start,-days),to=shift(end,-days);
   const {shops,countries,groups,operators,filters:active,caption}=useMemo(()=>shopChoices(meta,scope),[meta,scope]);
   const shop=shops.find(s=>s.key===selected);
+  const {yesterday,lastSunday}=reportDates(shop?.site);
+  const latest=useMemo(()=>latestDaily(meta?.periods||[],selected,toko,yesterday),[meta,selected,toko,yesterday]);
+  const days=weekly?7:1,end=date||lastSunday,start=shift(end,1-days);
+  const from=shift(start,-days),to=shift(end,-days);
   const tag=[selected,start,end,reload].join(":");
   const period=weekly?start+" ~ "+end:end,last=weekly?from+" ~ "+to:to;
   function resetList(){setFilter("all");setCat("");setQ("");setPhoto(undefined)}
@@ -179,7 +213,10 @@ export default function TikTokProducts({shopKey,day}:{shopKey:string;day:string}
   const hasData=!!ready&&now.covered>0;
   const notices=now.issues.filter(x=>x!=="广告账户总额和商品明细存在差额");
   function move(end:string){setDate(end);resetList()}
-  function changeMode(next:boolean){if(next===weekly)return;setWeekly(next);move(next?(weekEnd(end)>lastSunday?lastSunday:weekEnd(end)):yesterday)}
+  function changeMode(next:boolean){if(next===weekly)return;setWeekly(next);move(next?(weekEnd(end)>lastSunday?lastSunday:weekEnd(end)):latest||yesterday)}
+  const dailyShortcut=latest&&(weekly||end!==latest)&&<button className="tk-latest" title={channel+" 最新商品日报 · "+latest} onClick={()=>{setWeekly(false);move(latest)}}>
+    最新日报 {latest.slice(5).replace("-","/")} →
+  </button>;
   const issue=directoryError||error;
   const max=weekly?lastSunday:yesterday;
   return <section className="tk-products" aria-label="TikTok 商品报表">
@@ -216,16 +253,17 @@ export default function TikTokProducts({shopKey,day}:{shopKey:string;day:string}
     {issue?<div className="tk-empty" role="alert">{issue} <button onClick={()=>setReload(x=>x+1)}>重试</button></div>:
       !meta?<div className="tk-empty">正在读取可见店铺…</div>:!shop?<div className="tk-empty">{shops.length?"当前店铺不可用，请选择有权限的店铺。":"没有符合条件的可见店铺。"}</div>:
       !ready?<div className="tk-empty">正在读取本期和上期数据…</div>:!hasData?<div className="tk-empty">
-        {shop.name} 在 {period} 暂无 {channel} 商品数据，未计为零。
+        {shop.name} 在 {period} 暂无 {channel} 商品数据，未计为零。{dailyShortcut}
         {toko&&<button onClick={()=>{setToko(false);setSort("skuOrders");resetList()}}>看 TikTok</button>}
       </div>:<>
       <div className="tk-caption">
         <strong>{channel} · {now.items.filter(r=>r.listing).length} 条商品链接</strong>
         {meta.access&&<span>{caption(shop)}</span>}
-        <span>{weekly?(now.native?"平台原始周报":"按日汇总 · 已采 "+now.covered+"/7 天"):"平台原始日报"}</span>
+        <span>{weekly?(now.native?"平台原始周报 · 仅显示完整周":"按日汇总 · 已采 "+now.covered+"/7 天"):"平台原始日报 · 仅统计当地已结束的日期"}</span>
+        {dailyShortcut}
         <span>对比 {last}{!prev.covered?"（暂无数据）":!prev.complete?"（数据不全）":""}</span>
         {now.updated&&<span>采集于 {new Date(now.updated).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false})} 北京时间</span>}
-        <a href={"#shop-daily?"+new URLSearchParams({shopKey:selected,platform:"tiktok",day:end})}>查看店铺日报 ↗</a>
+        <a href={"#shop-daily?"+new URLSearchParams({shopKey:selected,platform:"tiktok",day:end})}>查看店铺日报{weekly?" "+end.slice(5).replace("-","/"):""} ↗</a>
       </div>
       {(ready.warning||!now.native||notices.length>0||!now.complete)&&<div className="tk-note">
         {ready.warning} {!now.native&&"按日累计无法跨天去重，周去重指标和对应比率留空。 "}
@@ -235,6 +273,10 @@ export default function TikTokProducts({shopKey,day}:{shopKey:string;day:string}
       <div className="tk-panel">
         <div className="tk-options">
           <div className="tk-switch">{["链接","产品","品类"].map(s=><button key={s} aria-pressed={mode===s} onClick={()=>{setMode(s);resetList()}}>按{s}</button>)}</div>
+          {mode==="链接"&&<div className="tk-switch tk-photo-mode" role="group" aria-label="商品图片来源">
+            <button aria-pressed={!showSku} onClick={()=>setShowSku(false)}>链接原图</button>
+            <button aria-pressed={showSku} onClick={()=>setShowSku(true)}>仓库 SKU 图</button>
+          </div>}
           <label className="tk-search"><Search size={15}/><input type="search" value={q} onChange={e=>setQ(e.target.value)} placeholder={byCategory?"品类、商品 ID":"商品 ID、名称、SKU"} aria-label="搜索商品"/></label>
           <select aria-label="品类" value={cat} onChange={e=>setCat(e.target.value)}><option value="">全部品类</option>{categories.map(c=><option key={c}>{c}</option>)}</select>
           <small>{byCategory?"点击品类可查看对应链接。":bySku?"只合并单一 SKU 的链接。多规格和未匹配的链接各计一次。":"点击表头排序，商品图可放大。"} 上方汇总为整店 {channel} 数据。</small>
@@ -250,7 +292,7 @@ export default function TikTokProducts({shopKey,day}:{shopKey:string;day:string}
             </th>)}</tr></thead>
             <tbody>{rows.map(r=><tr key={r.key}>
               <td><div className="tk-item">
-                {!byCategory&&<div className="tk-images">{r.products.length?r.products.map(p=><Thumb key={p.sku+"|"+p.image} product={p} open={setPhoto}/>):<span className="tk-placeholder"><ImageIcon size={18}/></span>}</div>}
+                {!byCategory&&<ItemPhotos key={tag+channel} row={r} showSku={bySku||showSku} open={setPhoto}/>}
                 <div>{byCategory?<button onClick={()=>{resetList();setCat(r.category);setMode("链接")}}>{r.category} ↗</button>:<strong title={r.title}>{bySku&&r.key.startsWith("sku:")?r.products[0].name:r.title||"商品标题待补"}</strong>}
                 {r.ids.length===1?<small>{r.ids[0]}</small>:<details><summary>两期共 {r.ids.length} 条链接</summary>{r.ids.map(id=><small key={id}>{id}</small>)}</details>}
                 {r.products.length>0&&<small className="tk-skus">{r.products.map(p=>p.sku).join(" / ")} · {r.category}</small>}
@@ -270,17 +312,14 @@ export default function TikTokProducts({shopKey,day}:{shopKey:string;day:string}
           </table>
           {!rows.length&&<div className="tk-empty">没有符合当前条件的商品。<button onClick={resetList}>清除筛选</button></div>}
         </div>
-        <div className="tk-foot">显示 {rows.length} 行 · 每格上方为本期，下方为上期。— 表示缺项或不适用。商品 ID 按店铺区分，图片来自妙手 SKU 对应的中台商品。</div>
+        <div className="tk-foot">显示 {rows.length} 行 · 每格上方为本期，下方为上期。— 表示缺项或不适用。{mode==="链接"&&!showSku&&"链接原图取自该渠道最近采集的商品主图。原图不可用时，仓库图会标注「SKU 图」。"}</div>
         <details className="tk-info"><summary>统计口径和数据来源</summary>
           <p>周报按店铺当地时间周一至周日统计。商品指标按链接相加，同一人看过多个链接会分别计算。店铺去重订单请看店铺日报。商品数据保留平台口径，未按视频成交或测评订单估减。</p>
           {!toko&&<p>点击率 = 去重点击 ÷ 去重曝光。成交转化率 = SKU 订单 ÷ 去重点击。商品 ROI = 商品总成交额 ÷ 商品广告费。广告 ROAS = 广告归因成交额 ÷ 广告费。汇总比率用合计值重算，分母为零时留空。人民币按中台对应数据期末汇率换算，按日汇总时逐日换算。成交来源和退款按本币展示。</p>}
-          <p>单个 SKU 可以对应多条链接。商品图仅使用该店铺在妙手有记录且当前账号可查看的商品。组合装无法确定各款占比时整条链接单列，未匹配的商品保留原始标题和 ID。</p>
+          <p>单个 SKU 可以对应多条链接。仓库 SKU 图仅使用该店铺在妙手有记录且当前账号可查看的中台商品。组合装无法确定各款占比时整条链接单列，未匹配的商品保留原始标题和 ID。</p>
         </details>
       </div>
     </>}
-    {photo&&<div className="tk-lightbox" role="dialog" aria-modal="true" aria-label="商品大图" onClick={()=>setPhoto(undefined)}>
-      <figure onClick={e=>e.stopPropagation()}><button autoFocus aria-label="关闭大图" onClick={()=>setPhoto(undefined)}><X size={20}/></button>
-      <img alt={photo.name} src={photo.image} referrerPolicy="no-referrer"/><figcaption>{photo.name} · {photo.sku}</figcaption></figure>
-    </div>}
+    {photo&&<PhotoViewer viewer={photo} close={()=>setPhoto(undefined)}/>}
   </section>;
 }

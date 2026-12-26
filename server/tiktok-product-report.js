@@ -1,5 +1,41 @@
 import { buildRateLookup, marketRateToCny } from "./shop-daily-report.js";
 
+// Only allow seller product CDNs. Don't forward credentials, share links or
+// arbitrary URLs to a signed-in viewer, even from a paired collector.
+function validCover(value) {
+  if(typeof value!=="string"||value.length>2048||!/^https:\/\/[^\s\\]+$/.test(value))return false;
+  try {
+    const u=new URL(value);
+    return u.href===value&&!u.username&&!u.password&&!u.port&&!u.hash&&u.pathname!=="/"&&
+      /\.(?:ibyteimg\.com|tiktokcdn(?:-us|-eu)?\.com|byteimg\.com|tokopedia\.net)$/i.test(u.hostname)&&
+      ![...u.searchParams.keys()].some(k=>/token|session|cookie|authorization|password|seller_id/i.test(k));
+  }catch{return false}
+}
+
+export function listingImages(photos,periods) {
+  if(!photos)return [];
+  const images=new Map();
+  for(const {data} of periods){
+    for(const [channel,rows] of [["tiktok",data.rows],["tokopedia",data.channels?.products]]){
+      for(const {id} of rows||[]){
+        const url=photos[channel]?.[id],key=channel+":"+id;
+        if(!images.has(key)&&validCover(url))images.set(key,{channel,id,url});
+      }
+    }
+  }
+  return [...images.values()];
+}
+
+export async function saveListingImages(client,shopKey,collectedAt,images) {
+  if(!images?.length)return;
+  await client.query(
+    "INSERT INTO tiktok_listing_images AS i(shop_key,channel,product_id,image_url,collected_at) "+
+    "SELECT $1,p.channel,p.id,p.url,$2 FROM jsonb_to_recordset($3::jsonb) p(channel text,id text,url text) "+
+    "ON CONFLICT(shop_key,channel,product_id) DO UPDATE SET image_url=excluded.image_url,collected_at=excluded.collected_at "+
+    "WHERE i.collected_at<excluded.collected_at",
+    [shopKey,collectedAt,JSON.stringify(images)]);
+}
+
 // Keep marketplace IDs as strings. A rounded JS number can point to a different link.
 export function packageLinks(payload) {
   const data=payload?.data ?? payload;
@@ -71,6 +107,23 @@ export async function readProductReport(pool,{key,start,end},permissions,exchang
       ...(permissions.cost?{adFx:marketRateToCny(lookup,p.adCurrency,end_day)||null}:{})};
   });
   const ids=[...new Set(periods.flatMap(p=>[...p.rows,...p.adOnly,...(p.channels?.products||[])].map(r=>r.id)))];
+  // Reuse current covers on historical reports only for the same authorized
+  // shop, channel and exact ID. The SKU catalog has its own permission below.
+  if(ids.length){
+    try{
+      const images=await pool.query("SELECT channel,product_id AS id,image_url AS url FROM tiktok_listing_images "+
+        "WHERE shop_key=$1 AND product_id=ANY($2::text[])",[key,ids]);
+      const covers=new Map(images.rows.filter(r=>validCover(r.url)).map(r=>[r.channel+":"+r.id,r.url]));
+      for(const p of periods){
+        for(const [channel,list] of [["tiktok",p.rows],["tiktok",p.adOnly],["tokopedia",p.channels?.products]]){
+          for(const row of list||[]){
+            const image=covers.get(channel+":"+row.id);
+            if(image)row.listingImage=image;
+          }
+        }
+      }
+    }catch{console.warn("[tiktok-products] 链接原图暂不可用")}
+  }
   let products={},mappingUnavailable=false;
   if(ids.length && visibleCatalog) {
     try {

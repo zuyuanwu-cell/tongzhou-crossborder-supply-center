@@ -60,6 +60,21 @@ const period=start=>({start,end:start,currency:"IDR",rows:[row],adOnly:[],costTo
 const report={version:1,site,shopId,storeId,collectedAt:new Date(context.now).toISOString(),hits:proof.hits,sample:proof.sample,periods:[period("2026-12-20"),period("2026-12-19")]};
 const clone=o=>JSON.parse(JSON.stringify(o));
 const ready=(r=report,p=proof)=>prepareReview({proof:p,report:r},context);
+test("only covers from that channel's validated listing IDs survive, separate from sales facts",()=>{
+ const url="https://p16-oec-sg.ibyteimg.com/tos/goods.jpg?x-signature=test";
+ const r=clone(report);
+ r.listingImages={tiktok:{[id]:url,"1734000000000000001":url},tokopedia:{[id]:url+"&toko=1"}};
+ const result=ready(r);
+ assert.deepEqual(result.images,[{channel:"tiktok",id,url},{channel:"tokopedia",id,url:url+"&toko=1"}]);
+ assert.deepEqual(result.periods,ready().periods);
+ assert.deepEqual(ready({...r,version:2,kind:"daily-backfill"}).images,result.images);
+ for(const value of [null,"javascript:bad","https://p.tiktokcdn.com.evil.test/x","https://entry:p@p.tiktokcdn.com/x",
+   "http://p.tiktokcdn.com/x",url+"&sessionid=y",url+"a".repeat(2048)]){
+   assert.deepEqual(ready({...r,listingImages:{tiktok:{[id]:value}}}).images,[]);
+ }
+ for(const p of r.periods)p.channels=null;
+ assert.deepEqual(ready(r).images,[{channel:"tiktok",id,url}]);
+});
 test("store proof and dates must match. Period totals come from channel reports",()=>{
  const x=ready().periods[0];assert.equal(x.summary.links,1);assert.equal(x.data.channels.total.orders,2);assert.deepEqual(x.data.issues,[]);
  assert.throws(()=>ready(report,{...proof,hits:5}));assert.throws(()=>ready({...report,site:"MY"}));

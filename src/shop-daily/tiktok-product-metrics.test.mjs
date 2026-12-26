@@ -4,7 +4,21 @@ import fs from "node:fs";
 import ts from "typescript";
 const src=fs.readFileSync(new URL("./tiktok-products.ts",import.meta.url),"utf8");
 const js=ts.transpileModule(src,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
-const {summarize,metric,compare,csvCell,weekEnd,shopChoices,chooseReportShop,allShops}=await import("data:text/javascript;base64,"+Buffer.from(js).toString("base64"));
+const {summarize,metric,compare,csvCell,weekEnd,reportDates,latestDaily,shopChoices,chooseReportShop,allShops}=await import("data:text/javascript;base64,"+Buffer.from(js).toString("base64"));
+test("周六只展示上个完整周，最新日报按店铺、渠道和当地日期选择",()=>{
+ const asOf=Date.parse("2026-12-26T11:27:00Z");
+ const dates=reportDates("ID",asOf);
+ assert.deepEqual(dates,{yesterday:"2026-12-25",lastSunday:"2026-12-20"});
+ const daily=(key,n,toko)=>({key,start:"2026-12-"+n,end:"2026-12-"+n,summary:{toko,tt:10}});
+ const periods=[daily("A",25,null),daily("A",24,0),daily("B",25,15),daily("A",26,14),
+  {...daily("C",20,20),start:"2026-12-14"}];
+ assert.equal(latestDaily(periods,"A",true,dates.yesterday),"2026-12-24");
+ assert.equal(latestDaily(periods,"A",false,dates.yesterday),"2026-12-25");
+ assert.equal(latestDaily(periods,"C",true,dates.yesterday),"");
+ const midnight=Date.parse("2026-12-27T16:30:00Z");
+ assert.equal(reportDates("MY",midnight).lastSunday,"2026-12-27");
+ assert.equal(reportDates("VN",midnight).lastSunday,"2026-12-20");
+});
 test("按组织和授权交叉筛选，跨组共管不重复，清除无效的下级筛选",()=>{
   const shops=["a","b","c","d","e"].map((key,i)=>({key,site:i===0||i===4?"ID":"MY"}));
   const menu={shops,access:{groups:[{id:"1",label:"一组"},{id:"2",label:"二组"},{id:"3",label:"空组"}],
@@ -37,6 +51,17 @@ const week={start:"2026-12-14",end:"2026-12-20",rows:[a,b],adOnly:[{id:"17363993
   adCurrency:"USD",currency:"IDR",fx:.01,adFx:2,costTotal:4,costSum:3,gap:1,issues:[],
   channels:{products:[{id:a.id,gmv:300,orders:2,views:9,impressions:500}]}};
 const now=summarize({periods:[week]},false,7);
+test("原图跟随链接、渠道及仅上期行，按 SKU 汇总不会误用某个链接的图",()=>{
+ const period={...week,rows:[{...a,listingImage:"a"},{...b,listingImage:"b"}],channels:{products:[{...a,listingImage:"toko"}]}};
+ const all=summarize({periods:[period]},false,7),empty=summarize({periods:[]},false,7);
+ const toko=summarize({periods:[period]},true,7);
+ assert.equal(compare(toko,empty,{},false,true)[0].listingImage,"toko");
+ assert.equal(compare(empty,all,{},false,false)[1].listingImage,"b");
+ const sku={sku:"A",image:"sku-cover"},catalog={[a.id]:[sku],[b.id]:[sku]};
+ assert.equal(compare(all,empty,catalog,false,false)[0].listingImage,"a");
+ const merged=compare(all,empty,catalog,true,false)[0];
+ assert.equal(merged.listingImage,undefined);assert.equal(merged.products[0].image,"sku-cover");
+});
 test("native week: recompute ratios, include unlinked spend once, exclude the account gap and ad revenue",()=>{
  assert.equal(weekEnd("2026-12-14"),week.end);assert.equal(weekEnd(week.end),week.end);
  assert.equal(now.totals.skuOrders,12);assert.equal(now.totals.gmv,1500);

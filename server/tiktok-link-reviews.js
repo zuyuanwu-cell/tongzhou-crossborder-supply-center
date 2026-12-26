@@ -1,7 +1,7 @@
 import pg from "pg";
 import {createHash} from "node:crypto";
 import {shopDailyPermissions} from "./shop-daily-access.js";
-import {readProductReport,rememberLinks} from "./tiktok-product-report.js";
+import {listingImages,readProductReport,rememberLinks,saveListingImages} from "./tiktok-product-report.js";
 import {readDailyFacts} from "./tiktok-daily-join.js";
 import { checkTikTokReviewProof } from "./tiktok-order-proof.js";
 const codes={ID:"IDR",VN:"VND",MY:"MYR"};
@@ -105,7 +105,7 @@ export function prepareReview(input,ctx){
       Object.assign(result.summary,{hits:proof.hits,sample:proof.sample});
       return result;
     });
-    return {proof,collectedAt:new Date(collected).toISOString(),periods,insertOnly:true};
+    return {proof,collectedAt:new Date(collected).toISOString(),periods,insertOnly:true,images:listingImages(r.listingImages,periods)};
   }
   const windows=[[start,end],[shift(start,-n),shift(end,-n)]];
   if(n>1)for(let i=0;i<n;i++)windows.push([shift(start,i),shift(start,i)]);
@@ -116,7 +116,7 @@ export function prepareReview(input,ctx){
     return result;
   });
   check(periods[0].summary.links>0,"本期没有商品");
-  return {proof,collectedAt:new Date(collected).toISOString(),periods};
+  return {proof,collectedAt:new Date(collected).toISOString(),periods,images:listingImages(r.listingImages,periods)};
 }
 
 export function projectReview(data,permissions){
@@ -141,7 +141,7 @@ export function createReviewStore(url){
     statement_timeout:18000,idleTimeoutMillis:20000}):null;
   pool?.on("error",()=>console.warn("[tiktok-review] 连接已中断，将在下次访问重连"));
   function db(){if(!pool)err("商品核对数据库未启用",503);return pool}
-  async function save({proof:p,periods,collectedAt,insertOnly=false}){
+  async function save({proof:p,periods,collectedAt,insertOnly=false,images}){
     const client=await db().connect();
     try{
       await client.query("BEGIN");
@@ -160,6 +160,15 @@ export function createReviewStore(url){
         [p.shopKey,collectedAt,p.nodeId,JSON.stringify(periods),insertOnly]);
       const receipt=await client.query("SELECT (summary->>'links')::int AS links,collected_at FROM tiktok_review_periods WHERE shop_key=$1 AND day_from=$2 AND day_to=$3",[p.shopKey,periods[0].start,periods[0].end]);
       check(receipt.rowCount===1);
+      if(images?.length){
+        // A missing migration or a photo-only failure must not lose sales data.
+        await client.query("SAVEPOINT covers");
+        try{await saveListingImages(client,p.shopKey,collectedAt,images)}
+        catch{
+          await client.query("ROLLBACK TO SAVEPOINT covers");
+          console.warn("[tiktok-products] 链接原图保存失败，已保留商品报表");
+        }
+      }
       await client.query("COMMIT");
       return {written:saved.rowCount,retained:periods.length-saved.rowCount,links:receipt.rows[0].links,collectedAt:receipt.rows[0].collected_at};
     }catch(e){await client.query("ROLLBACK").catch(()=>{});throw e}finally{client.release()}
