@@ -9,6 +9,9 @@ const rpc = (token, method, params = {}, status = 200) =>
 try {
   startServer();
   await waitForServer();
+  const denied = await account("nomcpuser", ["product_view"]);
+  await call(denied.token, "/api/agent-keys", "GET", undefined, 401);
+  await call(denied.token, "/api/agent-keys", "POST", { name: "denied" }, 401);
   const { token } = await account("mcpuser", ["api_access"]);
   const { apiKey, key } = await call(
     token,

@@ -192,7 +192,7 @@ async function main() {
 
 
   const password = "Synthetic-MCP-account-password123";
-  await request("/api/users", { token, method: "POST", expectedStatus: 202,
+  await request("/api/users", { token, method: "POST", expectedStatus: 201,
     body: JSON.stringify({ username: "mcp-distributor", password, displayName: "MCP distributor", role: "distributor" }) });
   const userLogin = await request("/api/login", { method: "POST", body: JSON.stringify({ username: "mcp-distributor", password }) });
   const nonAdminKeys = await request("/api/agent-keys", { token: userLogin.token });
