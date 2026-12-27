@@ -11,6 +11,7 @@ import {
   type CollectorQualityPayload,
   type QualityCell,
   type QualityField,
+  type QualityManualItem,
   type QualityRow,
   type QualityStatus,
 } from "../api";
@@ -73,6 +74,15 @@ export function DataQuality({ canEdit = true }: { canEdit?: boolean }) {
   const [notice, setNotice] = React.useState("");
   const [busy, setBusy] = React.useState("");
   const [filter, setFilter] = React.useState<"attention" | "all">("all");
+  const [manualTitle, setManualTitle] = React.useState<string | null>(null);
+  const groups = React.useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of data?.manual || []) counts.set(item.title, (counts.get(item.title) || 0) + 1);
+    return [...counts].sort((a, b) => b[1] - a[1]);
+  }, [data?.manual]);
+  React.useEffect(() => {
+    if (!data?.manual.length) setManualTitle(null);
+  }, [data?.manual.length]);
   const [selected, setSelected] = React.useState<Selected | null>(null);
   const pendingManualCycle = React.useRef("");
   const loadSequence = React.useRef(0);
@@ -161,7 +171,11 @@ export function DataQuality({ canEdit = true }: { canEdit?: boolean }) {
         <div className="dq-card ok"><strong>{count((yesterday.ok || 0) + (yesterday.warning || 0))}</strong><span>昨天 已采集</span><small>未核对或有提示</small></div>
         <div className="dq-card pending"><strong>{count((yesterday.pending || 0) + (yesterday.refresh || 0))}</strong><span>自动处理中</span><small>等出数 / 旧口径补采</small></div>
         <div className={`dq-card ${needFix ? "bad" : ""}`}><strong>{count(needFix)}</strong><span>昨天 缺失/有误</span><small>{latestTotal ? `共 ${latestTotal} 个店铺` : "—"}</small></div>
-        <div className={`dq-card ${data?.manual.length ? "bad" : "verified"}`}><strong>{count(data?.manual.length || 0)}</strong><span>需要人工处理</span><small>其余由系统自动补采</small></div>
+        <button type="button" className={`dq-card dq-queue-card ${data?.manual.length ? "bad" : "verified"}`}
+          disabled={!data?.manual.length} aria-haspopup="dialog" onClick={() => setManualTitle("")}>
+          <strong>{count(data?.manual.length || 0)}</strong><span>需要人工处理</span>
+          <small>{groups.length ? `${groups.length} 类问题 · 查看明细 →` : hasSnapshot ? "暂无待处理事项" : "等待巡检结果"}</small>
+        </button>
       </div>
 
       <div className="dq-toolbar">
@@ -187,22 +201,17 @@ export function DataQuality({ canEdit = true }: { canEdit?: boolean }) {
       {notice ? <div className="cc-notice"><CheckCircle2 size={15} />{notice}<button type="button" onClick={() => setNotice("")}><X size={13} /></button></div> : null}
 
       {data?.manual.length ? (
-        <section className="dq-manual">
-          <h5><Wrench size={15} />需要人工处理（{data.manual.length}）</h5>
-          <ul>
-            {data.manual.map((item, index) => (
-              <li key={`${item.code}-${index}`}>
-                <div className="dq-manual-title">
-                  <b>{item.title}</b>
-                  <span>{[item.shopName || item.storeName, item.nodeName].filter(Boolean).join(" · ")}{item.dates.length ? ` · ${item.dates.map(shortDate).join("、")}` : ""}</span>
-                </div>
-                <p>{item.action}</p>
-                {item.message ? <small className="cc-muted">{item.message}</small> : null}
-              </li>
-            ))}
-          </ul>
+        <section className="dq-queue-strip" aria-label="人工处理摘要">
+          <Wrench size={15} />
+          {groups.slice(0, 3).map(([title, count]) => (
+            <button key={title} type="button" aria-haspopup="dialog" onClick={() => setManualTitle(title)}>
+              <span title={title}>{title}</span><b>{count}</b>
+            </button>
+          ))}
+          <button type="button" aria-haspopup="dialog" onClick={() => setManualTitle("")}>全部 {data.manual.length} 项 →</button>
+          {manualTitle !== null && <ManualDrawer items={data.manual} groups={groups} initialTitle={manualTitle} onClose={() => setManualTitle(null)} />}
         </section>
-      ) : data && !loading ? (
+      ) : hasSnapshot && !loading ? (
         <div className="dq-allgood"><CheckCircle2 size={16} />没有需要人工处理的事项，缺失和异常的数据会自动补采。</div>
       ) : null}
 
@@ -263,6 +272,64 @@ export function DataQuality({ canEdit = true }: { canEdit?: boolean }) {
 
       {selected ? <EvidenceDrawer selected={selected} canEdit={canEdit} onClose={() => setSelected(null)} onRecollected={(message) => { setNotice(message); load(); }} /> : null}
     </div>
+  );
+}
+
+function ManualDrawer({ items, groups, initialTitle, onClose }: {
+  items: QualityManualItem[];
+  groups: [string, number][];
+  initialTitle: string;
+  onClose: () => void;
+}) {
+  const dialog = React.useRef<HTMLDialogElement>(null);
+  const [title, setTitle] = React.useState(initialTitle);
+  const [query, setQuery] = React.useState("");
+  const current = groups.some(([name]) => name === title) ? title : "";
+  const keyword = query.trim().toLowerCase();
+  const matches = items.filter(item =>
+    (!current || item.title === current) &&
+    (!keyword || [item.shopName, item.storeName, item.nodeName, item.title, item.message, item.action, item.code]
+      .join(" ").toLowerCase().includes(keyword))
+  );
+
+  React.useEffect(() => {
+    const el = dialog.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
+
+  return (
+    <dialog ref={dialog} className="dq-queue" aria-labelledby="dq-queue-title"
+      onCancel={onClose} onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
+      <header>
+        <div>
+          <h4 id="dq-queue-title">需要人工处理 <small>{matches.length} / {items.length} 项</small></h4>
+          <button type="button" className="cc-btn" aria-label="关闭人工处理面板" onClick={onClose}><X size={16} /></button>
+        </div>
+        <select value={current} aria-label="问题类型" onChange={event => setTitle(event.target.value)}>
+          <option value="">全部问题（{items.length}）</option>
+          {groups.map(([name, count]) => <option value={name} key={name}>{name}（{count}）</option>)}
+        </select>
+        <input type="search" value={query} aria-label="搜索人工事项" placeholder="搜索店铺、节点或报错内容" onChange={event => setQuery(event.target.value)} />
+      </header>
+      <ul key={JSON.stringify([current, keyword])}>
+        {matches.map((item, index) => (
+          <li key={JSON.stringify([item.code, item.shopKey, item.storeName, item.nodeName, index])}>
+            <strong>{[item.shopName, item.storeName, item.nodeName].filter((name, i, all) => name && all.indexOf(name) === i).join(" · ") || item.shopKey || item.title}</strong>
+            <b>{item.title}</b>
+            <p>{item.action}</p>
+            {item.dates.length || item.message ? (
+              <details>
+                <summary>{[item.dates.length ? '涉及 ' + item.dates.length + ' 天' : '', item.message && '报错原文'].filter(Boolean).join(' · ')}</summary>
+                {item.dates.length ? <p>{item.dates.map(shortDate).join("、")}</p> : null}
+                {item.message && <p>{item.message}</p>}
+              </details>
+            ) : null}
+          </li>
+        ))}
+        {!matches.length && <li>没有匹配的事项。<button type="button" className="cc-btn" onClick={() => { setTitle(""); setQuery(""); }}>清除筛选</button></li>}
+      </ul>
+    </dialog>
   );
 }
 

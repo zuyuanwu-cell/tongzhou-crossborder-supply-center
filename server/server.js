@@ -86,6 +86,7 @@ import { buildWmsPushTask, buildWmsWarehouseOptions, normalizeWmsPushStore, publ
 import { authenticateLocalUser, createLocalUser, createSessionToken, jdyUserRecordData, jdyUserStatusData, normalizeRole, normalizeStoredUser, normalizeUiLocale, publicUser, userPermissionConfiguration, verifySessionToken } from "./user-auth.js";
 import { hasPermission, isWithinDataScope, normalizeDataScopes, projectCatalogProduct, projectProductBase, sanitizePermissionUpdate } from "./access-control.js";
 import { BUILTIN_ROLE_IDS, createUserRole, deleteUserRole, normalizeUserRoles, projectUserRoles, resolveUserRole, updateUserRole } from "./user-roles.js";
+import { handleMcp, mcpResources } from "./agent-mcp.js";
 import { createAgentIndexLayer } from "./agent-index.js";
 import { AGENT_API_KEY_SCOPES, createAgentApiKeyStore, MAX_ACTIVE_KEYS_PER_USER, MCP_READ_SCOPE, WAREHOUSE_LIABILITY_SETTLEMENT_SCOPE } from "./agent-api-keys.js";
 import { createOpenCenterMcp, MCP_PATH } from "./open-center-mcp.js";
@@ -11084,7 +11085,22 @@ async function handleRequest(req, res) {
     if (await hermesToolGateway(req, res, url)) return;
 
     if (url.pathname === MCP_PATH) {
-      await openCenterMcp(req, res);
+      // Dedicated administrator keys retain their existing audited tool set.
+      // Agent keys can only read the same scoped resources as the REST index.
+      const key = req.method === "POST" && req.headers.origin === undefined &&
+        /^Bearer\s+\S+$/i.test(req.headers.authorization || "") &&
+        agentApiKeyStore.authenticate(bearerToken(req));
+      if (key && key.scopes.length === 1 && key.scopes[0] === MCP_READ_SCOPE) {
+        await openCenterMcp(req, res);
+      } else {
+        await handleMcp(req, res, {
+          index: agentIndexLayer, parseRequestBody, sendJson,
+          authorize(request) {
+            const auth = getAgentAuth(request);
+            return auth.credentialType === "agent_api_key" && hasPermission(auth, "api_access") ? auth : null;
+          },
+        });
+      }
       return;
     }
     // The general Hermes handler deliberately owns every /api/hermes/* path and
@@ -11632,6 +11648,7 @@ async function handleRequest(req, res) {
           ...(auth.role === "admin" ? [MCP_READ_SCOPE] : []),
         ],
         maxActiveKeys: auth.role === "admin" ? null : MAX_ACTIVE_KEYS_PER_USER,
+        mcpResources: mcpResources(agentIndexLayer, auth),
         keys: agentApiKeyStore.listForUser(auth.user.id),
       });
       return;

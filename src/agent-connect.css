@@ -1,0 +1,194 @@
+.tz-tabs,
+.tz-connect header,
+.tz-connect header span,
+.tz-resources span,
+.tz-clients,
+.tz-clients button,
+.tz-actions,
+.tz-url,
+.tz-url button,
+.tz-connect .tz-manage,
+.tz-connect .tz-key {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tz-tabs {
+  border-bottom: 1px solid var(--line);
+}
+.tz-tabs button,
+.tz-connect :is(.tz-key, .tz-manage, .tz-clients button, .tz-url button) {
+  background: none;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+.tz-tabs button {
+  padding: 12px 18px;
+  border-bottom: 3px solid transparent;
+  color: var(--muted);
+  font-weight: 600;
+}
+.tz-tabs button[aria-pressed="true"] {
+  border-color: var(--orange);
+  color: var(--text);
+}
+.agent-api-page .tz-connect {
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr);
+  padding: 0;
+  overflow: hidden;
+  font-size: 14px;
+  --accent: color-mix(in srgb, var(--orange) 76%, var(--text));
+  --tint: color-mix(in srgb, var(--orange) 8%, transparent);
+}
+.tz-connect aside {
+  padding: 22px 16px;
+  border-right: 1px solid var(--line);
+}
+.tz-connect aside .sync-button {
+  width: 100%;
+  justify-content: center;
+}
+.tz-connect h4,
+.tz-connect small,
+.tz-connect p {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.7;
+}
+.tz-connect small {
+  display: block;
+  font-size: 12px;
+}
+.tz-connect h4 {
+  margin: 24px 8px 10px;
+}
+.tz-connect .tz-key {
+  padding: 12px;
+  width: 100%;
+  border-radius: 9px;
+  text-align: left;
+}
+.tz-connect .tz-key span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tz-connect .tz-key[aria-pressed="true"],
+.tz-connect .tz-key:hover {
+  background: var(--tint);
+  color: var(--accent);
+}
+.tz-connect .tz-manage {
+  margin-top: 18px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.tz-connect article {
+  padding: 30px clamp(18px, 4vw, 70px);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  width: 100%;
+  max-width: 1120px;
+  margin: auto;
+}
+.tz-connect header,
+.tz-clients,
+.tz-actions,
+.tz-url {
+  flex-wrap: wrap;
+}
+.tz-connect header h2 {
+  font-size: 22px;
+  margin: 0 8px 0 0;
+}
+.tz-connect header span {
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--green) 12%, transparent);
+  padding: 5px 10px;
+  font-size: 12px;
+}
+.tz-connect header svg,
+.tz-resources svg {
+  color: var(--green);
+}
+.tz-connect h3 {
+  font-size: 16px;
+  margin: 24px 0 12px;
+}
+.tz-resources {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr));
+  gap: 14px;
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+  padding: 18px;
+  border-radius: 10px;
+}
+.tz-connect .tz-clients button {
+  border: 1px solid var(--line);
+  padding: 10px 13px;
+  border-radius: 8px;
+}
+.tz-connect .tz-clients button:is(:hover, [aria-pressed="true"]) {
+  border-color: var(--orange);
+  background: var(--tint);
+  color: var(--accent);
+}
+.tz-guide {
+  background: linear-gradient(115deg, var(--tint), color-mix(in srgb, var(--cyan) 7%, transparent));
+  padding: 20px;
+  border: 1px solid var(--line);
+  margin: 16px 0;
+  border-radius: 12px;
+}
+.tz-guide p {
+  margin: 8px 0 16px;
+}
+.tz-actions a {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tz-guide small {
+  margin-top: 12px;
+}
+.tz-connect summary {
+  cursor: pointer;
+  padding: 10px 0;
+}
+.tz-connect pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.tz-url {
+  margin: 14px 0;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.tz-connect .tz-url button {
+  color: var(--accent);
+}
+@media (max-width: 900px) {
+  .agent-api-page .tz-connect {
+    grid-template-columns: 100%;
+  }
+  .tz-connect aside {
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+    padding: 16px;
+  }
+  .tz-connect article {
+    padding: 18px;
+  }
+  .tz-tabs button {
+    font-size: 13px;
+    padding: 10px;
+  }
+  .tz-connect h4 {
+    margin: 12px 0 4px;
+  }
+}

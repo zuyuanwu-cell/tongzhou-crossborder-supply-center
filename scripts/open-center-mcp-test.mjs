@@ -118,7 +118,13 @@ async function main() {
   assert.ok(keyList.availableScopes.includes("mcp:read"));
   await rpc("", "tools/list", {}, 401);
   await rpc(token, "tools/list", {}, 401);
-  await rpc(createdKey.apiKey, "tools/list", {}, 401);
+  const scoped = await rpc(createdKey.apiKey, "tools/list", {});
+  assert.deepEqual(scoped.result.tools.map(tool => tool.name), ["tongzhou_search"]);
+  assert.equal(scoped.result.tools[0].annotations.readOnlyHint, true);
+  for (const name of ["list_business_resource_types", "search_business_resources", "get_business_resource", "get_overseas_warehouse_monthly_report"]) {
+    const denied = await rpc(createdKey.apiKey, "tools/call", { name, arguments: {} });
+    assert.equal(denied.error.code, -32602);
+  }
   await request("/api/agent-keys", {
     token, method: "POST", body: JSON.stringify({ scopes: ["mcp:read", "agent:read"] }), expectedStatus: 400,
   });

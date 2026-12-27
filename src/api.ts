@@ -512,6 +512,7 @@ export type AgentApiKey = {
 };
 
 export type AgentApiKeyPayload = {
+  mcpResources?: {type:string; label:string}[];
   ok: boolean;
   scope: string;
   availableScopes?: string[];
