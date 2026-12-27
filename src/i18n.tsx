@@ -12,6 +12,8 @@ export const localeOptions: Array<{ value: UiLocale; label: string; shortLabel: 
 
 const messages: Record<string, Translation> = {
   ...pageMessages,
+  "提交仓库工单": { en: "New warehouse ticket", id: "Buat tiket gudang" },
+  "提交售后单": { en: "New after-sales request", id: "Buat laporan purnajual" },
   "权限风险中心": { en: "Access risks", id: "Risiko akses" },
   "项目权限": { en: "Project access", id: "Akses proyek" },
   "权限查询": { en: "Access lookup", id: "Pencarian akses" },

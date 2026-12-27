@@ -393,7 +393,7 @@ export function AfterSalesCenter({
   currentUser: AuthUser;
   embedded?: boolean;
   initialTicketId?: string;
-  initialView?: "mine" | "warehouse" | "returns" | "";
+  initialView?: "create" | "mine" | "warehouse" | "returns" | "";
 }) {
   const canReport = hasPermission(currentUser, "after_sales_report");
   const canWarehouse = hasPermission(currentUser, "after_sales_warehouse");
@@ -618,6 +618,10 @@ export function AfterSalesCenter({
   }, [previewImage]);
 
   React.useEffect(() => {
+    if (initialView === "create" && canReport) {
+      setTab("report");
+      return;
+    }
     if (initialView === "returns" && canReturnQuery) {
       setTab("returns");
       return;

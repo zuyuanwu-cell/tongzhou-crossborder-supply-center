@@ -31,6 +31,8 @@ try {
     );
     tokens[role] = (await call("", "/api/login", "POST", { username, password })).token;
   }
+  tokens.onlyAfter = (await account("opsafter", ["after_sales_report"])).token;
+  tokens.onlyTicket = (await account("opsticket", ["warehouse_ticket_report"])).token;
   tokens.sales = (
     await account("opsdaily", ["performance_analysis", "performance_revenue", "product_view", "order_analysis"])
   ).token;

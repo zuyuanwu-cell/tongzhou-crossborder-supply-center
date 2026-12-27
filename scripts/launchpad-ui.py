@@ -5,7 +5,7 @@ base=fixture["baseUrl"]
 assert re.fullmatch(r"http://127\.0\.0\.1:\d+",base)
 with sync_playwright() as pw:
     browser=pw.chromium.launch(executable_path=shutil.which("chromium"))
-    for role,width in [("admin",1500),("warehouse",1280),("direct",1280),("distributor",390),("sales",1366)]:
+    for role,width in [("admin",1500),("warehouse",1280),("direct",1280),("distributor",390),("sales",1366),("onlyAfter",390),("onlyTicket",1366)]:
         page=browser.new_page(viewport={"width":width,"height":920})
         page.set_default_timeout(6500)
         errors=[]
@@ -21,6 +21,19 @@ with sync_playwright() as pw:
         print(role,page.locator(".lp-layout").inner_text()[:100],flush=True)
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+2")
         assert "读取失败" not in page.locator(".lp").inner_text()
+        expected_forms = {"admin":2,"direct":2,"onlyAfter":1,"onlyTicket":1}.get(role,0)
+        assert page.locator(".lp-forms a").count()==expected_forms
+        if role in ["onlyAfter","onlyTicket","direct"]:
+            for title,selector in [("提交售后单",".after-sales-form-flow"),("提交仓库工单",".wt-form-grid")]:
+                if (title=="提交售后单" and role=="onlyTicket") or (title=="提交仓库工单" and role=="onlyAfter"):
+                    continue
+                page.locator(".lp-forms").get_by_text(title,exact=True).click()
+                page.locator(selector).first.wait_for()
+                if role=="direct":
+                    page.reload()
+                    page.locator(selector).first.wait_for()
+                page.go_back()
+                page.locator(".lp-banner").wait_for()
         if width<600: page.locator(".lp-trigger").click()
         else: page.keyboard.press("Control+k")
         field=page.get_by_label("功能关键词")

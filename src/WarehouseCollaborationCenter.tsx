@@ -56,7 +56,7 @@ export function WarehouseCollaborationCenter({ currentUser }: { currentUser: Aut
 
   function changeModule(nextModule: "after_sales" | "tickets" | "qualification_coverage" | "settlement") {
     setDeepLink({ module: nextModule, ticketId: "", view: "", warehouseId: "", relatedOrderNumber: "", category: "", title: "", description: "" });
-    window.history.replaceState(null, "", `#after-sales?module=${nextModule}`);
+    window.location.hash = `#after-sales?module=${nextModule}`;
   }
 
   return <div className="warehouse-collaboration-page">
@@ -71,7 +71,7 @@ export function WarehouseCollaborationCenter({ currentUser }: { currentUser: Aut
       {canSettlement ? <button className={module === "settlement" ? "active" : ""} onClick={() => changeModule("settlement")}><WalletCards size={20} /><span><strong>费用核销</strong><small>责任费用导出、扣款与冲销</small></span></button> : null}
     </nav>
     <React.Suspense fallback={<div className="loading-screen"><LoaderCircle className="spinning" size={24} /><span>正在加载海外仓协同模块…</span></div>}>
-      {module === "after_sales" && canAfterSales ? <AfterSalesCenter currentUser={currentUser} embedded initialTicketId={deepLink.ticketId} initialView={deepLink.view === "create" ? "" : deepLink.view} /> : null}
+      {module === "after_sales" && canAfterSales ? <AfterSalesCenter currentUser={currentUser} embedded initialTicketId={deepLink.ticketId} initialView={deepLink.view} /> : null}
       {module === "tickets" && canTickets ? <WarehouseTicketCenter currentUser={currentUser} initialTicketId={deepLink.ticketId} initialView={deepLink.view === "returns" ? "" : deepLink.view} initialPrefill={{ warehouseId: deepLink.warehouseId, relatedOrderNumber: deepLink.relatedOrderNumber, category: deepLink.category, title: deepLink.title, description: deepLink.description }} /> : null}
       {module === "qualification_coverage" && canQualificationCoverage ? <WarehouseQualificationCoveragePage /> : null}
       {module === "settlement" && canSettlement ? <WarehouseLiabilitySettlement /> : null}

@@ -1,6 +1,8 @@
 import { useState, useRef, useEffect, type Dispatch, type SetStateAction } from "react";
 import {
   ArrowUpRight,
+  ClipboardPlus,
+  PackagePlus,
   Search,
   Star,
   Clock3,
@@ -14,6 +16,22 @@ import "./launchpad.css";
 import { useI18n } from "./i18n";
 type Entry = { hash: string; name: string; old: string; group: string; icon: LucideIcon };
 type Props = { user: AuthUser; items: Entry[] };
+const forms = [
+  {
+    hash: "#after-sales?module=after_sales&view=create",
+    permission: "after_sales_report",
+    name: "提交售后单",
+    old: "运营填报 补发 售后订单",
+    icon: ClipboardPlus,
+  },
+  {
+    hash: "#after-sales?module=tickets&view=create",
+    permission: "warehouse_ticket_report",
+    name: "提交仓库工单",
+    old: "催单 入库 库存异常",
+    icon: PackagePlus,
+  },
+];
 const aliases: Record<string, string> = {
   "#movement": "缺货 滞销 库存预警 断货",
   "#inventory": "同步",
@@ -46,6 +64,9 @@ export function destinations(base: Entry[], user: AuthUser) {
   };
   return base.flatMap((item) => [
     item,
+    ...(item.hash === "#after-sales"
+      ? forms.filter((form) => user.permissions.includes(form.permission)).map((form) => ({ ...item, ...form }))
+      : []),
     ...(tabs[item.hash] || [])
       .filter(([key]) => key !== "daily" || user.permissions.includes("performance_revenue"))
       .map(([key, name]) => ({ ...item, hash: item.hash + "?tab=" + key, name, old: name })),
@@ -372,6 +393,7 @@ export function Launchpad({ user, items, searchProduct }: Props & { searchProduc
   ];
   const preferredMode = read(user, "view")[0];
   const mode = modes.find((k) => k === preferredMode) || defaultView;
+  const actions = items.filter((i) => forms.some((form) => form.hash === i.hash));
   const preferred = profiles[mode].flatMap((h) => items.filter((i) => i.hash === h));
   const shortcuts = (preferred.length ? preferred : items.filter((i) => i.hash !== "#home")).slice(0, 6);
   const [sku, input] = useState("");
@@ -427,6 +449,17 @@ export function Launchpad({ user, items, searchProduct }: Props & { searchProduc
             <h3>
               <span>{mode}</span>常用入口
             </h3>
+            {actions.length > 0 && (
+              <div className="lp-forms">
+                {actions.map((action) => (
+                  <a key={action.hash} href={action.hash}>
+                    <action.icon size={20} />
+                    <strong>{action.name}</strong>
+                    <ArrowUpRight size={16} />
+                  </a>
+                ))}
+              </div>
+            )}
             {has("#products") && (
               <form
                 onSubmit={(e) => {
