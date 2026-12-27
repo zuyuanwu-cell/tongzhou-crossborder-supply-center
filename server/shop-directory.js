@@ -125,6 +125,7 @@ export function normalizeShopDirectorySettings(input = {}) {
     updatedAt: text(source.updatedAt),
     shopAliases: source.shopAliases && typeof source.shopAliases === "object" ? source.shopAliases : {},
     shopAssignments: assignments,
+    ...(source.shopCenter ? { shopCenter: source.shopCenter } : {}),
     shopMiaoshouBindings: bindings,
     projectGroups: [...new Set((Array.isArray(source.projectGroups) ? source.projectGroups : []).map(text).filter(Boolean))],
     projectGroupTeams: normalizeProjectGroupTeams(source.projectGroupTeams),
@@ -190,13 +191,14 @@ export function buildShopDirectory({ orders = [], orderProfiles = summarizeShopO
     const assignment = normalizedSettings.shopAssignments[profile.key] || null;
     const inferredProjectGroup = dominantValue(profile.projectGroupCounts);
     const projectGroup = text(assignment?.projectGroup) || inferredProjectGroup;
-    const alias = manualAlias || miaoshouAlias;
+    const standard = normalizedSettings.shopCenter?.profiles?.[profile.key]?.alias;
+    const alias = standard || manualAlias || miaoshouAlias;
     return {
       key: profile.key,
       rawName: profile.rawName,
       displayName: alias || platformShopName || profile.rawName,
       alias,
-      aliasSource: manualAlias ? "manual" : miaoshouAlias ? "miaoshou" : "wms",
+      aliasSource: standard ? "center" : manualAlias ? "manual" : miaoshouAlias ? "miaoshou" : "wms",
       platform: profile.platform,
       country: profile.country,
       warehouseIds: [...profile.warehouseIds],
@@ -309,7 +311,13 @@ export function inheritsShopAccess(shop, team, membership) {
 export function resolveShopScope({ user = {}, directory, canManageAll = false, accounts = [] } = {}) {
   const teams = normalizeProjectGroupTeams(directory?.projectGroupTeams);
   const knownAccountIds = new Set(accounts.map((account) => text(account.id).toLowerCase()).filter(Boolean));
-  const memberships = teams.map((team) => ({ team, membership: shopProjectGroupMembership(user, team, knownAccountIds) }))
+  // Legacy grants containing only a name are insufficient when two accounts share it.
+  const others = new Set(accounts.filter(a=>text(a.id)!==text(user.id)).flatMap(identityTokens));
+  const uniqueUser={...user};
+  for (const field of ["username","displayName"]) {
+    if (others.has(text(user[field]).toLowerCase())) uniqueUser[field]="";
+  }
+  const memberships = teams.map((team) => ({ team, membership: shopProjectGroupMembership(uniqueUser, team, knownAccountIds) }))
     .filter(({ membership }) => membership !== "none");
   const teamsOfUser = memberships.map(({ team }) => team.name);
 
@@ -330,7 +338,7 @@ export function resolveShopScope({ user = {}, directory, canManageAll = false, a
   let ownedShopCount = 0;
   let sharedShopCount = 0;
   for (const shop of Array.isArray(directory?.shops) ? directory.shops : []) {
-    const { owner, viewer } = directShopAccess(user, shop);
+    const { owner, viewer } = directShopAccess(uniqueUser, shop);
     if (owner) ownedShopCount += 1;
     if (viewer) sharedShopCount += 1;
     if (owner || viewer || memberships.some(({ team, membership }) => inheritsShopAccess(shop, team, membership))) visible.add(shop.key);

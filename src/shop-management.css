@@ -1,0 +1,60 @@
+.shop-center{display:grid;gap:16px;min-width:0;grid-template-columns:minmax(0,1fr);color:#193453;font-size:14px;padding-bottom:38px}
+.shop-center .sc-head,.sc-editor header,.sc-editor footer,.sc-cards button span,.sc-pages,.sc-filters,.sc-ops,.sc-head h2,.sc-help,.sc-editor .sc-accept{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.shop-center .sc-head,.sc-editor header,.sc-cards button span{justify-content:space-between}
+.shop-center .sc-head h2,.sc-editor h2{margin:0;font-size:22px;line-height:1.4;color:#143f78;overflow-wrap:anywhere}
+.shop-center .sc-head small,.sc-editor small,.sc-panel small,.sc-cards small{display:block;color:#607591;line-height:1.5;font-size:12px;margin-top:4px}
+.shop-center :is(.sc-head,.sc-cards,.sc-filters,.sc-grid,.sc-ops,.sc-pages,.sc-panel>nav,.sc-editor) button,.sc-editor button{font:inherit;color:#235183;border:1px solid #cfdeec;border-radius:8px;background:#fff;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:8px 13px;cursor:pointer;min-height:34px}
+.shop-center button:disabled{opacity:.5;cursor:default}
+.shop-center .sc-head .sc-primary,.shop-center .sc-editor .sc-primary{background:#1458a6;color:white;border-color:#1458a6}
+.shop-center .sc-cards{display:grid;gap:12px;grid-template-columns:repeat(4,minmax(0,1fr))}
+.shop-center .sc-cards button{padding:15px 18px;text-align:left;display:block;border-radius:12px;box-shadow:0 3px 10px #123e7306}
+.sc-cards span{font-weight:600;color:#38536f;font-size:13px}
+.sc-cards b{display:block;font-size:28px;line-height:1.15;margin:8px 0 3px;color:#114987;font-variant-numeric:tabular-nums}
+.sc-cards button:nth-child(3) b{color:#be5809}
+.sc-cards button:hover,.shop-center .sc-grid button:hover,.sc-ops button:hover{border-color:#478dd7;background:#eff6ff}
+.sc-panel{background:#fff;border:1px solid #dce6ef;border-radius:13px;padding:0 18px 16px;min-width:0}
+.sc-panel>nav{display:flex;border-bottom:1px solid #e0e8f1;gap:16px;overflow:auto;margin-bottom:15px}
+.shop-center .sc-panel>nav button{white-space:nowrap;border:0;border-radius:0;padding:15px 5px;color:#596c85;border-bottom:3px solid transparent;font-weight:600}
+.shop-center .sc-panel>nav button[aria-pressed=true]{border-color:#1361b4;color:#134e97}
+.sc-panel em{font-style:normal;font-size:11px;background:#fff0e1;color:#ab4507;padding:1px 6px;border-radius:8px}
+.sc-filters{margin:14px 0}
+.sc-filters small{margin-left:auto}
+.sc-filters label{position:relative;width:min(100%,325px)}
+.sc-filters label svg{position:absolute;left:11px;top:11px;color:#7891ab}
+.shop-center :is(.sc-filters,.sc-ops,.sc-editor) :is(input:not([type=checkbox]),select){font:inherit;color:#203f61;background:white;min-height:38px;min-width:0;max-width:100%;border:1px solid #ccdaea;border-radius:7px;padding:7px 10px}
+.shop-center .sc-filters label input:not([type=checkbox]){padding-left:35px;width:100%}
+.shop-center .sc-grid{overflow:auto;max-width:100%;max-height:65vh;border:1px solid #e1e9f3;border-radius:9px}
+.sc-grid table{width:100%;border-collapse:separate;border-spacing:0;font-size:13px;line-height:1.5;min-width:755px;table-layout:auto;text-align:left;color:#253e5b}
+.sc-grid :is(th,td){padding:12px 13px;border:0;border-bottom:1px solid #e6edf4;vertical-align:middle;max-width:300px;white-space:normal;overflow-wrap:anywhere;text-align:left}
+.sc-grid th{position:sticky;top:0;z-index:1;color:#50657e;background:#f1f6fc;font-size:12px;white-space:nowrap}
+.sc-grid td:first-child{min-width:175px}
+.sc-grid td:last-child{min-width:85px}
+.sc-grid tr:last-child td{border-bottom:0}
+.sc-grid tr:hover td{background:#f7faff}
+.shop-center .sc-grid .sc-name{border:none;background:none;min-height:0;text-align:left;padding:0;font-weight:650;color:#114e94;white-space:normal;overflow-wrap:anywhere;display:block;max-width:100%}
+.shop-center .sc-name:hover{text-decoration:underline}
+.sc-grid a{color:#125ba5;display:inline-block;margin:4px;font-size:12px}
+.sc-grid td.sc-empty{text-align:center;padding:54px 16px;color:#6c7e95}
+.sc-tag{display:inline-block;padding:3px 8px;white-space:nowrap;font-size:12px;line-height:1.45;border-radius:6px;background:#edf3fb;color:#456386}
+.sc-tag.bad,.sc-notice{background:#fff0ed;color:#ac3927}
+.sc-tag.warn{background:#fff4df;color:#9c5407}
+.sc-tag.good{background:#e0f6ef;color:#116951}
+.sc-pages{justify-content:flex-end;gap:11px;padding-top:13px;font-size:13px}
+.sc-help,.sc-context,.sc-notice{margin:10px 0;line-height:1.75;padding:10px 14px;font-size:13px;border-radius:7px;overflow-wrap:anywhere}
+.sc-help,.sc-context{background:#f0f6ff;color:#375a83}
+.sc-context strong{display:block;color:#114e94;font-size:16px}
+.sc-reviews{margin-bottom:20px}.sc-reviews summary,.sc-editor summary{cursor:pointer;font-weight:600;padding:10px 0;color:#225789}
+dialog.sc-editor{margin:auto;width:min(635px,94vw);max-height:90vh;overflow:auto;padding:22px;border:none;border-radius:16px;background:white;color:#233e5e;box-shadow:0 24px 84px #112c5a45;color-scheme:light}
+dialog.sc-editor::backdrop{background:#0b234b66}
+.sc-editor header>div{min-width:0;flex:1}
+.sc-editor header h2{font-size:19px}
+.sc-editor label{display:grid;gap:6px;margin:7px 0;font-size:13px;min-width:0;color:#40536a}
+.sc-editor .sc-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 14px}
+.sc-editor p{font-size:13px;line-height:1.7;color:#50657b}
+.sc-editor footer{justify-content:flex-end;border-top:1px solid #dbe3ed;padding-top:16px;margin-top:18px}
+.sc-editor .sc-ops select{flex:1}
+.sc-editor input[type=checkbox]{width:16px;height:16px}
+.sc-panel .shop-directory-panel{min-width:0;grid-template-columns:minmax(0,1fr)}
+.sc-panel .shop-directory-list{overflow:auto;max-height:65vh}
+@media(max-width:1120px){.shop-center .sc-cards{grid-template-columns:repeat(2,minmax(0,1fr))}.sc-panel{padding:0 12px 12px}.sc-panel>nav{gap:10px}.sc-panel .shop-directory-toolbar{display:flex;flex-wrap:wrap}}
+@media(max-width:640px){.shop-center{gap:10px}.shop-center .sc-cards{gap:8px}.shop-center .sc-cards button{padding:11px}.sc-cards b{font-size:23px}.sc-cards small{font-size:11px}.sc-editor .sc-fields{grid-template-columns:minmax(0,1fr)}.sc-filters label{width:100%}.sc-filters select{max-width:48%}.sc-editor header h2{font-size:16px}.sc-panel .shop-directory-row{min-width:740px}.sc-panel .shop-directory-summary{display:grid;gap:10px}}

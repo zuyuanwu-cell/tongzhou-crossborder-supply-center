@@ -259,6 +259,10 @@ try {
   assert.equal(secondRun.existingTracking, 1);
   assert.equal(calls.filter((call) => call.path === MIAOSHOU_PATHS.applyTrackingNo).length, 1);
 
+  const beforeMonitor = automation.shopDirectoryContext();
+  await Promise.all([automation.readShopStatus(),automation.readShopStatus()]);
+  assert.deepEqual(automation.shopDirectoryContext(),beforeMonitor,"授权巡检不能改动面单开关或原有店铺");
+  assert.ok(automation.monitorContext().shops.length>0);
   const recovered = await automation.syncShops();
   const recoveredShop = recovered.shops.find((shop) => shop.shopId === "SHOP-VN");
   assert.equal(recoveredShop?.connectionStatus, "active");

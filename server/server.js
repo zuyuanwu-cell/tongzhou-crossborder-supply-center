@@ -151,6 +151,7 @@ import { createMiaoshouReviewSync } from "./miaoshou-review-sync.js";
 import { createCollectorReleases } from "./collector-releases.js";
 import { createAnalyticsSummaryStore, SUMMARY_GROUPS } from "./analytics-summary-store.js";
 import { createExchangeRateSyncService } from "./exchange-rate-sync.js";
+import { buildCenter, changeCenter, ownerAt, recordTransfers } from "./shop-management.js";
 import { applyShopDirectoryProfile, buildShopDirectory, normalizeShopDirectorySettings, normalizeShopUrl, resolveShopScope, summarizeShopOrders } from "./shop-directory.js";
 import { changeUserShopAccess, describeUserShopAccess } from "./user-shop-access.js";
 import { containsQuestionMarkEncodingDamage, decodeShopDirectoryCsv, parseShopDirectoryCsv } from "./shop-directory-file.js";
@@ -418,6 +419,8 @@ const arrayContentVersionCache = new WeakMap();
 let lastSavedOrderContentVersion = "";
 let cachedOrderSyncJobs = loadJsonCache(orderSyncJobsCachePath) || { updatedAt: "", jobs: [] };
 let cachedOrderAnalysisSettings = normalizeOrderAnalysisSettings(loadJsonCache(orderAnalysisSettingsPath));
+const shopRegister = loadJsonCache(resolve(cacheDir,"shop-register.json"));
+let committedShopSettings = cachedOrderAnalysisSettings;
 let cachedOverseasInventoryReconciliation = loadJsonCache(overseasInventoryReconciliationCachePath) || { updatedAt: "", orders: [], warehouseStates: {}, claims: {} };
 let cachedStockupSync = loadJsonCache(stockupCachePath) || { syncedAt: "", orders: [], results: [] };
 let cachedStockupDecisions = loadJsonCache(stockupDecisionCachePath) || { updatedAt: "", decisions: {} };
@@ -1373,18 +1376,24 @@ function normalizeOrderAnalysisSettings(input = {}) {
   return normalizeShopDirectorySettings(input);
 }
 
-function saveOrderAnalysisSettings(settings = cachedOrderAnalysisSettings) {
-  const next = normalizeOrderAnalysisSettings({ ...settings, updatedAt: new Date().toISOString() });
+function saveOrderAnalysisSettings(settings = cachedOrderAnalysisSettings, actor = "") {
+  const next = normalizeOrderAnalysisSettings({ ...settings, updatedAt: new Date(Math.max(Date.now(),(Date.parse(committedShopSettings.updatedAt)||0)+1)).toISOString() });
+  let original;
+  recordTransfers(committedShopSettings, next, next.updatedAt, key=>{
+    original ||= shopDirectoryForOrders(cachedOrdersSync.orders || []).byKey;
+    return original.get(key)?.inferredProjectGroup;
+  }, actor);
   mkdirSync(cacheDir, { recursive: true });
   const temporaryPath = orderAnalysisSettingsPath + "." + randomBytes(8).toString("hex") + ".tmp";
   try {
     writeFileSync(temporaryPath, JSON.stringify(next, null, 2), { encoding: "utf8", mode: 0o600, flag: "wx" });
     renameSync(temporaryPath, orderAnalysisSettingsPath);
   } catch (error) {
+    cachedOrderAnalysisSettings = committedShopSettings;
     rmSync(temporaryPath, { force: true });
     throw error;
   }
-  cachedOrderAnalysisSettings = next;
+  committedShopSettings = cachedOrderAnalysisSettings = next;
   clearPerformanceAnalyticsResponseCache();
 }
 
@@ -6780,7 +6789,13 @@ function shopDirectoryForOrders(orders = []) {
       liveShopOrderProfiles.set(orders, orderProfiles);
     }
   }
-  const { shops, shopsSyncedAt } = miaoshouAutomation.shopDirectoryContext();
+  const original = miaoshouAutomation.shopDirectoryContext();
+  const observed = miaoshouAutomation.monitorContext();
+  const shopsSyncedAt=observed.shopsSyncedAt;
+  // Automated status polling must not silently change canonical links used by sales reports.
+  const known = new Set(original.shops.map(s=>s.shopId));
+  const explicit = new Set(Object.values(cachedOrderAnalysisSettings.shopMiaoshouBindings).map(b=>b.miaoshouShopId));
+  const shops=original.shops.concat(observed.shops.filter(s=>!known.has(s.shopId)&&explicit.has(s.shopId)));
   return {
     ...buildShopDirectory({
       orders,
@@ -17183,6 +17198,87 @@ async function handleRequest(req, res) {
       return;
     }
 
+    if (url.pathname === "/api/shop-directory/refresh" && req.method==="POST") {
+      const auth=getAuth(req);
+      if (!hasPermission(auth,"performance_analysis") || !canConfigureMiaoshou(auth) ||
+          Object.values(normalizeDataScopes(auth.user.dataScopes)).some(a=>a.length)) {
+        sendJson(res,403,{ok:false,message:"需要妙手连接配置权限。"});return;
+      }
+      try {sendJson(res,200,await miaoshouAutomation.readShopStatus(true))}
+      catch {sendJson(res,502,{ok:false,message:"妙手读取失败，仍显示上一次成功的记录。请检查连接配置。"})}
+      return;
+    }
+
+    if (url.pathname === "/api/shop-directory/center" && ["GET","POST"].includes(req.method)) {
+      const body = req.method === "POST" ? await parseRequestBody(req) : null;
+      const auth = getAuth(req);
+      const manage = hasPermission(auth, "performance_manage");
+      if (!auth.user || !hasPermission(auth,"performance_analysis") || (req.method==="POST" && (!manage || !body))) {
+        sendJson(res,403,{ok:false,message:"无店铺管理权限。"}); return;
+      }
+      const scopes = normalizeDataScopes(auth.user.dataScopes);
+      const limited = Object.values(scopes).some(a=>a.length);
+      const orders = cachedOrdersSync.orders || [];
+      const scoped = limited ? orders.filter(o=>(!scopes.warehouseIds.length || scopes.warehouseIds.includes(o.warehouseId))
+        && isWithinDataScope(o,scopes)) : orders;
+      const directory = publicShopDirectory(shopDirectoryForOrders(scoped),auth);
+      if (limited) {
+        directory.projectGroups=[...new Set(directory.shops.map(s=>s.projectGroup).filter(Boolean))];
+        directory.projectGroupTeams=directory.projectGroupTeams.filter(t=>directory.projectGroups.includes(t.name));
+        directory.miaoshouShops=[]; directory.miaoshouShopCount=0;
+      }
+      const master = miaoshouAutomation.monitorContext().shops;
+      const ids = new Set(directory.shops.map(s=>s.miaoshouShopId));
+      if(manage&&!limited) {
+        directory.miaoshouShops=master.map(m=>({shopId:m.shopId,name:m.shopNick||m.platformShopName||m.shopId,platform:m.platform,site:m.site,platformShopName:m.platformShopName}));
+        directory.miaoshouShopCount=master.length;
+      }
+      const byId=new Map(master.map(m=>[m.shopId,m]));
+      directory.shops=directory.shops.map(s=>{
+        const m=byId.get(s.miaoshouShopId);
+        return m ? {...s,miaoshouAlias:m.shopNick||"",miaoshouBindingStale:s.miaoshouBindingStale||m.connectionStatus==="invalid",
+          displayName:s.aliasSource==="miaoshou" ? m.shopNick||s.rawName : s.displayName} : s;
+      });
+      const data = buildCenter({directory,settings:cachedOrderAnalysisSettings,
+        master:limited ? master.filter(m=>ids.has(String(m.shopId))) : master,
+        warehouses:warehouseConnections,register:shopRegister,admin:manage && !limited && auth.role==="admin"});
+      if (body) {
+        if (limited || !["profile","check","review"].includes(body.action)) {
+          sendJson(res,403,{ok:false,message:"此操作需要完整店铺管理范围。"});return;
+        }
+        let next;
+        try {
+          next=changeCenter({data,settings:cachedOrderAnalysisSettings,body,user:auth.user,
+            accounts:cachedUsers.users.map(publicAccessUser)});
+        } catch (error) {
+          sendJson(res,data.version===body.version?400:409,{ok:false,message:error.message});return;
+        }
+        saveOrderAnalysisSettings(next,auth.user.displayName||auth.user.username);
+        appendActionLog(auth,({profile:"核实店铺档案及别名",check:"核查店铺授权",review:"确认历史编码"})[body.action],
+          "shop_directory",String(body.key||body.code||""),{source:body.id||"",decision:body.decision||"",state:body.state||""});
+        if (body.action==="profile") {
+          refreshPerformanceAnalyticsShopDirectoryCache(shopDirectoryForOrders(orders));
+          await queuePerformanceAnalyticsRefresh("shop-directory-profile");
+        }
+        sendJson(res,200,{ok:true});return;
+      }
+      const sn = (url.searchParams.get("order") || "").trim();
+      if (sn) {
+        if (!manage || limited || sn.length>128) {sendJson(res,403,{ok:false,message:"无权查询订单归属。"});return;}
+        const matches = performanceAnalyticsStore.findMiaoshouOrdersByPlatformOrderSns([sn]);
+        const result = matches.map(o=>{
+          const candidates = data.records.filter(s=>s.miaoshouShopId===String(o.shopId) && !s.miaoshouBindingStale);
+          const row=candidates.length===1?candidates[0]:null;
+          const at=o.orderStartedAt;
+          return {at,shop:row?.displayName||"",current:row?.ownerName||"",
+            assignment:row ? ownerAt(cachedOrderAnalysisSettings.shopCenter?.history || [],row.key,at):null};
+        });
+        sendJson(res,200,{ok:true,result});return;
+      }
+      sendJson(res,200,{ok:true,...data,directory,canProfile:manage&&!limited,canSync:canConfigureMiaoshou(auth)&&!limited});
+      return;
+    }
+
     if (url.pathname === "/api/shop-directory/miaoshou-binding" && req.method === "PATCH") {
       const auth = getAuth(req);
       if (!hasPermission(auth, "performance_manage")) {
@@ -17199,7 +17295,7 @@ async function handleRequest(req, res) {
         sendJson(res, 400, { ok: false, message: "店铺身份已变化，请刷新页面后重新选择。" });
         return;
       }
-      if (miaoshouShopId && !(directory.miaoshouShops || []).some((shop) => shop.shopId === miaoshouShopId)) {
+      if (miaoshouShopId && !miaoshouAutomation.monitorContext().shops.some((shop) => shop.shopId === miaoshouShopId)) {
         sendJson(res, 400, { ok: false, message: "妙手店铺不存在或已失效，请先在「妙手 ERP」同步店铺。" });
         return;
       }
@@ -17232,6 +17328,9 @@ async function handleRequest(req, res) {
       if (settingsAtStart !== cachedOrderAnalysisSettings || (canManageAll && !hasPermission(getAuth(req), "performance_manage")) || !getAuth(req).user) {
         sendJson(res, 409, { ok: false, message: "店铺归属或登录状态已变化，请刷新后重试。" });
         return;
+      }
+      if (body.version && body.version !== JSON.stringify([cachedOrderAnalysisSettings.updatedAt,directory.miaoshouSyncedAt])) {
+        sendJson(res,409,{ok:false,message:"店铺分配已发生变更，请刷新后再操作。"});return;
       }
       const shopKeys = [...new Set((Array.isArray(body.shopKeys) ? body.shopKeys : []).map((value) => String(value || "").trim()).filter(Boolean))];
       const projectGroup = body.projectGroup !== undefined ? String(body.projectGroup || "").trim() : undefined;
@@ -18496,7 +18595,16 @@ server.listen(port, () => {
   console.log(`Tongzhou API server listening on http://localhost:${port}`);
   if (backgroundJobsEnabled) {
     recoverOrphanedOrderSyncJobs("服务重启时发现上次订单同步尚未结束，已关闭旧任务并等待自动重试。");
-    if (process.env.SYNC_SCHEDULER_ENABLED !== "false") directory.start();
+    if (process.env.SYNC_SCHEDULER_ENABLED !== "false") {
+      directory.start();
+      const observe = () => {
+        if (!shopRegister || !miaoshouAutomation.performanceContext().hasCredentials) return;
+        if (Date.now()-Date.parse(miaoshouAutomation.monitorContext().shopsSyncedAt)<50*60000) return;
+        void miaoshouAutomation.readShopStatus(true).catch(()=>console.warn("[shop-center] shop refresh failed, keeping last good snapshot"));
+      };
+      setTimeout(observe,90000).unref();
+      setInterval(observe,3600000).unref();
+    }
     registerBackgroundSyncTasks();
     syncScheduler.start();
     setTimeout(() => { void movementRiskResponse(directAuth, false, true).catch((error) => console.warn("[movement-risk] prewarm:", error.message)); }, 1000).unref();

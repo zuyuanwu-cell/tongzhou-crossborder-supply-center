@@ -57,7 +57,10 @@ assert.match(importRoute, /queuePerformanceAnalyticsRefresh\("shop-directory-imp
 assert.match(importRoute, /refreshPerformanceAnalyticsShopDirectoryCache\(updatedDirectory\)/);
 assert.doesNotMatch(importRoute, /await warmPerformanceAnalyticsMaterialization/);
 
-const uiSource = await readFile(new URL("../src/main.tsx", import.meta.url), "utf8");
+const shell = await readFile(new URL("../src/main.tsx",import.meta.url),"utf8");
+assert.match(shell,/label: "店铺管理", icon: Store, hash: "#shop-management"/);
+assert.doesNotMatch(shell,/setTab\("shops"\)/);
+const uiSource = await readFile(new URL("../src/ShopAllocation.tsx", import.meta.url), "utf8");
 assert.match(uiSource, /tongzhou-shop-directory-\$\{new Date\(\)\.toISOString\(\)\.slice\(0, 10\)\}\.xlsx/);
 assert.match(uiSource, />导出 Excel<\/button>/);
 assert.match(uiSource, /额外可查看人ID/);

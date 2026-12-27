@@ -20,6 +20,8 @@ const orders = [["Alpha Shop", "项目甲"], ["Beta Shop", "项目乙"], ["Legac
     salesAmountOrderTotal: 10000, salesAmountSource: "order.orderAmount", salesAmountValid: true,
   }));
 const [alpha, beta, legacy, ambiguous] = orders.map(shopDirectoryKey);
+// Scoped daily reports require a verifiable warehouse for each imported shop-day.
+orders.push({...orders[0],orderId:"OCT21",orderNo:"OCT21",lineId:"NEXT-DAY",shippedAt:"2026-10-21 10:00:00"});
 writeFileSync(join(cache, "orders-sync.json"), JSON.stringify({ orders, syncedAt: `${date}T00:00:00.000Z` }));
 writeFileSync(join(cache, "order-analysis-settings.json"), JSON.stringify({
   shopAssignments: {
@@ -29,6 +31,12 @@ writeFileSync(join(cache, "order-analysis-settings.json"), JSON.stringify({
   projectGroupTeams: [{ name: "项目甲", leaderIds: [], memberIds: ["unrelated-member"], inheritUnassignedShops: true }],
 }));
 
+writeFileSync(join(cache,"shop-register.json"),JSON.stringify({
+  codes:{IDSP6081:[{sheet:"来源",row:2}]},series:{TK:101},reserved:["IDSP6092"],
+  rules:{channels:{TZ:"同舟"},markets:{ID:"印尼"},types:{"6":"本土"},platforms:{SP:"Shopee"}}
+}));
+writeFileSync(join(cache,"miaoshou-shops.json"),JSON.stringify({syncedAt:new Date().toISOString(),
+  shops:[{shopId:"90210",shopNick:"待首单测试店铺",site:"ID",platform:"shopee",status:"normal",gmtExpire:"2025-12-01 00:00:00"}]}));
 const server = spawn(process.execPath, ["server/server.js"], {
   env: {
     ...process.env,
@@ -101,6 +109,32 @@ try {
   await request("/api/shop-directory/project-group", admin, "PATCH", {
     shopKeys: [beta], ownerId: originalOwner, viewerIds: [thirdViewer],
   });
+  const centerPath="/api/shop-directory/center";
+  const first=await request(centerPath,admin);
+  const draft=first.records.find(x=>x.virtual);
+  assert.equal(draft.key,"ms:90210");
+  assert.equal(first.grants.find(g=>g.kind==="ms").label,"日期已过待核实");
+  assert.equal(first.history[0].after.ownerId,originalOwner);
+  assert.equal(first.history[0].before.ownerId,"");
+  const directCenter=await request(centerPath,originalToken);
+  assert.deepEqual(directCenter.records.map(x=>x.key),[beta]);
+  assert.deepEqual(directCenter.history,[]);
+  assert.deepEqual(directCenter.reviews,[]);
+  const save={action:"profile",key:draft.key,version:first.version,channel:"TZ",identity:"131000057",
+    ownerId:target,kind:"6",market:"ID",newShop:true,fingerprint:draft.fingerprint,previewCode:"IDSP6093"};
+  await request(centerPath,originalToken,"POST",save,403);
+  await request(centerPath,admin,"POST",{...save,newShop:false},400);
+  await request(centerPath,admin,"POST",save);
+  await request(centerPath,admin,"POST",save,409);
+  const after=await request(centerPath,admin);
+  const registered=after.records.find(s=>s.key===draft.key);
+  assert.equal(registered.code,"IDSP6093");
+  assert.equal(registered.standard,"TZ-运营-同名运营-IDSP6093-000057");
+  await request(centerPath,admin,"POST",{...save,version:after.version,fingerprint:registered.fingerprint,identity:"9999999"},400);
+  await request(centerPath,admin,"POST",{action:"check",version:after.version,key:beta,id:"id-warehouse",state:"invalid"});
+  const checked=await request(centerPath,admin);
+  assert.equal(checked.grants.find(g=>g.key===beta).label,"已失效");
+  assert.equal(checked.grants.find(g=>g.kind==="ms").label,"日期已过待核实");
   let state = await get();
   assert.equal(row(state, beta).owned, false, "duplicate names must not confer ID-backed ownership");
   assert.equal(row(state, beta).shared, false);
@@ -197,7 +231,9 @@ try {
   }
   assert.deepEqual(basic.reviewOrders, []);
   assert.deepEqual(basic.importLog, []);
-  assert.equal(basic.store, null);
+  // The scoped projection exposes counters for authorized shop-days only. The
+  // review created for Beta above must never appear in Alpha's counters.
+  assert.deepEqual(basic.store,{metricCount:1,reviewOrderCount:0,latestMetricDate:nextDay,lastImport:null});
   await request(details(alpha), directToken, "GET", undefined, 403);
   await request(importPath, directToken, "POST", input, 403);
   await request(recollectPath, "", "POST", { shopKey: alpha, date }, 401);

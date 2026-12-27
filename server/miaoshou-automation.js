@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { renameSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { createMiaoshouClient, MIAOSHOU_BASE_URL, MiaoshouApiError } from "./miaoshou-client.js";
 import { initMiaoshouTaskStore } from "./miaoshou-task-db.js";
@@ -314,6 +314,16 @@ export async function initMiaoshouAutomation({
 } = {}) {
   const configPath = resolve(cacheDir, "miaoshou-config.json");
   const shopsPath = resolve(cacheDir, "miaoshou-shops.json");
+  const observationPath = resolve(cacheDir,"shop-center-observations.json");
+  let observation = loadJson(observationPath,null), reading;
+  function monitorContext() {
+    if (!observation || observation.syncedAt <= shopState.syncedAt) return shopDirectoryContext();
+    return { shops:observation.shops, shopsSyncedAt:observation.syncedAt };
+  }
+  function readShopStatus(includeOzon = false) {
+    if (!reading) reading=syncShops(true,includeOzon).finally(()=>{reading=null});
+    return reading;
+  }
   let config = normalizeConfig(loadJson(configPath, {}));
   let shopState = loadJson(shopsPath, { syncedAt: "", shops: [] });
   shopState = {
@@ -496,18 +506,23 @@ export async function initMiaoshouAutomation({
     }
   }
 
-  async function syncShops() {
+  async function syncShops(observeOnly = false, includeOzon = false) {
     if (!hasCredentials(effectiveConfig())) throw new Error("请先配置妙手 AppKey / AppSecret");
     const api = client();
-    const existing = new Map(shopState.shops.map((shop) => [shop.shopId, shop]));
+    const original = observeOnly ? monitorContext().shops : shopState.shops;
+    const existing = new Map(original.map((shop) => [shop.shopId, shop]));
     const received = [];
-    for (const scope of config.scopes) {
+    const scopes=[...config.scopes];
+    if (observeOnly && includeOzon && !scopes.some(s=>s.platform==="ozon")) scopes.push({platform:"ozon",site:"OZON"});
+    for (const scope of scopes) {
       for (let pageNo = 1; pageNo <= 20; pageNo += 1) {
         const response = await callApi(
           () => api.getShops({ ...scope, pageNo, pageSize: MIAOSHOU_PAGE_SIZE }),
           { retryRateLimit: true },
         );
+        if (observeOnly && !Array.isArray(response?.data?.shopList)) throw new Error("妙手店铺列表不完整，已保留上次数据。");
         const rows = Array.isArray(response?.data?.shopList) ? response.data.shopList : [];
+        if (observeOnly && pageNo===20 && rows.length>=MIAOSHOU_PAGE_SIZE) throw new Error("店铺列表未完整分页。");
         rows.forEach((row) => {
           const id = text(row.shopId);
           if (!id) return;
@@ -515,6 +530,11 @@ export async function initMiaoshouAutomation({
             { ...row, platform: row.platform || scope.platform, site: row.site || scope.site },
             existing.get(id) || { autoFetchWaybill: config.autoFetchWaybillDefault },
           );
+          if (observeOnly) {
+            normalized.shopNick=text(row.shopNick);
+            normalized.gmtExpire=text(row.gmtExpire);
+            normalized.gmtLastAuth=text(row.gmtLastAuth);
+          }
           normalized.connectionStatus = "active";
           normalized.connectionError = "";
           normalized.invalidAt = "";
@@ -527,7 +547,7 @@ export async function initMiaoshouAutomation({
     }
     const syncedAt = new Date().toISOString();
     const receivedIds = new Set(received.map((shop) => shop.shopId));
-    const scopeKeys = new Set(config.scopes.map((scope) => `${scope.platform}:${scope.site}`));
+    const scopeKeys = new Set(scopes.map((scope) => `${scope.platform}:${scope.site}`));
     const shops = Array.from(existing.values()).map((shop) => {
       if (receivedIds.has(shop.shopId) || !scopeKeys.has(`${shop.platform}:${shop.site}`)) return shop;
       return {
@@ -541,6 +561,20 @@ export async function initMiaoshouAutomation({
         updatedAt: syncedAt,
       };
     });
+    if (observeOnly) {
+      if (!received.length && original.length) throw new Error("妙手未返回店铺，保留上次结果。");
+      // A missing shop is an observation, never a request to disable label automation.
+      const snapshot={syncedAt,shops:shops.map(s=>({
+        shopId:s.shopId,platform:s.platform,site:s.site,siteName:s.siteName,shopNick:s.shopNick,
+        platformShopName:s.platformShopName,status:s.status,connectionStatus:s.connectionStatus,
+        gmtExpire:s.gmtExpire,gmtLastAuth:s.gmtLastAuth,lastSeenAt:s.lastSeenAt,
+      }))};
+      mkdirSync(cacheDir,{recursive:true});
+      writeFileSync(observationPath+".tmp",JSON.stringify(snapshot),{mode:0o600});
+      renameSync(observationPath+".tmp",observationPath);
+      observation=snapshot;
+      return {ok:true,syncedCount:receivedIds.size};
+    }
     shopState = { syncedAt, shops };
     saveShops();
     return { ...publicPayload(), syncedCount: new Set(received.map((shop) => shop.shopId)).size };
@@ -896,7 +930,7 @@ export async function initMiaoshouAutomation({
     searchPerformanceCancellations,
     searchPerformancePackages,
     searchPerformanceReturns,
-    shopDirectoryContext,
+    shopDirectoryContext, monitorContext, readShopStatus,
     invalidatePerformanceShop: markShopInvalid,
     syncShops,
     testConnection,
