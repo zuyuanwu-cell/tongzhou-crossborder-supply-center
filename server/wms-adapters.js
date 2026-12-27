@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { selfIds } from "./ru-warehouse-scope.js";
 import { readYunOperationFee } from "./after-sales-operation-fee.js";
 import { isSecondRussianWarehouse } from "./ru-order-window.js";
 import { fetch as undiciFetch } from "undici";
@@ -652,7 +653,7 @@ function nestedYunData(payload) {
     : payload?.data && typeof payload.data === "object" ? payload.data : {};
 }
 
-async function createYunWebSession(credentials) {
+async function createYunWebSession(credentials, accounts = false) {
   const account = await postYun(credentials, "getAccount", {});
   const companyCode = firstText(account?.data?.company_code, account?.data?.companyCode);
   if (!companyCode) throw new Error("YunWMS 未返回公司代码，不能进入平台订单模块。");
@@ -665,23 +666,36 @@ async function createYunWebSession(credentials) {
 
   const origin = yunWebOrigin(credentials);
   const jar = new Map();
+  let openedAccounts=false;
   let target = new URL("/default/index/quick-login", origin);
   target.searchParams.set("userCode", userCode);
   target.searchParams.set("token", token);
   for (let attempt = 0; attempt < 5; attempt += 1) {
     if (target.origin !== origin) throw new Error("YunWMS 登录跳转到了其他域名，已停止处理。");
-    const { response } = await requestYunWeb(target, {
+    const { response, text } = await requestYunWeb(target, {
       headers: cookieHeader(jar) ? { Cookie: cookieHeader(jar) } : {},
     });
     absorbCookies(jar, response.headers);
     if (![301, 302, 303, 307, 308].includes(response.status)) {
       if (!response.ok) throw new Error(`YunWMS 一次性登录失败（HTTP ${response.status}）。`);
+      if (accounts) {
+        // Only traverse the signed account-management menu link for this authenticated tenant.
+        const match=text.match(/"name"\s*:\s*"平台账号管理"\s*,\s*"url"\s*:\s*("[^"]+")/);
+        if (!match) throw Error("东达账号管理入口不可用");
+        const page=new URL(JSON.parse(match[1]),origin);
+        if (page.origin!==origin || page.pathname!=="/platform/platform-user/list") throw Error("东达账号入口不匹配");
+        const opened=await requestYunWeb(page,{headers:{Referer:origin+"/",Cookie:cookieHeader(jar)}});
+        absorbCookies(jar,opened.response.headers);
+        if (!opened.response.ok || !opened.text.includes("check-auth")) throw Error("东达账号管理登录失败");
+        openedAccounts=true;
+      }
       break;
     }
     const location = response.headers.get("location");
     if (!location) throw new Error("YunWMS 一次性登录缺少跳转地址。");
     target = new URL(location, target);
   }
+  if (accounts&&!openedAccounts) throw Error("东达账号管理未就绪");
   if (!jar.size) throw new Error("YunWMS 一次性登录未建立会话，请检查接口授权范围。");
   return { origin, cookies: cookieHeader(jar) };
 }
@@ -715,6 +729,44 @@ async function postYunWeb(session, pathname, params = {}) {
   });
   if (!response.ok) throw new Error(`YunWMS 平台订单接口失败（HTTP ${response.status}）。`);
   return parseYunWebJson(text, "平台订单接口");
+}
+
+
+/** Only DD001's two read operations. Never give the monitoring layer the session or raw credentials. */
+export async function openDongdaChecks(connection) {
+  if (!connection || connection.id!==selfIds[1] || connection.providerId!=="yunwms_ru" ||
+      connection.warehouseCode!=="DD001" || ["disabled","inactive"].includes(connection.status)) throw Error("东达自营仓不可用");
+  const credentials=yunCredentials(connection);
+  const root="https://fsdd.yunwms.com";
+  if (!hasYunCredentials(credentials) || !/^https?:\/\/fsdd\.yunwms\.com\/default\/svc\/web-service$/.test(credentials.baseUrl))
+    throw Error("东达接口配置不匹配");
+  const session=await createYunWebSession({...credentials,baseUrl:root+"/default/svc/web-service"},true);
+  async function post(path,params) {
+    const {response,text}=await requestYunWeb(root+path,{
+      method:"POST",headers:{"X-Requested-With":"XMLHttpRequest",Accept:"application/json",
+      "Content-Type":"application/x-www-form-urlencoded; charset=UTF-8",Referer:root+"/platform/platform-user/list",Cookie:session.cookies},
+      body:new URLSearchParams(params).toString()
+    });
+    if (response.status!==200 || !text.trimStart().startsWith("{")) throw Error("东达会话或网络异常");
+    return parseYunWebJson(text,"授权检测");
+  }
+  return {
+    async list(page) {
+      if(!Number.isInteger(page)||page<1||page>50) throw Error("东达分页错误");
+      const result=await post("/platform/platform-user/list/page/"+page+"/pageSize/100",{platform:"",status:"",user_account:"",E4:""});
+      if(String(result.state)!=="1"||!Array.isArray(result.data)) throw Error("东达账号列表不可用");
+      return {total:Number(result.total),rows:result.data.map(({pu_id,platform,user_account,short_name,status,expires_in,is_expire,auth_site})=>({
+        id:String(pu_id||""),platform:String(platform||"").toLowerCase(),account:String(user_account||"").trim(),
+        alias:String(short_name||"").trim(),enabled:status==="启用"?true:status==="禁用"?false:null,
+        expiration:String(expires_in||""),expired:String(is_expire)==="1",canCheck:String(auth_site)==="1"
+      }))};
+    },
+    async check(id) {
+      if(!/^\d+$/.test(id)) throw Error("东达账号标识错误");
+      const {state,message}=await post("/platform/platform-user/check-auth",{paramId:id});
+      return {state:String(state),message:String(message||"")};
+    }
+  };
 }
 
 function yunPlatformRows(payload) {

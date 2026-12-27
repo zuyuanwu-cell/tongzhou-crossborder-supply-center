@@ -151,6 +151,8 @@ import { createMiaoshouReviewSync } from "./miaoshou-review-sync.js";
 import { createCollectorReleases } from "./collector-releases.js";
 import { createAnalyticsSummaryStore, SUMMARY_GROUPS } from "./analytics-summary-store.js";
 import { createExchangeRateSyncService } from "./exchange-rate-sync.js";
+import { createDongdaMonitor, applyDongda } from "./dongda-monitor.js";
+import { openDongdaChecks } from "./wms-adapters.js";
 import { buildCenter, changeCenter, ownerAt, recordTransfers } from "./shop-management.js";
 import { applyShopDirectoryProfile, buildShopDirectory, normalizeShopDirectorySettings, normalizeShopUrl, resolveShopScope, summarizeShopOrders } from "./shop-directory.js";
 import { changeUserShopAccess, describeUserShopAccess } from "./user-shop-access.js";
@@ -439,6 +441,12 @@ const excludedConnections = savedConnections.filter(outsideBusiness);
 const excludedWarehouses = new Set([retiredId,...excludedConnections.map(w=>w.id)]);
 const warehouseConnectionBindingMigration = normalizeWarehouseConnectionBindings(savedConnections.filter(w=>!outsideBusiness(w)));
 let warehouseConnections = warehouseConnectionBindingMigration.connections;
+const dongdaMonitor=createDongdaMonitor({cacheDir,connect:()=>openDongdaChecks(warehouseConnections.find(w=>w.id===selfIds[1]))});
+function pollDongda(manual=false) {
+  if(!warehouseConnections.some(w=>w.id===selfIds[1]&&w.status!=="disabled"&&hasWarehouseCredentials(w)))return false;
+  void Promise.resolve(manual?dongdaMonitor.start():dongdaMonitor.tick()).catch(()=>console.warn("[shop-center] 东达检测快照写入异常"));
+  return true;
+}
 cachedWarehouseSync = withoutWarehouseRows(cachedWarehouseSync, excludedWarehouses, ["inventory","products","results"]);
 cachedOrdersSync = withoutWarehouseRows(cachedOrdersSync, excludedWarehouses, ["orders","results"]);
 cachedStockupSync = withoutWarehouseRows(cachedStockupSync, excludedWarehouses, ["orders","results","monthlyReceipts"]);
@@ -17198,6 +17206,18 @@ async function handleRequest(req, res) {
       return;
     }
 
+    if (url.pathname === "/api/shop-directory/dongda" && req.method==="POST") {
+      const auth=getAuth(req);
+      if (!auth.user || auth.role!=="admin" || !hasPermission(auth,"performance_analysis") ||
+          !hasPermission(auth,"performance_manage") || Object.values(normalizeDataScopes(auth.user.dataScopes)).some(a=>a.length)) {
+        sendJson(res,403,{ok:false,message:"需要完整店铺管理权限。"});return;
+      }
+      if(!dongdaMonitor.canStart()){sendJson(res,429,{ok:false,message:"巡检正在运行或距上次启动不足 15 分钟。"});return}
+      if(!pollDongda(true)){sendJson(res,409,{ok:false,message:"东达仓库连接尚未就绪。"});return}
+      appendActionLog(auth,"检测东达店铺授权","shop_directory",selfIds[1],{});
+      sendJson(res,202,{ok:true});return;
+    }
+
     if (url.pathname === "/api/shop-directory/refresh" && req.method==="POST") {
       const auth=getAuth(req);
       if (!hasPermission(auth,"performance_analysis") || !canConfigureMiaoshou(auth) ||
@@ -17242,6 +17262,7 @@ async function handleRequest(req, res) {
       const data = buildCenter({directory,settings:cachedOrderAnalysisSettings,
         master:limited ? master.filter(m=>ids.has(String(m.shopId))) : master,
         warehouses:warehouseConnections,register:shopRegister,admin:manage && !limited && auth.role==="admin"});
+      applyDongda(data,dongdaMonitor.snapshot(),limited||!manage?shopDirectoryForOrders(orders).shops:directory.shops);
       if (body) {
         if (limited || !["profile","check","review"].includes(body.action)) {
           sendJson(res,403,{ok:false,message:"此操作需要完整店铺管理范围。"});return;
@@ -18602,6 +18623,8 @@ server.listen(port, () => {
         if (Date.now()-Date.parse(miaoshouAutomation.monitorContext().shopsSyncedAt)<50*60000) return;
         void miaoshouAutomation.readShopStatus(true).catch(()=>console.warn("[shop-center] shop refresh failed, keeping last good snapshot"));
       };
+      setTimeout(()=>pollDongda(),120000).unref();
+      setInterval(()=>pollDongda(),5*60000).unref();
       setTimeout(observe,90000).unref();
       setInterval(observe,3600000).unref();
     }

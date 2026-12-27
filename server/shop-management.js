@@ -188,6 +188,7 @@ export function changeCenter({data,settings,body,user,accounts,now=new Date().to
   if (body.action==="check") {
     const g=data.grants.find(x=>x.key===key && x.id===body.id && x.kind!=="ms");
     required(g,"当前店铺不存在这条仓库连接。");
+    required(g.kind!=="dd"||(!g.automatic&&g.label!=="未匹配账号"),"东达连接由后台自动检测，无需人工核验。");
     const state=clean(body.state);
     required(["active","invalid","unbound","unknown",...(g.kind==="sn"?["manual"]:[])].includes(state),"授权状态无效。");
     const expiresAt=["active","invalid"].includes(state)?clean(body.expiresAt):"";

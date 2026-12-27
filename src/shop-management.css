@@ -58,3 +58,11 @@ dialog.sc-editor::backdrop{background:#0b234b66}
 .sc-panel .shop-directory-list{overflow:auto;max-height:65vh}
 @media(max-width:1120px){.shop-center .sc-cards{grid-template-columns:repeat(2,minmax(0,1fr))}.sc-panel{padding:0 12px 12px}.sc-panel>nav{gap:10px}.sc-panel .shop-directory-toolbar{display:flex;flex-wrap:wrap}}
 @media(max-width:640px){.shop-center{gap:10px}.shop-center .sc-cards{gap:8px}.shop-center .sc-cards button{padding:11px}.sc-cards b{font-size:23px}.sc-cards small{font-size:11px}.sc-editor .sc-fields{grid-template-columns:minmax(0,1fr)}.sc-filters label{width:100%}.sc-filters select{max-width:48%}.sc-editor header h2{font-size:16px}.sc-panel .shop-directory-row{min-width:740px}.sc-panel .shop-directory-summary{display:grid;gap:10px}}
+
+.sc-dd{margin:16px 0;padding:16px 18px;background:#f6f9fe;border:1px solid #dfebfb;border-radius:12px}
+.sc-dd .sc-ops>span{font-size:12px;color:#48617e}
+.sc-dd .sc-ops:first-child button{margin-left:auto}
+.sc-dd-counts{margin:12px 0}
+.shop-center .sc-dd-counts button{padding:6px 11px;font-size:13px;min-height:32px}
+.shop-center .sc-dd-counts button[aria-pressed=true]{background:#e8f1ff;border-color:#669be5;color:#1856ac}
+.sc-dd-counts button:nth-child(2) b{color:#ba3329}
