@@ -1,0 +1,74 @@
+import json,sys,shutil,re
+from playwright.sync_api import sync_playwright
+fixture=json.load(sys.stdin)
+base=fixture["baseUrl"]
+assert re.fullmatch(r"http://127\.0\.0\.1:\d+",base)
+with sync_playwright() as pw:
+    browser=pw.chromium.launch(executable_path=shutil.which("chromium"))
+    for role,width in [("admin",1500),("warehouse",1280),("direct",1280),("distributor",390),("sales",1366)]:
+        page=browser.new_page(viewport={"width":width,"height":920})
+        page.set_default_timeout(6500)
+        errors=[]
+        page.on("pageerror",lambda e:errors.append(str(e)))
+        page.route("**/*",lambda r:r.continue_() if r.request.url.startswith(base+"/") else r.abort())
+        page.goto(base)
+        page.evaluate("token=>localStorage.setItem('tongzhou_auth_token',token)",fixture["tokens"][role])
+        page.goto(base+"/?test=home")
+        page.locator(".lp-banner").wait_for()
+        page.wait_for_function("!document.querySelector('.lp [aria-label=刷新待办]:disabled')")
+        page.wait_for_timeout(350)
+        page.screenshot(path="lp-"+role+".png")
+        print(role,page.locator(".lp-layout").inner_text()[:100],flush=True)
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+2")
+        assert "读取失败" not in page.locator(".lp").inner_text()
+        if width<600: page.locator(".lp-trigger").click()
+        else: page.keyboard.press("Control+k")
+        field=page.get_by_label("功能关键词")
+        field.fill("日报")
+        if role in ["sales","admin"]:
+            page.locator(".lp-list").get_by_text("店铺日报",exact=False).wait_for()
+        else: assert "店铺日报" not in page.locator(".lp-list").inner_text()
+        if role=="admin":
+            field.fill("权限")
+            page.screenshot(path="lp-search.png")
+            field.fill("外部组织")
+            page.locator(".lp-dialog").get_by_label("收藏外部组织",exact=True).click()
+            field.press("Enter")
+            page.locator(".pt-counts").wait_for()
+            page.reload()
+            page.locator(".pt-counts").wait_for()
+            page.locator(".lp-home-link").click()
+            page.locator(".lp .marked").first.wait_for()
+        if role=="warehouse":
+            field.fill("收货")
+            assert "物流与收货" in page.locator(".lp-list").inner_text()
+        if role=="distributor":
+            field.press("Escape")
+            page.locator(".lp-mobile a").click()
+            page.wait_for_url("**#home?tab=tasks")
+            page.locator(".lp-mobile button").last.click()
+            page.locator(".sidebar.open").wait_for()
+        if role=="sales":
+            field.press("Enter")
+            page.locator(".performance-tabs .active").filter(has_text="店铺日报").wait_for()
+        if role=="direct":
+            field.press("Escape")
+            page.locator(".lp-banner select").select_option("#products")
+            page.goto(base+"/?test=start")
+            page.wait_for_url("**#products")
+        assert not errors,errors
+        page.close()
+    for url,expected in [("/","#home"),("/#users?tab=partners","#users?tab=partners")]:
+        page=browser.new_page()
+        page.set_default_timeout(8500)
+        page.route("**/*",lambda r:r.continue_() if r.request.url.startswith(base+"/") else r.abort())
+        page.goto(base+url)
+        page.locator(".topbar .login-wrap > button").click()
+        page.get_by_placeholder("请输入账号",exact=True).fill("demoadmin")
+        page.get_by_placeholder("请输入密码",exact=True).fill(fixture["password"])
+        page.locator(".login-submit-button").click()
+        page.locator(".lp-banner" if expected=="#home" else ".pt-counts").wait_for()
+        assert page.url.endswith(expected)
+        page.close()
+    browser.close()
+print("Login, deep links, role navigation and search passed")

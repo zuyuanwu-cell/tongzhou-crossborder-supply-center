@@ -8416,3 +8416,13 @@ export type Partners = {
 export function partnerRequest(body?:Record<string,unknown>){
  return requestJson<Partners>("/api/external-organizations", body?{method:"POST",body:JSON.stringify(body)}:{});
 }
+
+export function fetchPartnerReminders(){
+ return requestJson<{soon:number;pending:number}>("/api/external-organizations/reminders");
+}
+
+export const homeCounts = {
+  shipments: () => requestJson<{ total: number }>("/api/stockup/collaboration/shipments?status=shipped&mode=workbench-counts"),
+  requests: () => requestJson<{ counts: { exceptions: number; pendingAcceptance: number } }>("/api/stockup/collaboration/requests?mode=workbench-counts"),
+  afterSales: () => requestJson<{ summary: { pendingWarehouse: number } }>("/api/after-sales?mode=workbench-counts"),
+};

@@ -1,3 +1,5 @@
+import { Home } from "lucide-react";
+import { Launchpad, MenuFinder, destinations, remember, landing, useRouteTab } from "./Launchpad";
 import { RiskTab, RiskCenter } from "./RiskCenter";
 import { RoleVersions } from "./RoleVersions";
 import { ProjectPermissions, LeaderRequests } from "./ProjectPermissions";
@@ -451,61 +453,63 @@ const dailyOrders: DailyOrder[] = [
 
 const navSections = [
   { id: "workbench", label: "工作台" },
-  { id: "catalog", label: "商品资料" },
-  { id: "inventory", label: "库存与履约" },
-  { id: "collaboration", label: "协同管理" },
-  { id: "stockup", label: "备货协同" },
-  { id: "analysis", label: "经营分析" },
-  { id: "settings", label: "工具与设置" },
+  { id: "catalog", label: "商品与资料" },
+  { id: "inventory", label: "库存与仓库" },
+  { id: "stockup", label: "备货与生产" },
+  { id: "analysis", label: "店铺与经营" },
+  { id: "finance", label: "成本与货值" },
+  { id: "tools", label: "工具与接入" },
+  { id: "settings", label: "组织与系统" },
 ];
 
 const navItems = [
+  { label: "我的工作台", icon: Home, hash: "#home", section: "workbench", permission: "personal_home" },
   { label: "经营总览", icon: LayoutDashboard, hash: "#dashboard", section: "workbench", permission: "dashboard" },
-  { label: "智能体工作台", icon: Bot, hash: "#hermes-agent", section: "workbench", beta: true, permission: "hermes_agent_use" },
   { label: "产品库", icon: ShoppingBag, hash: "#products", section: "catalog", permission: "product_view" },
-  { label: "资质库", icon: FileText, hash: "#qualifications", section: "catalog", childOf: "产品库", permission: "qualifications" },
-  { label: "资质覆盖", icon: ShieldCheck, hash: "#qualification-coverage", section: "catalog", childOf: "产品库", permission: "qualifications", requiredPermissions: ["qualifications", "inventory"] },
-  { label: "素材库", icon: Boxes, hash: "#assets", section: "catalog", childOf: "产品库", permission: "assets" },
-  { label: "开品需求", icon: Lightbulb, hash: "#product-launch", section: "catalog", childOf: "产品库", permission: "product_launch_view" },
-  { label: "库存同步", icon: DatabaseZap, hash: "#inventory", section: "inventory", permission: "inventory_sync" },
+  { label: "开品需求", icon: Lightbulb, hash: "#product-launch", section: "catalog", permission: "product_launch_view" },
+  { label: "素材库", icon: Boxes, hash: "#assets", section: "catalog", permission: "assets" },
+  { label: "资质库", icon: FileText, hash: "#qualifications", section: "catalog", permission: "qualifications" },
+  { label: "资质覆盖", icon: ShieldCheck, hash: "#qualification-coverage", section: "catalog", permission: "qualifications", requiredPermissions: ["qualifications", "inventory"] },
   { label: "动销监控", icon: BarChart3, hash: "#movement", section: "inventory", permission: "movement" },
-  { label: "库存快照", icon: Boxes, hash: "#inventory-snapshots", section: "inventory", permission: "inventory_snapshots" },
-  { label: "海外仓库存对账", icon: Activity, hash: "#inventory-reconciliation", section: "inventory", permission: "inventory_reconciliation" },
-  { label: "仓库货值", icon: Coins, hash: "#inventory-value", section: "inventory", permission: "inventory_value" },
   { label: "动销分析", icon: CalendarDays, hash: "#movement-analysis", section: "inventory", permission: "movement_analysis" },
-  { label: "仓库信息", icon: Truck, hash: "#warehouse-info", section: "inventory", permission: "warehouse_info" },
   { label: "国内仓进销存", icon: WarehouseIcon, hash: "#domestic-inventory", section: "inventory", permission: "domestic_inventory_view" },
-  { label: "伙伴协同", icon: Handshake, hash: "#partner-collaboration", section: "collaboration", permission: "collaboration_task_view", alternativePermission: "collaboration_task_publish" },
+  { label: "海外仓协同", icon: ShieldCheck, hash: "#after-sales", section: "inventory", permission: "after_sales_report", alternativePermission: "after_sales_warehouse", additionalPermissions: ["warehouse_ticket_report", "warehouse_ticket_warehouse", "warehouse_return_query", "warehouse_liability_settlement"] },
+  { label: "海外仓库存对账", icon: Activity, hash: "#inventory-reconciliation", section: "inventory", permission: "inventory_reconciliation" },
+  { label: "库存快照", icon: Boxes, hash: "#inventory-snapshots", section: "inventory", permission: "inventory_snapshots" },
+  { label: "仓库信息", icon: Truck, hash: "#warehouse-info", section: "inventory", permission: "warehouse_info" },
+  { label: "库存同步", icon: DatabaseZap, hash: "#inventory", section: "inventory", permission: "inventory_sync" },
+  { label: "备货中心", icon: PackageCheck, hash: "#stockup", section: "stockup", permission: "stockup_request_view_own", additionalPermissions: ["stockup_request_view_all", "stockup_workflow_view", "stockup_execution_view"] },
+  { label: "备货建议", icon: ClipboardList, hash: "#stockup-recommendations", section: "stockup", permission: "stockup_recommendations_view" },
+  { label: "供应链执行", icon: PackageCheck, hash: "#stockup-execution", section: "stockup", permission: "stockup_request_accept", additionalPermissions: ["stockup_execution_update", "stockup_execution_view"] },
+  { label: "生产中心", icon: Factory, hash: "#production", section: "stockup", permission: "production_view" },
+  { label: "智能装柜", icon: ContainerIcon, hash: "#container-loading", section: "stockup", permission: "container_loading_view", additionalPermissions: ["container_loading_manage", "container_loading_confirm"] },
+  { label: "物流与到仓", icon: Truck, hash: "#stockup-logistics", section: "stockup", permission: "stockup_shipment_update", additionalPermissions: ["stockup_receipt_confirm", "stockup_execution_manage"] },
+  { label: "伙伴协同", icon: Handshake, hash: "#partner-collaboration", section: "stockup", permission: "collaboration_task_view", alternativePermission: "collaboration_task_publish" },
+  { label: "业务链路", icon: GitBranch, hash: "#business-chain", section: "stockup", permission: "business_chain_view", adminOnly: true },
+  { label: "经营贡献", icon: BarChart3, hash: "#performance", section: "analysis", permission: "performance_analysis" },
+  { label: "订单分析", icon: FileText, hash: "#order-analysis", section: "analysis", permission: "order_analysis" },
+  { label: "Ozon 订单", icon: ShoppingBag, hash: "#ozon-orders", section: "analysis", permission: "ozon_orders", additionalPermissions: ["ozon_order_push", "ozon_config"] },
+  { label: "妙手 ERP", icon: Store, hash: "#miaoshou", section: "analysis", permission: "miaoshou_alias", additionalPermissions: ["miaoshou_automation", "miaoshou_config"] },
+  { label: "复盘中心", icon: Activity, hash: "#review-center", section: "analysis", permission: "action_log", adminOnly: true },
+  { label: "成本结算", icon: Coins, hash: "#stockup-cost", section: "finance", permission: "stockup_cost_edit", additionalPermissions: ["stockup_cost_review", "stockup_cost_lock", "stockup_workflow_manage"] },
+  { label: "月度成本", icon: Calculator, hash: "#stockup-cost-report", section: "finance", permission: "stockup_cost_report_view", additionalPermissions: ["stockup_workflow_manage"] },
+  { label: "仓库货值", icon: Coins, hash: "#inventory-value", section: "finance", permission: "inventory_value" },
+  { label: "快捷导航", icon: Globe2, hash: "#quick-nav", section: "tools", permission: "quick_nav" },
+  { label: "同舟AI", icon: Bot, hash: "#tongzhou-ai", section: "tools", beta: true, permission: "tongzhou_ai" },
+  { label: "智能体工作台", icon: Bot, hash: "#hermes-agent", section: "tools", beta: true, permission: "hermes_agent_use" },
+  { label: "验证码中心", icon: KeyRound, hash: "#verification-codes", section: "tools", permission: "verification_code_view", alternativePermission: "verification_code_manage" },
+  { label: "采集中心", icon: Server, hash: "#collectors", section: "tools", permission: "performance_analysis" },
+  { label: "API 接入", icon: KeyRound, hash: "#api-access", section: "tools", permission: "api_access" },
+  { label: "用户管理", icon: Lock, hash: "#users", section: "settings", permission: "users" },
+  { label: "协同组织与账号", icon: ShieldCheck, hash: "#collaboration-accounts", section: "settings", permission: "operations" },
+  { label: "仓库授权", icon: ShieldCheck, hash: "#warehouses", section: "settings", permission: "warehouses" },
+  { label: "企业微信通知", icon: BellRing, hash: "#wecom-notifications", section: "settings", permission: "notifications" },
+  { label: "操作日志", icon: List, hash: "#action-log", section: "settings", permission: "action_log" },
+  { label: "系统备份", icon: ArchiveRestore, hash: "#system-backup", section: "settings", permission: "system_backup", adminOnly: true },
   { label: "委外加工协同", icon: Factory, hash: "#outsourcing-collaboration", section: "collaboration", permission: "operations", hidden: true },
   { label: "物料采购协同", icon: PackageCheck, hash: "#procurement-collaboration", section: "collaboration", permission: "operations", hidden: true },
   { label: "料体打样协同", icon: FlaskConical, hash: "#material-sampling-collaboration", section: "collaboration", permission: "operations", hidden: true },
   { label: "包材打样协同", icon: Boxes, hash: "#packaging-sampling-collaboration", section: "collaboration", permission: "operations", hidden: true },
-  { label: "海外仓协同", icon: ShieldCheck, hash: "#after-sales", section: "collaboration", permission: "after_sales_report", alternativePermission: "after_sales_warehouse", additionalPermissions: ["warehouse_ticket_report", "warehouse_ticket_warehouse", "warehouse_return_query", "warehouse_liability_settlement"] },
-  { label: "备货中心", icon: PackageCheck, hash: "#stockup", section: "stockup", permission: "stockup_request_view_own", additionalPermissions: ["stockup_request_view_all", "stockup_workflow_view", "stockup_execution_view"] },
-  { label: "备货建议", icon: ClipboardList, hash: "#stockup-recommendations", section: "stockup", childOf: "备货中心", permission: "stockup_recommendations_view" },
-  { label: "供应链执行", icon: PackageCheck, hash: "#stockup-execution", section: "stockup", childOf: "备货中心", permission: "stockup_request_accept", additionalPermissions: ["stockup_execution_update", "stockup_execution_view"] },
-  { label: "物流与到仓", icon: Truck, hash: "#stockup-logistics", section: "stockup", childOf: "备货中心", permission: "stockup_shipment_update", additionalPermissions: ["stockup_receipt_confirm", "stockup_execution_manage"] },
-  { label: "智能装柜", icon: ContainerIcon, hash: "#container-loading", section: "stockup", childOf: "备货中心", permission: "container_loading_view", additionalPermissions: ["container_loading_manage", "container_loading_confirm"] },
-  { label: "成本结算", icon: Coins, hash: "#stockup-cost", section: "stockup", childOf: "备货中心", permission: "stockup_cost_edit", additionalPermissions: ["stockup_cost_review", "stockup_cost_lock", "stockup_workflow_manage"] },
-  { label: "月度成本", icon: Calculator, hash: "#stockup-cost-report", section: "stockup", childOf: "备货中心", permission: "stockup_cost_report_view", additionalPermissions: ["stockup_workflow_manage"] },
-  { label: "生产中心", icon: Factory, hash: "#production", section: "stockup", childOf: "备货中心", permission: "production_view" },
-  { label: "业务链路", icon: GitBranch, hash: "#business-chain", section: "stockup", childOf: "备货中心", permission: "business_chain_view", adminOnly: true },
-  { label: "订单分析", icon: FileText, hash: "#order-analysis", section: "analysis", permission: "order_analysis" },
-  { label: "经营贡献", icon: BarChart3, hash: "#performance", section: "analysis", permission: "performance_analysis" },
-  { label: "复盘中心", icon: Activity, hash: "#review-center", section: "analysis", permission: "action_log", adminOnly: true },
-  { label: "同舟AI", icon: Bot, hash: "#tongzhou-ai", section: "settings", beta: true, permission: "tongzhou_ai" },
-  { label: "快捷导航", icon: Globe2, hash: "#quick-nav", section: "settings", permission: "quick_nav" },
-  { label: "妙手 ERP", icon: Store, hash: "#miaoshou", section: "settings", permission: "miaoshou_alias", additionalPermissions: ["miaoshou_automation", "miaoshou_config"] },
-  { label: "采集中心", icon: Server, hash: "#collectors", section: "settings", permission: "performance_analysis" },
-  { label: "Ozon 订单", icon: ShoppingBag, hash: "#ozon-orders", section: "settings", permission: "ozon_orders", additionalPermissions: ["ozon_order_push", "ozon_config"] },
-  { label: "仓库授权", icon: ShieldCheck, hash: "#warehouses", section: "settings", permission: "warehouses" },
-  { label: "企业微信通知", icon: BellRing, hash: "#wecom-notifications", section: "settings", permission: "notifications" },
-  { label: "验证码中心", icon: KeyRound, hash: "#verification-codes", section: "settings", permission: "verification_code_view", alternativePermission: "verification_code_manage" },
-  { label: "用户管理", icon: Lock, hash: "#users", section: "settings", permission: "users" },
-  { label: "协同组织与账号", icon: ShieldCheck, hash: "#collaboration-accounts", section: "settings", permission: "operations" },
-  { label: "操作日志", icon: List, hash: "#action-log", section: "settings", permission: "action_log" },
-  { label: "系统备份", icon: ArchiveRestore, hash: "#system-backup", section: "settings", permission: "system_backup", adminOnly: true },
-  { label: "API 接入", icon: KeyRound, hash: "#api-access", section: "settings", permission: "api_access" },
 ];
 
 const hermesHandoffRoutes = new Set(["#inventory", "#movement", "#movement-analysis", "#stockup", "#stockup-recommendations", "#stockup-execution", "#production"]);
@@ -515,7 +519,13 @@ const navigationDisplayLabels: Record<string, string> = {
   动销监控: "库存风险",
   动销分析: "动销趋势与对账",
   库存同步: "库存同步",
-  备货中心: "备货协同",
+  备货中心: "备货单",
+  海外仓协同: "海外仓工单与售后",
+  物流与到仓: "物流与收货",
+  成本结算: "备货成本结算",
+  快捷导航: "常用网址",
+  仓库授权: "仓库连接与授权",
+  用户管理: "用户与权限",
 };
 
 function navigationDisplayLabel(view: string) {
@@ -528,7 +538,7 @@ viewHashMap["#orders"] = "经营总览";
 function getInitialView() {
   const routeHash = window.location.hash.split("?", 1)[0];
   if (routeHash === "#after-sales" && new URLSearchParams(window.location.hash.split("?", 2)[1] || "").get("module") === "collaboration_tasks") return "伙伴协同";
-  return viewHashMap[routeHash] ?? "经营总览";
+  return viewHashMap[routeHash] ?? "我的工作台";
 }
 
 function hashForView(view: string) {
@@ -537,6 +547,7 @@ function hashForView(view: string) {
 
 function authorizedNavItems(user: AuthUser, includeHidden = false) {
   const allowedItems = navItems.filter((item) => {
+    if (item.hash === "#home") return user.role !== "guest";
     if (!includeHidden && "hidden" in item && item.hidden) return false;
     if ("adminOnly" in item && item.adminOnly && user.role !== "admin") return false;
     const requiredPermissions = "requiredPermissions" in item && Array.isArray(item.requiredPermissions) ? item.requiredPermissions : [];
@@ -552,12 +563,7 @@ function authorizedNavItems(user: AuthUser, includeHidden = false) {
         : hasUserPermission(user, permission)
     ));
   });
-  const allowedLabels = new Set(allowedItems.map((item) => item.label));
-  return allowedItems.map((item) => (
-    "childOf" in item && item.childOf && !allowedLabels.has(item.childOf)
-      ? { ...item, childOf: undefined }
-      : item
-  ));
+  return allowedItems;
 }
 
 function visibleNavItems(user: AuthUser) {
@@ -1098,6 +1104,7 @@ function createBrowserIdempotencyKey(prefix: string) {
 
 function App() {
   const [activeView, setActiveView] = React.useState(getInitialView);
+  const [currentHash,setCurrentHash]=React.useState(window.location.hash);
   const [dashboardReason, setDashboardReason] = React.useState("");
   React.useEffect(() => {
     if (activeView !== "经营贡献") setDashboardReason("");
@@ -1149,6 +1156,7 @@ function App() {
   const [currentUser, setCurrentUser] = React.useState<AuthUser>(getStoredUser);
   const [authReady, setAuthReady] = React.useState(false);
   const [languageSaving, setLanguageSaving] = React.useState(false);
+  const pendingRoute = React.useRef(window.location.hash);
   const [blockedView, setBlockedView] = React.useState("");
   const [globalSearch, setGlobalSearch] = React.useState("");
   const [productSearchKeyword, setProductSearchKeyword] = React.useState("");
@@ -1191,7 +1199,12 @@ function App() {
   }, [authReady]);
 
   React.useEffect(() => {
-    const syncViewFromHash = () => setActiveView(getInitialView());
+    const syncViewFromHash = () => {
+      setActiveView(getInitialView());
+      setCurrentHash(window.location.hash);
+      setMobileNavOpen(false);
+      setBlockedView("");
+    };
     window.addEventListener("hashchange", syncViewFromHash);
     return () => window.removeEventListener("hashchange", syncViewFromHash);
   }, []);
@@ -1220,8 +1233,12 @@ function App() {
     const allowed = allowedItems.some((item) => item.label === activeView);
     if (allowed) return;
     const fallbackView = allowedItems[0]?.label || "产品库";
-    if (activeView !== fallbackView) setBlockedView(activeView);
-    handleViewChange(fallbackView, { clearBlocked: false });
+    if (currentUser.role === "guest" && activeView !== "我的工作台") {
+      pendingRoute.current = window.location.hash;
+      setBlockedView(activeView);
+    }
+    setActiveView(fallbackView);
+    if (currentUser.role !== "guest") history.replaceState(null,"",hashForView(fallbackView));
   }, [authReady, permissionSignature, activeView]);
 
   React.useEffect(() => {
@@ -1270,6 +1287,11 @@ function App() {
     try {
       const data = await fetchCurrentUser();
       setCurrentUser(data.user);
+      if (!options.preserveOnError && !window.location.hash && data.user.role !== "guest") {
+        const start = landing(data.user,visibleNavItems(data.user));
+        setActiveView(start.label);
+        history.replaceState(null,"",start.hash);
+      }
     } catch {
       if (!options.preserveOnError) {
         setCurrentUser({ role: "guest", roleLabel: "游客", permissions: ["product_view"], locale: "zh-CN" });
@@ -1952,12 +1974,12 @@ function App() {
   async function activateLoggedInUser(user: AuthUser, targetView = blockedView) {
     setCurrentUser(user);
     setBlockedView("");
-    const allowedItems = visibleNavItems(user);
-    if (targetView && allowedItems.some((item) => item.label === targetView)) {
-      handleViewChange(targetView);
-    } else {
-      handleViewChange(allowedItems[0]?.label || "产品库");
-    }
+    const target = authorizedNavItems(user,true).find(item=>item.label===targetView);
+    if(target && pendingRoute.current.split("?")[0]===target.hash){
+      setActiveView(target.label);
+      window.location.hash=pendingRoute.current;
+    } else handleViewChange(target?.label || landing(user,visibleNavItems(user)).label);
+    pendingRoute.current="";
   }
 
   async function handleLogin(input: { username?: string; password?: string; code?: string }) {
@@ -1976,6 +1998,11 @@ function App() {
     setDashboardSummary(null);
     setDashboardBusy(false);
     logoutInternal();
+    pendingRoute.current="";
+    history.replaceState(null,"",window.location.pathname + window.location.search);
+    setActiveView("产品库");
+    setProductSearchKeyword("");
+    setGlobalSearch("");
     setCurrentUser({ role: "guest", roleLabel: "游客", permissions: ["product_view"], locale: "zh-CN" });
     setQualificationPayload(null);
     setAssetPayload(null);
@@ -2050,9 +2077,20 @@ function App() {
     });
   }
 
+  const menu = destinations(visibleNavItems(currentUser).map(item=>({
+    hash:item.hash, name:navigationDisplayLabel(item.label), old:item.label,
+    group:navSections.find(g=>g.id===item.section)?.label || "", icon:item.icon
+  })), currentUser);
+  React.useEffect(()=>{
+    if(!authReady || currentUser.role==="guest") return;
+    const hash=hashForView(activeView);
+    const exact=currentHash.split("?")[0]===hash && menu.some(i=>i.hash===currentHash);
+    if(menu.some(i=>i.hash===hash)) remember(currentUser,exact ? currentHash : hash);
+  },[activeView,currentHash,authReady,currentUser.id,permissionSignature]);
   const currentLocale = normalizeUiLocale(currentUser.locale);
   const canRenderActiveView = authReady && authorizedNavItems(currentUser, true).some((item) => item.label === activeView);
   const currentNavItem = authorizedNavItems(currentUser, true).find((item) => item.label === activeView);
+  const currentTitle=menu.find(i=>i.hash===currentHash && currentHash.startsWith(hashForView(activeView)+"?"))?.name || navigationDisplayLabel(activeView);
   const currentNavSection = navSections.find((section) => section.id === currentNavItem?.section);
   const activeRoute = hashForView(activeView);
   const canHandoffToHermes = activeView !== "智能体工作台"
@@ -2081,6 +2119,11 @@ function App() {
           open={mobileNavOpen}
         />
         <div className="workspace">
+        {authReady && currentUser.role!=="guest" && <nav className="lp-mobile" aria-label="移动快捷入口">
+          <button onClick={()=>{handleViewChange("我的工作台");window.scrollTo(0,0)}}><Home size={17}/>首页</button>
+          <a href="#home?tab=tasks" onClick={()=>document.getElementById("lp-tasks")?.scrollIntoView()}>待办</a>
+          <button onClick={()=>setMobileNavOpen(true)}><Menu size={17}/>全部</button>
+        </nav>}
         <header className="topbar">
           <button className="icon-button mobile-only" onClick={() => setMobileNavOpen(true)} aria-label="打开导航">
             <Menu size={20} />
@@ -2089,16 +2132,17 @@ function App() {
             <div className="topbar-breadcrumb" aria-label="当前位置">
               <span>{translate(currentLocale, currentNavSection?.label || "工作台")}</span>
               <ChevronRight size={13} />
-              <strong>{translate(currentLocale, navigationDisplayLabel(activeView))}</strong>
+              <strong>{translate(currentLocale, currentTitle)}</strong>
             </div>
-            <h1>{translate(currentLocale, navigationDisplayLabel(activeView))}</h1>
+            <h1>{translate(currentLocale, currentTitle)}</h1>
           </div>
           <div className="topbar-actions">
+            {authReady && currentUser.role!=="guest" && <MenuFinder key={currentUser.id+permissionSignature} user={currentUser} items={menu} onPick={()=>{setBlockedView("");setMobileNavOpen(false)}}/>}
             {canHandoffToHermes ? <button className="hermes-handoff-button" type="button" onClick={openCurrentPageInHermes}><Bot size={16} />交给智能体</button> : null}
-            <form className="search-box" onSubmit={handleGlobalSearch}>
+            {hasUserPermission(currentUser,"product_view") && <form className="search-box" onSubmit={handleGlobalSearch}>
               <Search size={16} />
               <input aria-label="全局搜索商品或 SKU" value={globalSearch} onChange={(event) => setGlobalSearch(event.target.value)} placeholder="全局搜索商品 / SKU" />
-            </form>
+            </form>}
             <label className={`language-switcher ${languageSaving ? "is-saving" : ""}`} title={translate(currentLocale, languageSaving ? "正在保存语言偏好" : "切换语言")} data-i18n-skip>
               <Globe2 size={16} />
               <select
@@ -2170,6 +2214,9 @@ function App() {
               <span>系统确认账号权限后再读取页面数据，避免无权限接口被提前请求。</span>
             </div>
           </section>
+        ) : activeView === "我的工作台" ? (
+          <Launchpad key={JSON.stringify([currentUser.id,permissionSignature,currentUser.dataScopes,currentUser.externalOrg])}
+            items={menu} user={currentUser} searchProduct={keyword=>{setProductSearchKeyword(keyword);handleViewChange("产品库")}} />
         ) : activeView === "智能体工作台" ? (
           <React.Suspense fallback={<div className="loading-screen"><LoaderCircle className="spinning" size={24} /><span>正在加载智能体工作台…</span></div>}>
             <HermesAgentWorkspace currentUser={currentUser} />
@@ -2259,6 +2306,7 @@ function App() {
           /></React.Suspense>
         ) : activeView === "经营贡献" ? (
           <PerformanceAnalysisPage
+            canReadRevenue={hasUserPermission(currentUser,"performance_revenue")}
             canReconcile={hasUserPermission(currentUser, "inventory_reconciliation")}
             canViewProducts={hasUserPermission(currentUser, "product_view")}
             initialReason={dashboardReason}
@@ -2765,6 +2813,14 @@ function Sidebar({
 }) {
   const { t } = useI18n();
   const items = visibleNavItems(currentUser);
+  const dailyAllowed = hasUserPermission(currentUser,"performance_revenue");
+  const [dailyOpen,showDaily]=React.useState(false);
+  React.useEffect(()=>{
+    const update=()=>showDaily(window.location.hash==="#performance?tab=daily");
+    update();
+    window.addEventListener("hashchange",update);
+    return ()=>window.removeEventListener("hashchange",update);
+  },[]);
   const activeSectionId = items.find((item) => item.label === activeView)?.section || "";
   const CollapseIcon = collapsed ? PanelLeftOpen : PanelLeftClose;
   const activeItemRef = React.useRef<HTMLButtonElement | null>(null);
@@ -2821,8 +2877,11 @@ function Sidebar({
         </div>
         <div className="sidebar-scroll-region">
           <nav aria-label="主导航">
+            {currentUser.role!=="guest" && <button type="button" className={"lp-home-link "+(activeView==="我的工作台"?"active":"")} title="我的工作台" onClick={()=>onChange("我的工作台")}><Home size={18}/><span className="nav-label-wrap">{t("我的工作台")}</span></button>}
             {navSections.map((section) => {
-              const sectionItems = items.filter((item) => item.section === section.id);
+              const sectionItems = items.filter(item=>item.section===section.id && item.hash!=="#home")
+                .flatMap(item=>item.hash==="#performance" && dailyAllowed
+                  ? [{...item,hash:"#performance?tab=daily",label:"店铺日报",icon:Store},item] : [item]);
               if (!sectionItems.length) return null;
               const sectionCollapsed = collapsedSections.has(section.id);
               return (
@@ -2842,14 +2901,21 @@ function Sidebar({
                   <div className={`sidebar-nav-items ${sectionCollapsed ? "is-collapsed" : ""}`}>
                     {sectionItems.map((item) => {
                       const Icon = item.icon;
-                      const active = activeView === item.label;
-                      const childActive = !item.childOf && sectionItems.some((candidate) => candidate.childOf === item.label && candidate.label === activeView);
+                      const daily = item.hash==="#performance?tab=daily";
+                      const active = daily ? activeView==="经营贡献" && dailyOpen :
+                        activeView===item.label && !(item.hash==="#performance" && dailyAllowed && dailyOpen);
                       return (
                         <button
                           key={item.label}
                           ref={active ? activeItemRef : undefined}
-                          className={`${active ? "active" : childActive ? "parent-active" : ""} ${item.childOf ? "nav-child" : ""}`}
-                          onClick={() => onChange(item.label)}
+                          className={active ? "active" : ""}
+                          onClick={() => {
+                            if (daily) {
+                              window.location.hash=item.hash;
+                              window.dispatchEvent(new Event("tz-open-route"));
+                              onClose();
+                            } else onChange(item.label);
+                          }}
                           title={collapsed ? t(navigationDisplayLabel(item.label)) : undefined}
                         >
                           <Icon size={18} />
@@ -8995,6 +9061,11 @@ type RoleDraft = {
 function UserManagement({ userPayload, projectTeams, warehousePayload }: { userPayload: UserManagementPayload | null; projectTeams: WecomProjectTeam[]; warehousePayload: WarehousePayload | null }) {
   const confirm = useConfirm();
   const [workspace, setWorkspace] = React.useState<"users" | "roles" | "org" | "partners" | "directory" | "inspect" | "projects" | "risks">("users");
+  function selectWorkspace(next: typeof workspace) {
+    setWorkspace(next);
+    window.location.hash = next==="users" ? "#users" : "#users?tab="+next;
+  }
+  useRouteTab("#users", ["users","roles","inspect","org","partners","projects","risks","directory"],setWorkspace);
   const [focusPlan, focus] = React.useState("");
   const [riskRevision, refreshRisks] = React.useReducer((n:number)=>n+1,0);
   const [versionId, viewVersions] = React.useState("");
@@ -9197,7 +9268,7 @@ function UserManagement({ userPayload, projectTeams, warehousePayload }: { userP
     const distributorRole = roles.find((role) => role.type === "distributor" && role.status === "active");
     const raw = application.phone || application.wechat || application.email.split("@")[0] || application.contactName || application.companyName;
     const username = raw.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "").slice(0, 32) || `partner${Date.now().toString(36)}`;
-    setWorkspace("users");
+    selectWorkspace("users");
     setForm({
       username,
       password: "",
@@ -9475,14 +9546,14 @@ function UserManagement({ userPayload, projectTeams, warehousePayload }: { userP
       </section>
 
       <nav className="access-workspace-tabs" aria-label="用户权限管理工作区">
-        <button type="button" className={workspace === "users" ? "active" : ""} onClick={() => setWorkspace("users")}><Lock size={16} />用户账号<span>{users.length}</span></button>
-        <button type="button" className={workspace === "roles" ? "active" : ""} onClick={() => setWorkspace("roles")}><ShieldCheck size={16} />角色模板<span>{roles.length}</span></button>
-        <button type="button" className={workspace === "inspect" ? "active" : ""} onClick={() => setWorkspace("inspect")}><ShieldCheck size={16} />权限查询</button>
-        <button type="button" className={workspace === "projects" ? "active" : ""} onClick={() => {focus("");setWorkspace("projects")}}>项目权限</button>
-        <RiskTab active={workspace==="risks"} revision={riskRevision} open={()=>setWorkspace("risks")} />
-        <button type="button" className={workspace === "org" ? "active" : ""} onClick={() => setWorkspace("org")}><Network size={16} />组织架构</button>
-        <button type="button" className={workspace === "partners" ? "active" : ""} onClick={()=>setWorkspace("partners")}>外部组织</button>
-        <button type="button" className={workspace === "directory" ? "active" : ""} onClick={() => setWorkspace("directory")}>简道云成员</button>
+        <button type="button" className={workspace === "users" ? "active" : ""} onClick={() => selectWorkspace("users")}><Lock size={16} />用户账号<span>{users.length}</span></button>
+        <button type="button" className={workspace === "roles" ? "active" : ""} onClick={() => selectWorkspace("roles")}><ShieldCheck size={16} />角色模板<span>{roles.length}</span></button>
+        <button type="button" className={workspace === "inspect" ? "active" : ""} onClick={() => selectWorkspace("inspect")}><ShieldCheck size={16} />权限查询</button>
+        <button type="button" className={workspace === "projects" ? "active" : ""} onClick={() => {focus("");selectWorkspace("projects")}}>项目权限</button>
+        <RiskTab active={workspace==="risks"} revision={riskRevision} open={()=>selectWorkspace("risks")} />
+        <button type="button" className={workspace === "org" ? "active" : ""} onClick={() => selectWorkspace("org")}><Network size={16} />组织架构</button>
+        <button type="button" className={workspace === "partners" ? "active" : ""} onClick={()=>selectWorkspace("partners")}>外部组织</button>
+        <button type="button" className={workspace === "directory" ? "active" : ""} onClick={() => selectWorkspace("directory")}>简道云成员</button>
       </nav>
 
       {workspace !== "org" && message ? <div className={`notice access-global-notice ${/失败|不能|不存在|不能为空|必须/.test(message) ? "warning" : ""}`} role="status">{message}</div> : null}
@@ -10230,7 +10301,7 @@ function performanceDefaultRange() {
 }
 
 function PerformanceAnalysisPage({
-  canReconcile, canViewProducts,
+  canReadRevenue, canReconcile, canViewProducts,
   initialReason,
   payload,
   loading,
@@ -10247,7 +10318,7 @@ function PerformanceAnalysisPage({
   syncing,
   canSync,
 }: {
-  canReconcile: boolean; canViewProducts: boolean;
+  canReadRevenue:boolean; canReconcile: boolean; canViewProducts: boolean;
   initialReason?: string;
   payload: PerformanceAnalyticsPayload | null;
   loading: boolean;
@@ -10266,6 +10337,12 @@ function PerformanceAnalysisPage({
 }) {
   const defaults = performanceDefaultRange();
   const [tab, setTab] = React.useState<"products" | "brands" | "quality" | "sources" | "costs" | "shops" | "daily">(initialReason ? "quality" : "products");
+
+  function openTab(next: typeof tab) {
+    setTab(next);
+    const target="#performance?tab="+next;
+    if (location.hash!==target) location.hash=target;
+  }
   const [busy, setBusy] = React.useState(false);
   const [dateFrom, setDateFrom] = React.useState(payload?.filters.dateFrom || defaults.dateFrom);
   const [dateTo, setDateTo] = React.useState(payload?.filters.dateTo || defaults.dateTo);
@@ -10303,6 +10380,7 @@ function PerformanceAnalysisPage({
   const [transactionMessage, setTransactionMessage] = React.useState("");
   const totals = payload?.totals;
   const permissions = payload?.permissions || { revenue: false, cost: false, profit: false, manageRates: false, manageCosts: false, manageTransactionSource: false };
+  useRouteTab<typeof tab>("#performance",["products","brands","shops","quality",...(permissions.cost?["costs" as const]:[]),...(canReadRevenue && permissions.revenue ? ["daily" as const,"sources" as const] : [])],setTab);
   const orderJobRunning = Boolean(orderSyncJob && ["queued", "running"].includes(orderSyncJob.status));
   const latestRates = React.useMemo(() => {
     const values = new Map<string, number>();
@@ -10908,16 +10986,16 @@ function PerformanceAnalysisPage({
 
       <section className="performance-workspace">
         <div className="performance-tabs">
-          {permissions.revenue ? <button className={tab === "daily" ? "active" : ""} type="button" onClick={() => setTab("daily")}><Store size={15} />店铺日报</button> : null}
-          <button className={tab === "products" ? "active" : ""} type="button" onClick={() => setTab("products")}>产品贡献 <span>{formatNumber(payload?.resultCounts?.products ?? payload?.products.length ?? 0)}</span></button>
-          <button className={tab === "brands" ? "active" : ""} type="button" onClick={() => setTab("brands")}>品牌贡献 <span>{formatNumber(payload?.resultCounts?.brands ?? payload?.brands.length ?? 0)}</span></button>
-          <button className={tab === "quality" ? "active" : ""} type="button" onClick={() => setTab("quality")}>数据校对中心 <span>{formatNumber(qualityIssueTypeCount)} 项</span></button>
-          {permissions.revenue ? <button className={tab === "sources" ? "active" : ""} type="button" onClick={() => setTab("sources")}><DatabaseZap size={15} />交易对账 <span>{formatPercentValue(transactionSource?.reconciliation.orderMatchRate)}</span></button> : null}
-          {permissions.cost ? <button className={tab === "costs" ? "active" : ""} type="button" onClick={() => setTab("costs")}><Settings size={15} />成本维护 <span>{formatNumber((payload?.packagingFeeRules.length || 0) + (payload?.metadata.enabledSupplementalCostCount || 0))}</span></button> : null}
-          <button className={tab === "shops" ? "active" : ""} type="button" onClick={() => setTab("shops")}>店铺归属 <span>{formatNumber(payload?.shopDirectory.shops.length || 0)}</span></button>
+          {canReadRevenue && permissions.revenue ? <button className={tab === "daily" ? "active" : ""} type="button" onClick={() => openTab("daily")}><Store size={15} />店铺日报</button> : null}
+          <button className={tab === "products" ? "active" : ""} type="button" onClick={() => openTab("products")}>产品贡献 <span>{formatNumber(payload?.resultCounts?.products ?? payload?.products.length ?? 0)}</span></button>
+          <button className={tab === "brands" ? "active" : ""} type="button" onClick={() => openTab("brands")}>品牌贡献 <span>{formatNumber(payload?.resultCounts?.brands ?? payload?.brands.length ?? 0)}</span></button>
+          <button className={tab === "quality" ? "active" : ""} type="button" onClick={() => openTab("quality")}>数据校对中心 <span>{formatNumber(qualityIssueTypeCount)} 项</span></button>
+          {permissions.revenue ? <button className={tab === "sources" ? "active" : ""} type="button" onClick={() => openTab("sources")}><DatabaseZap size={15} />交易对账 <span>{formatPercentValue(transactionSource?.reconciliation.orderMatchRate)}</span></button> : null}
+          {permissions.cost ? <button className={tab === "costs" ? "active" : ""} type="button" onClick={() => openTab("costs")}><Settings size={15} />成本维护 <span>{formatNumber((payload?.packagingFeeRules.length || 0) + (payload?.metadata.enabledSupplementalCostCount || 0))}</span></button> : null}
+          <button className={tab === "shops" ? "active" : ""} type="button" onClick={() => openTab("shops")}>店铺归属 <span>{formatNumber(payload?.shopDirectory.shops.length || 0)}</span></button>
         </div>
 
-        {tab === "daily" ? (
+        {tab === "daily" && canReadRevenue && permissions.revenue ? (
           <ShopDailyReport filters={{
             dateFrom: payload?.filters.dateFrom || defaults.dateFrom,
             dateTo: payload?.filters.dateTo || defaults.dateTo,

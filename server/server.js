@@ -11236,6 +11236,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       sendJson(res, 200, afterSalesService.list({
+        summaryOnly: url.searchParams.get("mode") === "workbench-counts",
         status: url.searchParams.get("status"),
         keyword: url.searchParams.get("keyword"),
         dataScopes: warehouseCollaborationDataScopes(auth),
@@ -13086,6 +13087,21 @@ const server = http.createServer(async (req, res) => {
       } catch (error) {
         sendJson(res, canvasAiErrorStatus(error), canvasAiErrorPayload(error, "查询同舟AI 视频任务失败。"));
       }
+      return;
+    }
+
+    if (url.pathname === "/api/external-organizations/reminders" && req.method === "GET") {
+      const auth = getAuth(req);
+      if (auth.role !== "admin" || !hasPermission(auth, "users")) {
+        sendJson(res, 403, { ok: false, message: "无权查看合作提醒。" });
+        return;
+      }
+      res.setHeader("Cache-Control","no-store");
+      const { orgs } = partners.run(auth, [], []);
+      sendJson(res, 200, {
+        ok: true, pending: orgs.filter(o => o.pending).length,
+        soon: orgs.filter(o => o.state === "合作中" && o.days !== null && o.days <= 30).length,
+      });
       return;
     }
 
