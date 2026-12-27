@@ -449,3 +449,66 @@
 .mr-table { min-width: 780px; }
 .mr-table th { white-space: nowrap; }
 .mr-table td:nth-child(2) { min-width: 150px; }
+
+/* 数据质量：摘要保持单行，长列表只在独立面板内滚动。 */
+.dq-queue-card { text-align: left; color: inherit; font: inherit; }
+.dq-queue-card:enabled { cursor: pointer; }
+.dq-queue-card:enabled:hover { border-color: var(--red); }
+.dq-queue-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  min-width: 0;
+}
+.dq-queue-strip > svg { flex: none; color: var(--muted); }
+.dq-queue-strip > button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px 8px;
+  font-size: 13px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.dq-queue-strip > button:last-of-type { margin-left: auto; flex: none; font-weight: 600; }
+.dq-queue-strip > button:hover { background: color-mix(in srgb, var(--text) 6%, transparent); }
+.dq-queue-strip > button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dq-queue-strip > button b { color: var(--red); }
+body:has(.dq-queue[open]) { overflow: hidden; }
+.dq-queue {
+  inset: 0 0 0 auto;
+  margin: 0;
+  border: none;
+  padding: 0;
+  width: min(560px, 100%);
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  background: var(--panel-solid, var(--panel));
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+.dq-queue[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.dq-queue::backdrop { background: rgba(15, 23, 42, .34); }
+.dq-queue header { padding: 18px; display: grid; gap: 10px; border-bottom: 1px solid var(--line); }
+.dq-queue header > div { display: flex; align-items: center; justify-content: space-between; }
+.dq-queue h4 { margin: 0; font-size: 17px; }
+.dq-queue small { margin-left: 6px; color: var(--muted); font-weight: 400; }
+.dq-queue :is(input,select) { width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: inherit; padding: 9px; font-size: 14px; }
+.dq-queue ul { margin: 0; padding: 0 18px; list-style: none; overflow-y: auto; overscroll-behavior: contain; }
+.dq-queue li { padding: 16px 0; border-bottom: 1px solid var(--line); font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.dq-queue li b { display: block; margin-top: 4px; font-size: 13px; color: var(--red); }
+.dq-queue li p { margin: 4px 0; }
+.dq-queue details { color: var(--muted); font-size: 13px; white-space: pre-wrap; }
+.dq-queue summary { cursor: pointer; }
+@media (max-width: 780px) {
+  .dq-queue-strip > button:is(:nth-of-type(2), :nth-of-type(3)):not(:last-of-type) { display: none; }
+}
