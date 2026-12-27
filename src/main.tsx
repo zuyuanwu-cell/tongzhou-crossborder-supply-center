@@ -1,3 +1,4 @@
+import { AgentConnect } from "./AgentConnect";
 import { Home } from "lucide-react";
 import { Launchpad, MenuFinder, destinations, remember, landing, useRouteTab } from "./Launchpad";
 import { RiskTab, RiskCenter } from "./RiskCenter";
@@ -515,6 +516,7 @@ const navItems = [
 const hermesHandoffRoutes = new Set(["#inventory", "#movement", "#movement-analysis", "#stockup", "#stockup-recommendations", "#stockup-execution", "#production"]);
 
 const navigationDisplayLabels: Record<string, string> = {
+  "API 接入": "MCP 与 API",
   经营总览: "经营工作台",
   动销监控: "库存风险",
   动销分析: "动销趋势与对账",
@@ -8157,6 +8159,15 @@ function ActionLogPage({ payload, onRefresh }: { payload: ActionLogPayload | nul
 }
 
 function AgentApiAccessPage({ currentUser }: { currentUser: AuthUser }) {
+  const [tab, setTab] = React.useState("AI 连接");
+  const [resources, setResources] = React.useState<{ type: string; label: string }[]>();
+  function changeTab(next: string) {
+    if (next !== tab) {
+      setNewApiKey("");
+      setTab(next);
+      setNotice("");
+    }
+  }
   const confirm = useConfirm();
   const [keys, setKeys] = React.useState<AgentApiKey[]>([]);
   const [loadingKeys, setLoadingKeys] = React.useState(true);
@@ -8182,6 +8193,7 @@ function AgentApiAccessPage({ currentUser }: { currentUser: AuthUser }) {
     setError("");
     try {
       const payload = await fetchAgentApiKeys();
+      setResources(payload.mcpResources);
       setKeys(payload.keys || []);
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : "读取 Agent API Key 失败。");
@@ -8205,6 +8217,7 @@ function AgentApiAccessPage({ currentUser }: { currentUser: AuthUser }) {
     setNotice("");
     try {
       const payload = await createAgentApiKey({ name, expiresInDays, scopes: allowStockupDrafts ? ["agent:read", "stockup_request_draft_create"] : ["agent:read"] });
+      setAllowStockupDrafts(false);
       setNewApiKey(payload.apiKey);
       setNotice("API Key 已创建。完整密钥只显示这一次，请立即复制到 Agent 配置中。");
       await loadKeys();
@@ -8236,34 +8249,28 @@ function AgentApiAccessPage({ currentUser }: { currentUser: AuthUser }) {
   }
 
   async function handleCopy(value: string, message: string) {
-    await copyText(value);
-    setNotice(message);
+    try {
+      await copyText(value);
+      setNotice(message);
+    } catch {
+      setNotice("");
+      setError("无法访问剪贴板，请选中文本手动复制。");
+    }
   }
 
   return (
     <main className="movement-page agent-api-page">
-      <section className="panel agent-api-hero">
-        <div>
-          <p className="eyebrow">Agent Developer Access</p>
-          <h2>让你的 Agent 安全读取同舟数据</h2>
-          <p>API Key 只允许调用只读 Agent 索引及明确声明的分析接口，并实时继承当前账号“{currentUser.displayName || currentUser.username}”的角色和停用状态。</p>
-        </div>
-        <div className="agent-api-hero-actions">
-          <a className="ghost-button" href={openApiUrl} target="_blank" rel="noreferrer">
-            <FileText size={16} />
-            打开 OpenAPI
-          </a>
-          <button className="sync-button" type="button" onClick={() => void handleCopy(agentConfig, "Agent 环境变量已复制。")}>
-            <Copy size={16} />
-            复制接入配置
-          </button>
-        </div>
-      </section>
-
+      <nav className="tz-tabs" aria-label="接入方式">
+        {["AI 连接", "密钥管理", "API 文档"].map(item =>
+          <button key={item} aria-pressed={tab === item} onClick={() => changeTab(item)}>{item}</button>
+        )}
+      </nav>
       {error ? <div className="notice danger">{error}</div> : null}
-      {notice ? <div className="notice good">{notice}</div> : null}
-
-      <section className="agent-api-layout">
+      {notice ? <div className="notice good" role="status">{notice}</div> : null}
+      {tab === "AI 连接" && <AgentConnect keys={keys} loading={loadingKeys} resources={resources}
+        owner={currentUser.displayName || currentUser.username || "当前账号"} url={apiBaseUrl + "/api/agent/mcp"}
+        manage={() => changeTab("密钥管理")} copy={handleCopy} format={formatDateTime} />}
+      {tab === "密钥管理" &&
         <div className="panel agent-api-key-panel">
           <div className="section-title-row">
             <div>
@@ -8307,6 +8314,7 @@ function AgentApiAccessPage({ currentUser }: { currentUser: AuthUser }) {
                   复制完整 Key
                 </button>
                 <button className="ghost-button" type="button" onClick={() => setNewApiKey("")}>我已保存</button>
+                <button className="ghost-button" type="button" onClick={() => changeTab("AI 连接")}>已保存，去连接</button>
               </div>
             </div>
           ) : null}
@@ -8341,6 +8349,26 @@ function AgentApiAccessPage({ currentUser }: { currentUser: AuthUser }) {
             ))}
           </div>
         </div>
+
+      }
+      {tab === "API 文档" && <>
+      <section className="panel agent-api-hero">
+        <div>
+          <p className="eyebrow">Agent Developer Access</p>
+          <h2>让你的 Agent 安全读取同舟数据</h2>
+          <p>API Key 默认只读，创建备货草稿需单独授权。访问范围继承当前账号“{currentUser.displayName || currentUser.username}”的角色和停用状态。</p>
+        </div>
+        <div className="agent-api-hero-actions">
+          <a className="ghost-button" href={openApiUrl} target="_blank" rel="noreferrer">
+            <FileText size={16} />
+            打开 OpenAPI
+          </a>
+          <button className="sync-button" type="button" onClick={() => void handleCopy(agentConfig, "Agent 环境变量已复制。")}>
+            <Copy size={16} />
+            复制接入配置
+          </button>
+        </div>
+      </section>
 
         <div className="agent-api-docs">
           <section className="panel">
@@ -8427,7 +8455,7 @@ function AgentApiAccessPage({ currentUser }: { currentUser: AuthUser }) {
             ))}
           </section>
         </div>
-      </section>
+      </>}
     </main>
   );
 }

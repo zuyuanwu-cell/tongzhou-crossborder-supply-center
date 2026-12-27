@@ -61,6 +61,7 @@ import { buildWmsPushTask, buildWmsWarehouseOptions, normalizeWmsPushStore, publ
 import { authenticateLocalUser, createLocalUser, createSessionToken, jdyUserRecordData, jdyUserStatusData, normalizeRole, normalizeStoredUser, normalizeUiLocale, publicUser, userPermissionConfiguration, verifySessionToken } from "./user-auth.js";
 import { hasPermission, isWithinDataScope, normalizeDataScopes, projectCatalogProduct, projectProductBase, sanitizePermissionUpdate } from "./access-control.js";
 import { BUILTIN_ROLE_IDS, createUserRole, deleteUserRole, normalizeUserRoles, projectUserRoles, resolveUserRole, updateUserRole } from "./user-roles.js";
+import { handleMcp, mcpResources } from "./agent-mcp.js";
 import { createAgentIndexLayer } from "./agent-index.js";
 import { createAgentApiKeyStore } from "./agent-api-keys.js";
 import { initMiaoshouAutomation } from "./miaoshou-automation.js";
@@ -10092,6 +10093,17 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (url.pathname === "/api/agent/mcp") {
+      await handleMcp(req, res, {
+        index: agentIndexLayer, parseRequestBody, sendJson,
+        authorize(request) {
+          const auth = getAgentAuth(request);
+          return hasPermission(auth, "api_access") ? auth : null;
+        },
+      });
+      return;
+    }
+
     if (await agentIndexLayer.handle(req, res, url)) return;
 
     if (await containerLoadingApi(req, res, url)) return;
@@ -10283,6 +10295,7 @@ const server = http.createServer(async (req, res) => {
         ok: true,
         scope: "agent:read",
         availableScopes: ["agent:read", "stockup_request_draft_create"],
+        mcpResources: mcpResources(agentIndexLayer, auth),
         maxActiveKeys: 5,
         keys: agentApiKeyStore.listForUser(auth.user.id),
       });
