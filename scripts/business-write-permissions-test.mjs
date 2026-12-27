@@ -203,7 +203,7 @@ try {
   assert.equal((await call(admin, review, "PATCH", { status: "approved" })).application.status, "approved");
   await call(reader.token, statusPath, "PATCH", { status: "disabled" }, 401);
   assert.equal((await call(partner.token, "/api/me")).user.role, "distributor");
-  await call(admin, statusPath, "PATCH", { status: "disabled" }, 202);
+  await call(admin, statusPath, "PATCH", { status: "disabled" }, 200);
   assert.equal((await call(partner.token, "/api/me")).user.role, "guest");
   await call(partner.token, "/api/me/preferences", "PATCH", { locale: "en" }, 401);
   await call("", "/api/login", "POST", { username: "partner", password }, 401);

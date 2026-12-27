@@ -479,7 +479,7 @@ export function createStockupCollaborationService(store, {
     }
     const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
     const total = number(store.first(`SELECT COUNT(*) AS count FROM stockup_requests ${clause}`, params)?.count);
-    const listRows = store.all(`SELECT * FROM stockup_requests ${clause} ORDER BY
+    const listRows = filters.mode === "workbench-counts" ? [] : store.all(`SELECT * FROM stockup_requests ${clause} ORDER BY
       CASE priority WHEN '紧急' THEN 0 WHEN '加急' THEN 1 ELSE 2 END,
       CASE WHEN expected_arrival_at < date('now') AND status NOT IN ('completed','cancelled','rejected') THEN 0 ELSE 1 END,
       updated_at DESC LIMIT ? OFFSET ?`, [...params, pageSize, (page - 1) * pageSize]);
@@ -977,7 +977,11 @@ export function createStockupCollaborationService(store, {
     if (context.countries?.length) { where.push(`r.destination_country IN (${context.countries.map(() => "?").join(",")})`); params.push(...context.countries); }
     if (context.skus?.length) { where.push(`s.id IN (SELECT shipment_id FROM stockup_shipment_lines WHERE UPPER(sku) IN (${context.skus.map(() => "?").join(",")}))`); params.push(...context.skus); }
     const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
-    const shipments = store.all(`SELECT s.* FROM stockup_shipments s JOIN stockup_requests r ON r.id=s.request_id ${clause} ORDER BY s.updated_at DESC LIMIT 200`, params).map(hydrateShipment);
+    const source = `FROM stockup_shipments s JOIN stockup_requests r ON r.id=s.request_id ${clause}`;
+    if (filters.mode === "workbench-counts") {
+      return { ok: true, total: number(store.first(`SELECT COUNT(*) AS count ${source}`, params)?.count) };
+    }
+    const shipments = store.all(`SELECT s.* ${source} ORDER BY s.updated_at DESC LIMIT 200`, params).map(hydrateShipment);
     return { ok: true, shipments };
   }
 

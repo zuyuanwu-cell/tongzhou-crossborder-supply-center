@@ -277,6 +277,10 @@ function identityTokens(user = {}) {
     .filter(Boolean);
 }
 
+export function hasPartnerShopLimit(user) {
+  return Boolean(user?.externalOrg?.shopKeys?.length || user?.externalOrg?.projectGroups?.length);
+}
+
 export function shopProjectGroupMembership(user, team, knownAccountIds = new Set()) {
   const tokens = new Set(identityTokens(user));
   const matches = (value) => {
@@ -321,7 +325,12 @@ export function resolveShopScope({ user = {}, directory, canManageAll = false, a
     .filter(({ membership }) => membership !== "none");
   const teamsOfUser = memberships.map(({ team }) => team.name);
 
-  if (canManageAll) {
+  const limited = hasPartnerShopLimit(user);
+  const keys = new Set(user.externalOrg?.shopKeys || []);
+  const groups = new Set(user.externalOrg?.projectGroups || []);
+  const countries = new Set(user.externalOrg ? user.dataScopes?.countries : []);
+  const warehouses = new Set(user.externalOrg ? user.dataScopes?.warehouseIds : []);
+  if (canManageAll && !limited) {
     return {
       mode: "all",
       visibleShopKeys: null,
@@ -335,9 +344,18 @@ export function resolveShopScope({ user = {}, directory, canManageAll = false, a
 
   const leaderGroups = memberships.filter(({ membership }) => membership === "leader").map(({ team }) => team.name);
   const visible = new Set();
+  const allowedLeaders = leaderGroups.filter((name) => !groups.size || groups.has(name));
   let ownedShopCount = 0;
   let sharedShopCount = 0;
   for (const shop of Array.isArray(directory?.shops) ? directory.shops : []) {
+    if (countries.size && !countries.has(shop.country)) continue;
+    if (warehouses.size && !shop.warehouseIds?.some(id => warehouses.has(id))) continue;
+    if (keys.size && !keys.has(shop.key)) continue;
+    if (groups.size && !groups.has(text(shop.projectGroup))) continue;
+    if (canManageAll) {
+      visible.add(shop.key);
+      continue;
+    }
     const { owner, viewer } = directShopAccess(uniqueUser, shop);
     if (owner) ownedShopCount += 1;
     if (viewer) sharedShopCount += 1;
@@ -345,10 +363,10 @@ export function resolveShopScope({ user = {}, directory, canManageAll = false, a
   }
 
   return {
-    mode: leaderGroups.length ? "leader" : visible.size ? "assigned" : "unassigned",
+    mode: allowedLeaders.length ? "leader" : visible.size ? "assigned" : "unassigned",
     visibleShopKeys: visible,
-    teams: teamsOfUser,
-    leaderGroups,
+    teams: teamsOfUser.filter((name) => !groups.size || groups.has(name)),
+    leaderGroups: allowedLeaders,
     ownedShopCount,
     sharedShopCount,
     visibleShopCount: visible.size,

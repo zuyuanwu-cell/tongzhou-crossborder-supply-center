@@ -726,6 +726,7 @@ export function createAfterSalesService({ cachePath, uploadDir, performanceStore
       isAfterSalesTicketWithinScope(ticket, filters.dataScopes)
       && (!createdById || text(ticket.createdById) === createdById)
     ));
+    if (filters.summaryOnly) return { ok: true, summary: currentSummary(visibleTickets) };
     const tickets = visibleTickets.filter((ticket) => {
       if (status && status !== "all" && ticket.status !== status) return false;
       if (!keyword) return true;

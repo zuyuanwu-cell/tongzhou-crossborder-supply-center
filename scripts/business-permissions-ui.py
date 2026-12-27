@@ -8,9 +8,9 @@ from playwright.sync_api import sync_playwright
 fixture = json.load(sys.stdin)
 base = fixture["baseUrl"]
 assert re.fullmatch(r"http://127\.0\.0\.1:\d+", base)
-modules = {"产品库", "库存风险", "动销趋势与对账", "订单分析", "仓库信息", "仓库授权", "用户管理"}
+modules = {"产品库", "库存风险", "动销趋势与对账", "订单分析", "仓库信息", "仓库连接与授权", "用户与权限"}
 cases = [
-    ("north", "movement", {"产品库", "库存风险", "订单分析", "仓库信息", "仓库授权"}),
+    ("north", "movement", {"产品库", "库存风险", "订单分析", "仓库信息", "仓库连接与授权"}),
     ("south", "movement-analysis", {"订单分析", "动销趋势与对账"}),
     ("partner", "products", {"产品库"}),
 ]

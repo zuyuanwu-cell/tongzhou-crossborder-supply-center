@@ -64,6 +64,21 @@ try {
   save("warehouse-info", {
     warehouseInfo: warehouses.map(({ id, name, country }) => ({ id, name, country })),
   });
+  save("warehouse-sync", {
+    inventory: [
+      {
+        country: orders[0].country,
+        sku: "SKU-0",
+        warehouseId: "other",
+        availableQty: 899,
+        totalQty: 899,
+        lockedQty: 0,
+        inTransitQty: 0,
+      },
+    ],
+    products: [],
+    results: [],
+  });
   save("products", {
     catalog,
     productBase: catalog.map(({ sku }) => ({ sku, latestLandedUnitCostCny: 999 })),
@@ -71,7 +86,10 @@ try {
   });
   save("orders-sync", { orders, syncedAt: date + "T00:00:00.000Z", results: [] });
   save("order-analysis-settings", {
-    shopAssignments: Object.fromEntries(orders.map((o) => [shopDirectoryKey(o), { ownerName: o.shopName }])),
+    projectGroupTeams: orders.map((o) => ({ name: o.shopName, leaderIds: ["eastern", "western"] })),
+    shopAssignments: Object.fromEntries(
+      orders.map((o) => [shopDirectoryKey(o), { ownerName: o.shopName, projectGroup: o.shopName }]),
+    ),
   });
   const rows = orders.map((o, i) => ({
     sku: o.sku,
@@ -246,6 +264,101 @@ try {
     browser.stdin.end(JSON.stringify({ baseUrl, north, south, partner }));
     assert.equal(await done, 0);
   }
+  const owner = await account("ownerpartners", ["product_view"]);
+  const endpoint = "/api/external-organizations";
+  const rights = [
+    "product_view",
+    "distribution_price",
+    "warehouse_info",
+    "inventory",
+    "order_analysis",
+    "movement_analysis",
+    "movement_export",
+  ];
+  const first = await account("eastern", rights, {}, "distributor");
+  const second = await account("western", rights, {}, "distributor");
+  const unassigned = await account("noaccess", rights, {}, "distributor");
+  const partnerDraft = (person, i) => ({
+    name: "合作方" + i,
+    kind: "分销商",
+    role: "distributor",
+    owner: owner.id,
+    leader: person.id,
+    members: [person.id],
+    warehouseIds: ["id-warehouse"],
+    skus: [],
+    countries: [],
+    denied: i ? [] : ["distribution_price"],
+    projectGroups: [orders[i].shopName],
+    shopKeys: [shopDirectoryKey(orders[i])],
+  });
+  let state = await call(admin, endpoint);
+  const savePartner = async (draft, id = "", status = 200) => {
+    const next = await call(
+      admin,
+      endpoint,
+      "POST",
+      { id, revision: state.revision, action: "save", reason: "测试范围", draft },
+      status,
+    );
+    if (status === 200) state = next;
+  };
+  const east = partnerDraft(first, 0);
+  await savePartner({ ...east, shopKeys: ["missing"] }, "", 400);
+  await savePartner({ ...east, projectGroups: ["South"] }, "", 400);
+  await savePartner({ ...east, members: [first.id, unassigned.id] });
+  const firstId = state.orgs[0].id;
+  await savePartner(partnerDraft(second, 1));
+  assert.equal((await call(unassigned.token, route)).counts.orderCount, 0);
+  for (const [person, i] of [
+    [first, 0],
+    [second, 1],
+    [first, 0],
+  ]) {
+    const data = await call(person.token, route);
+    assert.deepEqual(
+      data.recentOrders.map((o) => o.orderNo),
+      [orders[i].orderNo],
+    );
+    assert.equal(data.counts.salesAmount, orders[i].salesAmount);
+    assert.deepEqual(data.shopDirectory.projectGroupTeams, []);
+    assert.equal(data.shopDirectory.shops[0].orderLines, undefined);
+    assert.equal(
+      (await call(person.token, route + "&shopName=" + orders[1 - i].shopName)).counts.orderCount,
+      0,
+    );
+    assert.deepEqual(
+      data.options.warehouses.map((w) => w.warehouseId),
+      ["id-warehouse"],
+    );
+    const product = (await call(person.token, "/api/products?mode=detail")).catalog[0];
+    assert.equal(product.distributionPrice, i ? 222 : undefined);
+    assert.equal(product.stockQty, 0);
+    assert.deepEqual(product.warehouseBreakdown, []);
+    assert.deepEqual(
+      (await call(person.token, "/api/warehouse-info")).warehouseInfo.map((w) => w.id),
+      ["id-warehouse"],
+    );
+    await call(person.token, "/api/movement-history/export", "GET", undefined, 403);
+    await call(person.token, "/api/movement-history", "GET", undefined, 403);
+    const csv = await fetch(baseUrl + "/api/shop-directory/export", {
+      headers: { Authorization: "Bearer " + person.token },
+    });
+    assert.equal(csv.status, 200);
+    const content = await csv.text();
+    assert.ok(content.includes(orders[i].shopName));
+    assert.ok(!content.includes(orders[1 - i].shopName));
+  }
+  await savePartner({ ...east, projectGroups: ["South"], shopKeys: [] }, firstId);
+  assert.deepEqual(
+    (await call(first.token, route)).recentOrders.map((o) => o.orderNo),
+    ["ORDER-1"],
+  );
+  await savePartner({ ...east, projectGroups: [] }, firstId);
+  assert.deepEqual(
+    (await call(first.token, route)).recentOrders.map((o) => o.orderNo),
+    ["ORDER-0"],
+  );
   console.log("Business permission matrix passed");
 } finally {
   await stopServer();

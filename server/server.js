@@ -5,6 +5,7 @@ import { governance, permissionChanges } from "./permission-governance.js";
 import { projectPermissions } from "./project-permissions.js";
 import { roleVersions, versionInput, saveVersion } from "./role-versions.js";
 import {previewRole, checkReviewedRole, inspectAccess} from "./access-review.js";
+import { externalAccount, externalOrganizations } from "./external-organizations.js";
 import { createDirectory } from "./jdy-directory.js";
 import { organization } from "./organization.js";
 import http from "node:http";
@@ -155,7 +156,7 @@ import { createExchangeRateSyncService } from "./exchange-rate-sync.js";
 import { createDongdaMonitor, applyDongda } from "./dongda-monitor.js";
 import { openDongdaChecks } from "./wms-adapters.js";
 import { buildCenter, changeCenter, ownerAt, recordTransfers } from "./shop-management.js";
-import { applyShopDirectoryProfile, buildShopDirectory, normalizeShopDirectorySettings, normalizeShopUrl, resolveShopScope, summarizeShopOrders } from "./shop-directory.js";
+import { applyShopDirectoryProfile, buildShopDirectory, normalizeShopDirectorySettings, normalizeShopUrl, resolveShopScope, summarizeShopOrders, hasPartnerShopLimit, shopDirectoryKey } from "./shop-directory.js";
 import { changeUserShopAccess, describeUserShopAccess } from "./user-shop-access.js";
 import { containsQuestionMarkEncodingDamage, decodeShopDirectoryCsv, parseShopDirectoryCsv } from "./shop-directory-file.js";
 import { buildDashboardMarketSnapshot, buildWarehouseDataState, summarizeDataHealth, createDashboardRollup, compactDashboard } from "./dashboard-summary.js";
@@ -781,6 +782,7 @@ const directAuth = {
   },
 };
 let cachedUsers = loadUsersCache();
+const partners = externalOrganizations(cacheDir);
 const directory = createDirectory({
   cacheDir,
   users: () => cachedUsers.users,
@@ -1062,7 +1064,7 @@ const mobileAdminBusiness = createMobileAdminBusinessProviders({
 const mobileAdminApi = createMobileAdminApi({
   bridge: collaborationBridge,
   business: mobileAdminBusiness,
-  authenticateCredentials: (username, password) => authenticateLocalUser(cachedUsers.users || [], username, password, cachedUsers.roles),
+  authenticateCredentials: (username, password) => partners.access(authenticateLocalUser(cachedUsers.users || [], username, password, cachedUsers.roles)),
   recordLogin: (req, data) => recordLoginEvent(req, "mobile_admin", data),
   requestClientIp: safeClientIp,
   generateDispatchDocuments: (shipment) => stockupDispatchDocumentService.generate(stockupShipmentWithProductImages(shipment)),
@@ -1070,7 +1072,7 @@ const mobileAdminApi = createMobileAdminApi({
   resolveAuth: (req) => {
     const sessionUser = verifySessionToken(bearerToken(req), mobileAdminSessionSecret, { audience: "mobile-admin" });
     if (!sessionUser?.id) return { role: "guest", user: null };
-    const currentUser = (cachedUsers.users || []).find((item) => item.id === sessionUser.id && item.status !== "disabled" && !sessionRevoked(item, sessionUser));
+    const currentUser = partners.access((cachedUsers.users || []).find((item) => item.id === sessionUser.id && item.status !== "disabled" && !sessionRevoked(item, sessionUser)), sessionUser.issuedAt);
     if (!currentUser) return { role: "guest", user: null };
     return { role: currentUser.role, user: publicAccessUser(currentUser) };
   },
@@ -1122,6 +1124,8 @@ function derivedResponseKey(kind, auth = directAuth) {
   return JSON.stringify({
     kind,
     revision: derivedDataRevision,
+    partnerShops: hasPartnerShopLimit(user)
+      ? [user.id, user.externalOrg.shopKeys, user.externalOrg.projectGroups, cachedOrderAnalysisSettings.updatedAt] : undefined,
     businessDay: kind === "dashboard" ? dateKeyInTimezone(new Date(), inventorySnapshotTimezone) : kind.startsWith("movement") ? dateKeyInTimezone(new Date(), movementHistoryTimezone) : undefined,
     role: accessUser.role || auth.role || "anonymous",
     permissions: [...(accessUser.permissions || [])].sort(),
@@ -3415,7 +3419,9 @@ function userWithAssignedRole(user, role, dataScopes, updatedAt) {
 }
 
 function publicUsersPayload() {
-  const users = (cachedUsers.users || []).map((user) => publicAccessUser(user));
+  const users = (cachedUsers.users || []).map((user) => ({
+    ...publicAccessUser(user), partnerStatus: partners.summary(user),
+  }));
   return {
     ok: true,
     source: "local",
@@ -3428,11 +3434,11 @@ function publicUsersPayload() {
   };
 }
 
-async function syncUserToJdy(user, plainPassword) {
+async function syncUserToJdy(user) {
   if (!hasJdyCredentials()) {
     throw new Error("未配置系统同步 API Key，用户已保存在本地，但未同步到同舟供应链数智化系统。");
   }
-  const payload = await createJdyData(JIANYUN_FORMS.userAccounts, jdyUserRecordData(user, plainPassword));
+  const payload = await createJdyData(JIANYUN_FORMS.userAccounts, jdyUserRecordData(user));
   return payload?.data?._id || payload?.data_id || payload?._id || payload?.id || "";
 }
 
@@ -4399,7 +4405,7 @@ function getAuth(req) {
 function authenticateSession(token, secret = sessionSecret, request) {
   const sessionUser = verifySessionToken(token, secret, { includeLoginEventId: true });
   if (sessionUser) {
-    const currentUser = (cachedUsers.users || []).find((user) => user.id === sessionUser.id);
+    const currentUser = partners.access((cachedUsers.users || []).find((user) => user.id === sessionUser.id), sessionUser.issuedAt);
     if (!currentUser || currentUser.status === "disabled" || sessionRevoked(currentUser, sessionUser)) return { role: "guest", user: null };
     if (request) request.accessIdentity = { username: currentUser.username, displayName: currentUser.displayName,
       userId: currentUser.id, loginId: sessionUser.loginEventId || "" };
@@ -4475,7 +4481,7 @@ function getAuthForUserId(userId) {
   const id = String(userId || "").trim();
   if (!id) return { role: "guest", user: null };
   if (id === directAuth.user.id) return { role: directAuth.role, user: publicAccessUser(directAuth.user) };
-  const currentUser = (cachedUsers.users || []).find((user) => user.id === id && user.status !== "disabled");
+  const currentUser = partners.access((cachedUsers.users || []).find((user) => user.id === id && user.status !== "disabled"));
   if (!currentUser || currentUser.role === "guest") return { role: "guest", user: null };
   return { role: currentUser.role, user: publicAccessUser(currentUser) };
 }
@@ -4551,7 +4557,7 @@ function getAgentAuth(req) {
     };
   }
 
-  const currentUser = (cachedUsers.users || []).find((user) => user.id === apiKey.userId);
+  const currentUser = partners.access((cachedUsers.users || []).find((user) => user.id === apiKey.userId), Date.parse(apiKey.createdAt) || 0);
   if (!currentUser || currentUser.status === "disabled" || currentUser.role === "guest") return sessionAuth;
   return {
     role: currentUser.role,
@@ -6238,6 +6244,12 @@ function filterProductPayload(payload, auth) {
     orders: { orders: [], results: [] },
     connections: warehouseConnections,
   }, user);
+  if (user.externalOrg && dataScopes.warehouseIds.length) {
+    scopedSources.products.catalog = scopedSources.products.catalog.map(product => ({
+      ...product, stockQty: 0, lockedQty: 0, inTransitQty: 0, warehouseTotalQty: 0,
+      warehouseBreakdown: [], warehouseSyncedAt: "",
+    }));
+  }
   const mergedPayload = mergeWarehouseDataIntoProducts(scopedSources.products, scopedSources.warehouse);
   const partnerCatalogOnly = auth.role === "guest" || auth.role === "distributor";
   const catalog = withCatalogSkuDates(payload.productBase || [], mergedPayload.catalog || [], payload.catalog || [])
@@ -6433,6 +6445,25 @@ async function movementRiskResponse(auth, diagnostics = false, reviewRequested =
 const movementInstance = randomBytes(16).toString("hex");
 const movementReads = new Map();
 let movementQueue = Promise.resolve();
+// Reuse the directory while the inputs are unchanged, never cache per-user decisions here.
+const partnerDirectoryCache = new WeakMap();
+function partnerDirectory() {
+  const orders = cachedOrdersSync.orders || [];
+  const cached = partnerDirectoryCache.get(orders);
+  if (cached?.settings === cachedOrderAnalysisSettings) return cached.directory;
+  const directory = shopDirectoryForOrders(orders);
+  partnerDirectoryCache.set(orders, { settings: cachedOrderAnalysisSettings, directory });
+  return directory;
+}
+
+function partnerOrders(user) {
+  if (!hasPartnerShopLimit(user)) return cachedOrdersSync;
+  const orders = cachedOrdersSync.orders || [];
+  const directory = partnerDirectory();
+  const { visibleShopKeys } = resolveAccountShopScope({ user, directory, canManageAll: false });
+  return { ...cachedOrdersSync, orders: orders.filter(order => visibleShopKeys.has(shopDirectoryKey(order))), results: [] };
+}
+
 function readDashboardMovement(auth) {
   const key = derivedResponseKey("movement", auth);
   const cached = cachedDerivedResponse(key);
@@ -6454,7 +6485,7 @@ function movementResponsePayload(auth = directAuth, options = {}) {
   const filteredSources = excludeMovementWarehouses({
     products: cachedProducts,
     warehouse: cachedWarehouseSync,
-    orders: cachedOrdersSync,
+    orders: partnerOrders(user),
     connections: warehouseConnections,
   }, applyStockupExclusions ? stockupExcludedWarehouseIds() : []);
   // Filter warehouse rows before summing them into the catalog. A warehouse-scoped
@@ -6587,7 +6618,7 @@ function movementSyncStatus(payload, scoped, latestJob, warehouseDiagnostics) {
 
 function dashboardSources(auth) {
   return scopeMovementSources({
-    products: cachedProducts, warehouse: cachedWarehouseSync, orders: cachedOrdersSync, connections: warehouseConnections,
+    products: cachedProducts, warehouse: cachedWarehouseSync, orders: partnerOrders(auth.user), connections: warehouseConnections,
   }, auth.user || directAuth.user);
 }
 
@@ -6843,10 +6874,18 @@ function rejectShopTransfers(res, directory, scope, changes) {
   const managed = new Set(scope.leaderGroups);
   const current = new Map(directory.shops.map((shop) => [shop.key, shop.projectGroup]));
   const denied = changes.filter(({ key, projectGroup }) =>
-    !managed.has(current.get(key)) || (projectGroup !== undefined && !managed.has(projectGroup)));
+    (scope.visibleShopKeys && !scope.visibleShopKeys.has(key)) || !managed.has(current.get(key)) || (projectGroup !== undefined && !managed.has(projectGroup)));
   if (!denied.length) return false;
   sendJson(res, 403, { ok: false, message: `有 ${denied.length} 个店铺的原项目组或目标项目组不在您的管理范围内，未写入任何数据。` });
   return true;
+}
+
+// Directory statistics span all SKUs and warehouses, including rows outside a partner's contract.
+function projectPartnerShop(shop, user) {
+  if (!user?.externalOrg) return shop;
+  const { key, rawName, displayName, alias, platform, country, projectGroup } = shop;
+  return { key, rawName, displayName, alias, platform, country, projectGroup,
+    warehouseIds: [], ownerId: "", ownerName: "", viewerIds: [], viewerNames: [] };
 }
 
 function publicShopDirectory(directory, auth = directAuth) {
@@ -6858,11 +6897,11 @@ function publicShopDirectory(directory, auth = directAuth) {
     : (directory.shops || []).filter((shop) => shopScope.visibleShopKeys.has(shop.key));
   const visibleGroups = new Set(visibleShops.map((shop) => shop.projectGroup).filter(Boolean));
   return {
-    shops: visibleShops,
+    shops: visibleShops.map(shop => projectPartnerShop(shop, user)),
     projectGroups: canManageAll
       ? directory.projectGroups || []
       : (directory.projectGroups || []).filter((group) => visibleGroups.has(group)),
-    projectGroupTeams: (directory.projectGroupTeams || []).filter((team) => canManageAll || visibleGroups.has(team.name)).map((team) => ({
+    projectGroupTeams: user.externalOrg ? [] : (directory.projectGroupTeams || []).filter((team) => canManageAll || visibleGroups.has(team.name)).map((team) => ({
       name: team.name,
       leaderIds: team.leaderIds || [],
       memberIds: team.memberIds || [],
@@ -6870,7 +6909,7 @@ function publicShopDirectory(directory, auth = directAuth) {
       updatedAt: team.updatedAt || "",
       updatedBy: team.updatedBy || "",
     })),
-    miaoshouShopCount: directory.miaoshouShopCount || 0,
+    miaoshouShopCount: user.externalOrg ? 0 : directory.miaoshouShopCount || 0,
     matchedShopCount: visibleShops.filter((shop) => shop.miaoshouMatched).length,
     unmatchedShopCount: visibleShops.filter((shop) => !shop.miaoshouMatched).length,
     ownerCount: new Set(visibleShops.map((shop) => shop.ownerId).filter(Boolean)).size,
@@ -8567,6 +8606,7 @@ async function buildOrderAnalysisResponse(params = {}, auth = directAuth) {
     onlyRussia,
     scope,
     role: accessUser.role || auth.role || "anonymous",
+    actor: user.id,
     permissions: [...(accessUser.permissions || [])].sort(),
     scopes: scopesWithShops,
   });
@@ -8610,7 +8650,7 @@ async function buildOrderAnalysisResponse(params = {}, auth = directAuth) {
     ...(queryResult.payload?.options?.projectGroups || []).map((option) => option.value),
   ]));
   const seaThreeWarehouseIds = scope === "shenniu" ? selectSeaThreeWarehouseIds(warehouseConnections) : new Set();
-  const relevantConnections = warehouseConnections.filter((connection) => {
+  const relevantConnections = scopeMovementSources({connections: warehouseConnections}, user).connections.filter((connection) => {
     if (scope === "russia") return connection.providerId === "yunwms_ru";
     if (scope === "shenniu") return seaThreeWarehouseIds.has(connection.id);
     return true;
@@ -10819,7 +10859,7 @@ const hermesPatrol = createAgentExceptionPatrol({
 
 const hermesToolProviders = {
   resolveAssignee(userId) {
-    const user = (cachedUsers.users || []).find((item) => item.id === String(userId || "") && item.status !== "disabled");
+    const user = partners.access((cachedUsers.users || []).find((item) => item.id === String(userId || "") && item.status !== "disabled"));
     return user ? publicAccessUser(user) : null;
   },
   searchResources(args, auth) {
@@ -12704,6 +12744,7 @@ async function handleRequest(req, res) {
         return;
       }
       sendJson(res, 200, afterSalesService.list({
+        summaryOnly: url.searchParams.get("mode") === "workbench-counts",
         status: url.searchParams.get("status"),
         keyword: url.searchParams.get("keyword"),
         dataScopes: warehouseCollaborationDataScopes(auth),
@@ -14641,6 +14682,42 @@ async function handleRequest(req, res) {
       return;
     }
 
+    if (url.pathname === "/api/external-organizations/reminders" && req.method === "GET") {
+      const auth = getAuth(req);
+      if (auth.role !== "admin" || !hasPermission(auth, "users")) {
+        sendJson(res, 403, { ok: false, message: "无权查看合作提醒。" });
+        return;
+      }
+      res.setHeader("Cache-Control","no-store");
+      const { orgs } = partners.run(auth, [], []);
+      sendJson(res, 200, {
+        ok: true, pending: orgs.filter(o => o.pending).length,
+        soon: orgs.filter(o => o.state === "合作中" && o.days !== null && o.days <= 30).length,
+      });
+      return;
+    }
+
+    if (url.pathname === "/api/external-organizations" && ["GET", "POST"].includes(req.method)) {
+      const command = req.method === "POST" ? await parseRequestBody(req, 128 * 1024) : undefined;
+      const auth = getAuth(req);
+      res.setHeader("Cache-Control", "no-store");
+      const directory = auth.role === "admin" && hasPermission(auth, "users")
+        ? partnerDirectory() : {};
+      const result = partners.run(auth, cachedUsers.users, warehouseConnections, command, directory);
+      if (result.admin) {
+        const logins = new Map();
+        for (const entry of cachedActionLog.entries || []) {
+          if (entry.action === "登录系统" && !logins.has(entry.actorId)) logins.set(entry.actorId, entry.createdAt);
+        }
+        for (const person of result.people) person.lastLogin = logins.get(person.id) || "";
+      }
+      if (command) appendActionLog(auth, "外部组织管理", "external_organization", result.orgs[0].name, {
+        action: command.action, orgId: result.orgs[0].id, revision: result.revision,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
     if (url.pathname === "/api/jdy-directory" && ["GET", "POST"].includes(req.method)) {
       const command = req.method === "POST" ? await parseRequestBody(req, 16384) : undefined;
       const auth = getAuth(req);
@@ -14890,11 +14967,13 @@ async function handleRequest(req, res) {
         mentionOnProgress: payload.mentionOnProgress,
       });
 
-      try {
-        user.jdyDataId = await syncUserToJdy(user, payload.password);
-        user.jdySyncedAt = new Date().toISOString();
-      } catch (error) {
-        user.jdySyncError = error.message || "同步同舟供应链数智化系统失败";
+      if (!externalAccount(user)) {
+        try {
+          user.jdyDataId = await syncUserToJdy(user);
+          user.jdySyncedAt = new Date().toISOString();
+        } catch (error) {
+          user.jdySyncError = error.message || "同步同舟供应链数智化系统失败";
+        }
       }
 
       cachedUsers.users = [user, ...(cachedUsers.users || [])];
@@ -15117,6 +15196,14 @@ async function handleRequest(req, res) {
         return;
       }
 
+      if (user.jdyLocked && !externalAccount(user) && externalAccount({role: nextRole.type})) {
+        sendJson(res, 409, { ok: false, message: "请先核实并处理离职锁定。" });
+        return;
+      }
+      if (user.role !== nextRole.type && (partners.linked(userId) || (!partners.available() && externalAccount(user)))) {
+        sendJson(res, 409, { ok: false, message: "请先在外部组织中解除账号关联，再切换账号类型。" });
+        return;
+      }
       const priorAccess = publicAccessUser(user);
       const previousRoleId = user.roleId || BUILTIN_ROLE_IDS[user.role];
       Object.assign(user, userWithAssignedRole(user, nextRole, nextDataScopes, new Date().toISOString()));
@@ -15243,7 +15330,7 @@ async function handleRequest(req, res) {
         sendJson(res, 404, { ok: false, message: "用户不存在。" });
         return;
       }
-      if (user.jdyLocked && nextStatus === "active") {
+      if (!externalAccount(user) && user.jdyLocked && nextStatus === "active") {
         sendJson(res, 409, { ok: false, message: "简道云离职锁定，请在成员同步中审核复职。" });
         return;
       }
@@ -15260,11 +15347,13 @@ async function handleRequest(req, res) {
       user.status = nextStatus;
       user.updatedAt = new Date().toISOString();
       user.jdySyncError = "";
-      try {
-        await syncUserStatusToJdy(user);
-        user.jdySyncedAt = new Date().toISOString();
-      } catch (error) {
-        user.jdySyncError = error.message || "同步同舟供应链数智化系统状态失败";
+      if (!externalAccount(user)) {
+        try {
+          await syncUserStatusToJdy(user);
+          user.jdySyncedAt = new Date().toISOString();
+        } catch (error) {
+          user.jdySyncError = error.message || "同步同舟供应链数智化系统状态失败";
+        }
       }
 
       cachedUsers.syncedAt = new Date().toISOString();
@@ -15307,14 +15396,20 @@ async function handleRequest(req, res) {
         return;
       }
 
+      if (partners.linked(userId) || (!partners.available() && externalAccount(user))) {
+        sendJson(res, 409, { ok: false, message: "请先在外部组织中解除账号关联，或直接停用此账号。" });
+        return;
+      }
       cachedUsers.users = users.filter((item) => item.id !== user.id);
       cachedUsers.syncedAt = new Date().toISOString();
       tongzhouCanvasAi.deleteUserConfig(user.id);
       let warning = "";
-      try {
-        await deleteUserFromJdy(user);
-      } catch (error) {
-        warning = error.message || "同步删除系统账号失败";
+      if (!externalAccount(user)) {
+        try {
+          await deleteUserFromJdy(user);
+        } catch (error) {
+          warning = error.message || "同步删除系统账号失败";
+        }
       }
       saveUsersCache();
       appendActionLog(auth, "删除用户", "user", user.displayName || user.username, {
@@ -15714,6 +15809,13 @@ async function handleRequest(req, res) {
     "Access-Control-Allow-Origin": corsAllowedOrigin,
       });
       res.end(csv);
+      return;
+    }
+
+    // Historical aggregates have no shop key. Never return a whole-warehouse total for a scoped partner.
+    if ((url.pathname === "/api/movement-history" || url.pathname.startsWith("/api/movement-history/"))
+        && hasPartnerShopLimit(getAuth(req).user)) {
+      sendJson(res, 403, { ok: false, message: "历史动销未按店铺拆分，当前合作范围无法查看或导出。" });
       return;
     }
 
@@ -17370,7 +17472,10 @@ async function handleRequest(req, res) {
         return;
       }
       const body = await parseRequestBody(req);
-      if (settingsAtStart !== cachedOrderAnalysisSettings || (canManageAll && !hasPermission(getAuth(req), "performance_manage")) || !getAuth(req).user) {
+      const freshAuth = getAuth(req);
+      if (settingsAtStart !== cachedOrderAnalysisSettings || !freshAuth.user ||
+          (canManageAll && !hasPermission(freshAuth, "performance_manage")) ||
+          JSON.stringify(auth.user?.externalOrg) !== JSON.stringify(freshAuth.user.externalOrg)) {
         sendJson(res, 409, { ok: false, message: "店铺归属或登录状态已变化，请刷新后重试。" });
         return;
       }
@@ -17537,7 +17642,7 @@ async function handleRequest(req, res) {
         ? directory.shops
         : directory.shops.filter((shop) => shopScope.visibleShopKeys.has(shop.key));
       const headers = ["店铺ID", "店铺 / WMS 原名", "平台", "国家", "负责人ID", "负责人姓名", "可查看用户ID", "可查看用户姓名", "主项目组", "店铺链接", "妙手店铺ID", "妙手别名", "订单行数", "最近订单"];
-      const rows = visibleShops.map((shop) => [
+      const rows = visibleShops.map(shop => projectPartnerShop(shop, auth.user)).map((shop) => [
         shop.key,
         shop.rawName,
         shop.platform || "",
@@ -17550,7 +17655,7 @@ async function handleRequest(req, res) {
         shop.shopUrl || "",
         shop.miaoshouShopId || "",
         shop.miaoshouAlias || "",
-        shop.orderLines || 0,
+        auth.user?.externalOrg ? "" : shop.orderLines || 0,
         shop.latestOrderAt || "",
       ]);
       const csv = `\uFEFF${[headers, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n")}`;
@@ -17608,7 +17713,10 @@ async function handleRequest(req, res) {
         });
         return;
       }
-      if (settingsAtStart !== cachedOrderAnalysisSettings || (canManageAll && !hasPermission(getAuth(req), "performance_manage")) || !getAuth(req).user) {
+      const freshAuth = getAuth(req);
+      if (settingsAtStart !== cachedOrderAnalysisSettings || !freshAuth.user ||
+          (canManageAll && !hasPermission(freshAuth, "performance_manage")) ||
+          JSON.stringify(auth.user?.externalOrg) !== JSON.stringify(freshAuth.user.externalOrg)) {
         sendJson(res, 409, { ok: false, message: "店铺归属或登录状态已变化，请刷新后重试。" });
         return;
       }
@@ -18590,7 +18698,7 @@ async function handleRequest(req, res) {
         const accountKey = createHash("sha256").update(username.toLowerCase()).digest("hex");
         const accountWait = loginAccountThrottle.check(accountKey);
         if (accountWait) { rejectLimited(accountWait); return; }
-        const user = authenticateLocalUser(cachedUsers.users || [], username, password, cachedUsers.roles);
+        const user = partners.access(authenticateLocalUser(cachedUsers.users || [], username, password, cachedUsers.roles));
         if (!user || user.role === "guest") {
           loginAccountThrottle.record(accountKey);
           audit({ username, user, outcome: user ? "denied" : "failure", reason: user ? "role_forbidden" : "invalid_credentials", httpStatus: 401 });

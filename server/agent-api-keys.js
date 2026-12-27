@@ -184,6 +184,7 @@ export function createAgentApiKeyStore({
     return {
       id: record.id,
       userId: record.userId,
+      createdAt: record.createdAt,
       scope: (Array.isArray(record.scopes) ? record.scopes : String(record.scope || "agent:read").split(/[ ,]+/).filter(Boolean)).join(" "),
       scopes: Array.isArray(record.scopes) ? record.scopes : String(record.scope || "agent:read").split(/[ ,]+/).filter(Boolean),
     };

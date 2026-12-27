@@ -1,5 +1,5 @@
 .access-admin-page nav.access-workspace-tabs {
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-columns: repeat(8, minmax(0, 1fr));
 }
 .project-perms fieldset {
   padding: 0;

@@ -99,6 +99,8 @@ export function RoleHome({ user, view, dailyAllowed, allowed }: Props) {
           </div>
         </WelcomeCaptain>
         <div className="rh-controls">
+          {!project && !warehouse && allowed.includes("#after-sales") && has("after_sales_report") && <a href="#after-sales?module=after_sales&view=create">提交售后单 <ArrowUpRight size={14}/></a>}
+          {!project && !warehouse && allowed.includes("#after-sales") && has("warehouse_ticket_report") && <a href="#after-sales?module=tickets&view=create">提交仓库工单 <ArrowUpRight size={14}/></a>}
           {project && <select aria-label="负责项目" value={group} onChange={(e) => { setReport(undefined); setGroup(e.target.value); }}>{groups.map((g) => <option key={g}>{g}</option>)}</select>}
           {showReport && <select aria-label="报表时间范围" value={days} onChange={(e) => { setReport(undefined); setDays(Number(e.target.value)); }}>
             <option value="1">昨日</option><option value="7">近 7 天</option><option value="30">近 30 天</option>
