@@ -1,4 +1,4 @@
-import json,sys,shutil,re
+import json,sys,re
 from playwright.sync_api import sync_playwright
 fixture=json.load(sys.stdin)
 base=fixture["baseUrl"]
@@ -11,8 +11,7 @@ with sync_playwright() as pw:
         errors=[]
         page.on("pageerror",lambda e:errors.append(str(e)))
         page.route("**/*",lambda r:r.continue_() if r.request.url.startswith(base+"/") else r.abort())
-        page.goto(base)
-        page.evaluate("token=>localStorage.setItem('tongzhou_auth_token',token)",fixture["tokens"][role])
+        page.add_init_script("if (location.origin === " + json.dumps(base) + ") localStorage.setItem('tongzhou_auth_token'," + json.dumps(fixture["tokens"][role]) + ")")
         page.goto(base+"/?test=home")
         page.locator(".lp-banner").wait_for()
         page.wait_for_function("!document.querySelector('.lp [aria-label=刷新待办]:disabled')")

@@ -6854,6 +6854,8 @@ function resolveAccountShopScope({ user, directory, canManageAll }) {
     const assignment = settings.shopAssignments[shop.key];
     return {
       key: shop.key,
+      country: shop.country,
+      warehouseIds: shop.warehouseIds,
       projectGroup: assignment?.projectGroup || (shop.inferredProjectGroup ?? (shop.projectGroupSource === "manual" ? "" : shop.projectGroup)),
       ownerId: assignment?.ownerId || "",
       ownerName: assignment?.ownerName || "",

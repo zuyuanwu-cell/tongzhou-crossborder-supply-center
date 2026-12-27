@@ -1,7 +1,6 @@
 """Check the built sidebar with the temporary API fixture, including collapsed sections."""
 import json
 import re
-import shutil
 import sys
 from playwright.sync_api import sync_playwright
 
@@ -15,12 +14,12 @@ cases = [
     ("partner", "products", {"产品库"}),
 ]
 with sync_playwright() as driver:
-    browser = driver.chromium.launch(executable_path=shutil.which("chromium"))
+    browser = driver.chromium.launch()
     for name, route, expected in cases:
         page = browser.new_page()
         page.set_default_timeout(8000)
-        page.goto(base)
-        page.evaluate("token => localStorage.setItem('tongzhou_auth_token',token)", fixture[name])
+        page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(base + "/") else r.abort())
+        page.add_init_script("if (location.origin === " + json.dumps(base) + ") localStorage.setItem('tongzhou_auth_token'," + json.dumps(fixture[name]) + ")")
         page.goto(f"{base}/?test=access#{route}")
         labels = page.locator(".sidebar-nav-items .nav-label-wrap > span")
         labels.first.wait_for(state="attached")

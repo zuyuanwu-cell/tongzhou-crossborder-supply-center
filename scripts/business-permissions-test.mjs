@@ -57,15 +57,15 @@ const save = (file, value) => writeFileSync(join(cacheDir, file + ".json"), JSON
 const scopes = { warehouseIds: ["id-warehouse", "foreign"], countries: ["印度尼西亚"], skus: ["sku-0"] };
 try {
   save("warehouse-connections", warehouses);
-  // Risk exports require a warehouse snapshot with order coverage for the SKU.
-  save("warehouse-sync", { syncedAt: date + "T00:00:00.000Z", products: [], results: [],
-    inventory: orders.map(({sku, country, warehouseId}) => ({sku, country, warehouseId,
-      availableQty:0, totalQty:0, lockedQty:0, inTransitQty:0})) });
   save("warehouse-info", {
     warehouseInfo: warehouses.map(({ id, name, country }) => ({ id, name, country })),
   });
   save("warehouse-sync", {
+    syncedAt: date + "T00:00:00.000Z",
     inventory: [
+      // Cover each ordered SKU and keep the separate out-of-scope stock canary.
+      ...orders.map(({sku, country, warehouseId}) => ({sku, country, warehouseId,
+        availableQty:0, totalQty:0, lockedQty:0, inTransitQty:0})),
       {
         country: orders[0].country,
         sku: "SKU-0",
@@ -254,7 +254,7 @@ try {
     assert.equal(csv.includes("78654"), inventory);
   }
   if (process.argv.includes("--ui")) {
-    const browser = spawn("python3", ["scripts/business-permissions-ui.py"], {
+    const browser = spawn(process.platform === "win32" ? "python" : "python3", ["scripts/business-permissions-ui.py"], {
       stdio: ["pipe", "inherit", "inherit"],
     });
     const done = new Promise((res, rej) => {
@@ -334,7 +334,9 @@ try {
     const product = (await call(person.token, "/api/products?mode=detail")).catalog[0];
     assert.equal(product.distributionPrice, i ? 222 : undefined);
     assert.equal(product.stockQty, 0);
-    assert.deepEqual(product.warehouseBreakdown, []);
+    assert.deepEqual(product.warehouseBreakdown, [
+      { warehouseId: "id-warehouse", availableQty: 0, totalQty: 0, lockedQty: 0, inTransitQty: 0 },
+    ]);
     assert.deepEqual(
       (await call(person.token, "/api/warehouse-info")).warehouseInfo.map((w) => w.id),
       ["id-warehouse"],

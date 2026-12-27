@@ -135,7 +135,10 @@ try {
   await post(admin, "save", { draft }, 409);
   await post(admin, "request", { end: "2099-01-01" });
   await post(admin, "approve", {}, 403);
-  const alias = (await call("", "/api/login", "POST", { code: admin })).token;
+  await call("", "/api/login", "POST", { code: admin }, 401);
+  const alias = (await call("", "/api/login", "POST", {
+    username: "test-admin", password: "synthetic-admin-test-password",
+  })).token;
   await post(alias, "approve", {}, 403);
   assert.match((await call(admin, "/api/users")).users.find((u) => u.id === a.id).partnerStatus, /已冻结/);
   await post(token, "approve");
@@ -165,7 +168,7 @@ try {
   await login(warehouse.username, 401);
   assert.equal((await me(lead)).role, "distributor");
   if (process.argv.includes("--ui")) {
-    const browser = spawn("python3", ["scripts/external-organizations-ui.py"], {
+    const browser = spawn(process.platform === "win32" ? "python" : "python3", ["scripts/external-organizations-ui.py"], {
       stdio: ["pipe", "inherit", "inherit"],
     });
     browser.stdin.end(JSON.stringify({ baseUrl, token, lead }));

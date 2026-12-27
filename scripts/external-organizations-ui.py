@@ -1,7 +1,6 @@
 """Exercise the temporary server started by external-organizations-test.mjs --ui."""
 import json
 import re
-import shutil
 import sys
 from pathlib import Path
 from playwright.sync_api import sync_playwright
@@ -12,13 +11,12 @@ assert re.fullmatch(r"http://127\.0\.0\.1:\d+", base)
 shots = Path("partner-screens")
 shots.mkdir(exist_ok=True)
 with sync_playwright() as driver:
-    browser = driver.chromium.launch(executable_path=shutil.which("chromium"))
+    browser = driver.chromium.launch()
     def visit(key, route, width):
         page = browser.new_page(viewport={"width": width, "height": 970})
         page.set_default_timeout(9000)
         page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(base + "/") else r.abort())
-        page.goto(base)
-        page.evaluate("token=>localStorage.setItem('tongzhou_auth_token',token)", fixture[key])
+        page.add_init_script("if (location.origin === " + json.dumps(base) + ") localStorage.setItem('tongzhou_auth_token'," + json.dumps(fixture[key]) + ")")
         page.goto(base + "/?test=partners#" + route)
         if route == "users":
             page.get_by_role("button", name="外部组织", exact=True).click()
@@ -62,10 +60,10 @@ with sync_playwright() as driver:
     mobile.close()
     lead = visit("lead", "products", 1380)
     lead.get_by_role("button", name="合作成员").click()
-    lead.locator("dialog .pt-person").first.wait_for()
-    assert lead.locator("dialog .pt-person").count()==2
-    assert "otherpartner" not in lead.locator("dialog").inner_text()
-    assert not lead.locator("dialog .pt-counts").count()
+    lead.locator("dialog.pt-modal[open] .pt-person").first.wait_for()
+    assert lead.locator("dialog.pt-modal[open] .pt-person").count()==2
+    assert "otherpartner" not in lead.locator("dialog.pt-modal[open]").inner_text()
+    assert not lead.locator("dialog.pt-modal[open] .pt-counts").count()
     lead.screenshot(path=shots / "leader.png")
     browser.close()
 print("Partner organization desktop, mobile and team checks passed")
