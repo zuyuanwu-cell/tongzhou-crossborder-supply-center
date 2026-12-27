@@ -173,21 +173,6 @@ export function createReviewStore(url){
       return {written:saved.rowCount,retained:periods.length-saved.rowCount,links:receipt.rows[0].links,collectedAt:receipt.rows[0].collected_at};
     }catch(e){await client.query("ROLLBACK").catch(()=>{});throw e}finally{client.release()}
   }
-  async function missingImageDays(keys,from) {
-    if (!keys.length) return [];
-    // Read only recent daily payloads. A missing SKU picture is not a listing gap.
-    return (await db().query(`SELECT p.shop_key AS key,p.day_from::text AS day
-      FROM tiktok_review_periods p
-      WHERE p.shop_key=ANY($1::text[]) AND p.day_from=p.day_to AND p.day_from >= $2::date
-        AND EXISTS (
-          SELECT 1 FROM (VALUES ('tiktok',p.payload->'rows'),('tokopedia',p.payload->'channels'->'products')) v(channel,items)
-          CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(v.items)='array' THEN v.items ELSE '[]'::jsonb END) x
-          WHERE x->>'id' IS NOT NULL AND NOT EXISTS (
-            SELECT 1 FROM tiktok_listing_images i WHERE i.shop_key=p.shop_key
-              AND i.channel=v.channel AND i.product_id=x->>'id'
-          )
-        ) ORDER BY p.day_from DESC`,[keys,from])).rows;
-  }
   async function list(keys,date=null){
     if(!keys.length)return [];
     return (await db().query("SELECT shop_key AS key,day_from::text AS start,day_to::text AS end,collected_at AS updated,summary FROM tiktok_review_periods WHERE shop_key=ANY($1::text[]) AND (($2::date IS NULL AND day_to>=current_date-120) OR (day_from=$2::date AND day_to=$2::date)) ORDER BY day_to DESC,day_from ASC",[keys,date])).rows;
@@ -213,7 +198,7 @@ export function createReviewStore(url){
     if (!pool) return [];
     return (await db().query('SELECT store_id AS "storeId", shop_key AS "shopKey", seller_id AS "sellerId", shop_id AS "miaoshouShopId", site FROM tiktok_review_shops')).rows;
   }
-  return {save,bindings,list,missingImageDays,detail,note,dailyFacts:(keys,range)=>readDailyFacts(db(),keys,range),close:()=>pool?.end(),
+  return {save,bindings,list,detail,note,dailyFacts:(keys,range)=>readDailyFacts(db(),keys,range),close:()=>pool?.end(),
     rememberLinks:payload=>rememberLinks(db(),payload),
     report:(input,permissions,rates,catalog)=>readProductReport(db(),input,permissions,rates,catalog,projectReview)};
 }

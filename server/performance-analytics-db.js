@@ -569,16 +569,6 @@ export async function initPerformanceAnalyticsStore(dbPath) {
     return rows.map(miaoshouOrderFromDb);
   }
 
-  function listCollectorActivity(shopIds, from) {
-    if (!shopIds.length) return [];
-    return all(db, `SELECT DISTINCT shop_id, site, platform,
-      date(order_started_at, CASE site WHEN 'MY' THEN '+8 hours' ELSE '+7 hours' END) AS day
-      FROM miaoshou_performance_orders
-      WHERE order_started_at >= ? AND platform IN ('shopee','tiktok')
-        AND site IN ('MY','ID','VN') AND shop_id IN (${shopIds.map(()=>"?").join(",")})`,
-      [from,...shopIds]);
-  }
-
   function listMiaoshouReviewCandidates(shopIds, { from, to, cursor, limit }) {
     if (!shopIds.length) return [];
     const placeholders = shopIds.map(() => "?").join(", ");
@@ -848,7 +838,6 @@ export async function initPerformanceAnalyticsStore(dbPath) {
     findMiaoshouOrdersByPlatformOrderSns,
     listMiaoshouOrderBundles,
     listMiaoshouReviewCandidates,
-    listCollectorActivity,
     listExchangeRates,
     listSalesCurrencies,
     listSalesFacts,
