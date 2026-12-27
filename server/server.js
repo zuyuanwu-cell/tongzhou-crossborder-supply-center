@@ -146,6 +146,7 @@ import { createShopDailyIngestIdempotency } from "./shop-daily-ingest-idempotenc
 import { createCollectorCenter } from "./collector-center.js";
 import { createCollectorDiagnostics } from "./collector-diagnostics.js";
 import { createCollectorQuality, addDays as qualityAddDays } from "./collector-quality.js";
+import { COVERAGE_DAYS, coverageIndex, createCoverageReader, productGaps, productHints } from "./collector-coverage.js";
 import { createMiaoshouRuleSchedule } from "./miaoshou-rule-schedule.js";
 import { createMiaoshouReviewSync } from "./miaoshou-review-sync.js";
 import { createCollectorReleases } from "./collector-releases.js";
@@ -7598,9 +7599,15 @@ function recordCollectorEvidence(node, inputRows, resolved = []) {
 
 let qualityCycleRunning = null;
 let qualityCycleTimer = null;
+let qualityCycleDue = 0;
 let qualityCycleError = "";
 let qualityLastStartedAt = 0;
 let qualityComparisonRetryAt = 0;
+let qualityComparisonCache = null;
+let productGapSnapshot = null;
+const readCollectorCoverage = createCoverageReader({ performance:performanceAnalyticsStore, reviews:tikTokReviews });
+const collectorCoverageIndex = () => coverageIndex({center:collectorCenter, routing:tikTokRouting,
+  shopee:shopeeBindings, daily:shopDailyReportStore});
 const qualityViewIntervalMs = 20 * 60_000;
 
 function queueCollectorQualityCycle({ act = true, reason = "scheduled" } = {}) {
@@ -7618,16 +7625,17 @@ function queueCollectorQualityCycle({ act = true, reason = "scheduled" } = {}) {
   job.promise = new Promise((resolve) => setImmediate(resolve)).then(async () => {
     const settings = collectorQuality.settings();
     const today = new Date().toISOString().slice(0, 10);
-    const metrics = shopDailyReportStore.listMetrics({ dateFrom: qualityAddDays(today, -(settings.legacyRefreshDays + 16)), dateTo: today });
-    let systemDaily = [];
-    let comparison = "unavailable";
-    if (Date.now() >= qualityComparisonRetryAt) {
+    let systemDaily = qualityComparisonCache?.date === today ? qualityComparisonCache.rows : [];
+    let comparison = systemDaily.length ? "ok" : "unavailable";
+    if (Date.now() >= qualityComparisonRetryAt && (qualityComparisonCache?.date !== today ||
+        Date.now() >= qualityComparisonCache.until || job.reason === "manual")) {
       try {
         const context = await withTimeout(
           shopDailyContext(directAuth, { dateFrom: qualityAddDays(today, -(settings.windowDays + 2)), dateTo: today }),
           8_000, "妙手对账读取超时",
         );
         systemDaily = context.systemDaily || [];
+        qualityComparisonCache = {date:today,rows:systemDaily,until:Date.now()+20*60_000};
         comparison = "ok";
       } catch (error) {
         qualityComparisonRetryAt = Date.now() + 5 * 60_000;
@@ -7635,15 +7643,22 @@ function queueCollectorQualityCycle({ act = true, reason = "scheduled" } = {}) {
       }
     }
 
-    const evaluation = collectorQuality.evaluate({ metrics, systemDaily, storeIndex: collectorCenter.storeIndex() });
+    // Refresh ownership and metrics after asynchronous reads. Never dispatch
+    // against the pre-query snapshot if a report arrived or a node became busy.
+    const coverage = await readCollectorCoverage(collectorCoverageIndex());
+    const storeIndex = collectorCoverageIndex();
+    const metrics = shopDailyReportStore.listMetrics({ dateFrom: qualityAddDays(today, -Math.max(COVERAGE_DAYS+2,settings.legacyRefreshDays+16)), dateTo: today });
+    const evaluation = collectorQuality.evaluate({ metrics, systemDaily, storeIndex, activity:coverage.days, coverageDays:COVERAGE_DAYS });
+    productGapSnapshot = {at:Date.now(),rows:productGaps(evaluation,coverage,Date.now())};
     const planned = collectorQuality.plan(evaluation, { activeCommands: (nodeId) => collectorCenter.activeCommands(nodeId) });
     const created = [];
     if (job.act && collectorQuality.settings().autoBackfill) {
       for (const action of planned.actions) {
         try {
-          const stores = collectorCenter.storeIndex().filter(s => s.nodeId === action.nodeId && action.storeIds.includes(s.storeId));
+          const stores = storeIndex.filter(s => s.nodeId === action.nodeId && action.storeIds.includes(s.storeId));
           const repairKeys = action.keys.map(item => ({ ...item, storeId: stores.find(s =>
             (s.shopKey || collectorQuality.mappedShopKey(s.nodeId, s.storeId)) === item.key.slice(0, -11))?.storeId || "" }));
+          if (stores.length !== action.storeIds.length || repairKeys.some(k=>!k.storeId)) continue;
           const command = collectorCenter.createCommand(action.nodeId, { repairKeys, type: "collect", storeIds: action.storeIds, dates: action.dates, mode: "upload", refresh: action.refresh === true, createdBy: "数据质量（自动）", source: "quality", note: action.note });
           collectorQuality.logAction({ type: "backfill", nodeId: action.nodeId, nodeName: action.nodeName, storeIds: action.storeIds, dates: action.dates, note: action.note, commandId: command.id, cells: action.keys.length });
           created.push({ ...action, commandId: command.id });
@@ -7652,7 +7667,10 @@ function queueCollectorQualityCycle({ act = true, reason = "scheduled" } = {}) {
         }
       }
     }
-    collectorQuality.setLastCycle({ reason: job.reason, actions: created.length, manual: planned.manual.length, comparison });
+    collectorQuality.setLastCycle({ reason: job.reason, actions: created.length, manual: planned.manual.length, comparison,
+      coverageDays:COVERAGE_DAYS, productPeriods:coverage.periods?.length ?? null,
+      productGaps:productGapSnapshot.rows.reduce((n,r)=>n+r.missing.length,0),
+      photoGapStores:productGapSnapshot.rows.filter(r=>r.pictures.length).length });
     if (job.reason === "scheduled") collectorQuality.prune();
     return { evaluation, manual: planned.manual, actions: created };
   }).catch((error) => {
@@ -7672,9 +7690,10 @@ function runCollectorQualityCycle(options) {
 function scheduleCollectorQualityCycle(delayMs = 3 * 60 * 1000) {
   if (!backgroundJobsEnabled) return;
   if (qualityCycleTimer) {
-    if (delayMs >= 30000) return;
+    if (qualityCycleDue <= Date.now()+delayMs) return;
     clearTimeout(qualityCycleTimer);
   }
+  qualityCycleDue = Date.now()+delayMs;
   qualityCycleTimer = setTimeout(() => {
     qualityCycleTimer = null;
     runCollectorQualityCycle({ reason: "after_ingest" }).catch((error) => console.error("[collector-quality] cycle failed", error));
@@ -9925,8 +9944,8 @@ function registerBackgroundSyncTasks() {
     label: "店铺日报数据质量巡检（自动补采）",
     lane: "light",
     priority: 103,
-    intervalMs: 20 * minute,
-    initialDelayMs: 3 * minute,
+    intervalMs: 5 * minute,
+    initialDelayMs: minute,
     jitterMs: 20_000,
     run: () => runCollectorQualityCycle({ reason: "scheduled" }),
   });
@@ -16167,8 +16186,9 @@ async function handleRequest(req, res) {
         }
         if (url.pathname === "/api/collector/agent/heartbeat" && req.method === "POST") {
           const body = await parseRequestBody(req, 512 * 1024);
-          const justFinished = node.id === collectorWatch.primaryNodeId && node.status?.running &&
-            body.managed === true && body.running === false;
+          const justFinished = node.status?.running && body.running === false &&
+            ((node.id === collectorWatch.primaryNodeId && body.managed === true) ||
+             (body.tikTokRouting === 1 && tikTokRouting.role(node.id) === "production"));
           const beat = collectorCenter.heartbeat(node.id, body);
           if (justFinished && !body.health?.nodeFailure && !collectorCenter.activeCommands(node.id).length) {
             scheduleCollectorQualityCycle(5000);
@@ -16179,6 +16199,10 @@ async function handleRequest(req, res) {
               await tikTokRouting.ready();
               tikTokRouting.initialize();
               beat.tikTokRoute=tikTokRouting.route(node.id);
+              if (body.productCoverage === 1 && collectorQuality.settings().autoBackfill && !body.tikTokPending &&
+                  !body.running && node.schedule?.enabled && !collectorCenter.activeCommands(node.id).length) {
+                beat.productGaps=productHints(productGapSnapshot,beat.tikTokRoute,node.id,Date.now());
+              }
             } catch {
               // Keep update delivery and the independent Shopee heartbeat alive.
               console.warn("[collector] TikTok 归属暂不可用，等待下次同步");
@@ -16241,8 +16265,8 @@ async function handleRequest(req, res) {
         if (url.pathname === "/api/collector/agent/repair-check" && req.method === "POST") {
           const { commandId, storeId, shopKey } = await parseRequestBody(req, 8192);
           const command = collectorCenter.activeCommands(node.id).find(c => c.id === commandId && c.repairKeys);
-          const binding = node.status.stores.filter(s => s.enabled && s.matched && s.shopKey === shopKey);
-          if (!command || binding.length !== 1 || binding[0].storeId !== storeId ||
+          const binding = collectorCoverageIndex().filter(s => s.nodeId === node.id && s.enabled && s.matched && s.shopKey === shopKey);
+          if (!collectorQuality.settings().autoBackfill || !command || binding.length !== 1 || binding[0].storeId !== storeId ||
               !command.storeIds?.includes(storeId) || Date.now() - Date.parse(command.createdAt) > 86400000) {
             sendJson(res, 200, { ok: true, dates: [] });
             return;

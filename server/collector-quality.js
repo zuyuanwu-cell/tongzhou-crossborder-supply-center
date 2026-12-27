@@ -191,7 +191,7 @@ export function evaluateCell({ metric = null, evidence = null, system = null, hi
   if (lackingFields.length) issues.push({ code: "incomplete", level: "incomplete", message: `缺少：${lackingFields.map((field) => FIELD_LABELS[field]).join("、")}` });
   if (pendingFields.length) issues.push({ code: "not_ready", level: "pending", message: `${pendingFields.map((field) => FIELD_LABELS[field]).join("、")}：Shopee 还没生成这一天的数据（一般当地中午后出数），会自动补采` });
   const version = Number(evidence?.templateVersion) || 0;
-  if (sources.visitors === "ziniao" && version < 2) {
+  if (!shopOverview && sources.visitors === "ziniao" && version < 2) {
     issues.push({ code: "legacy", level: "refresh", message: "访客数是旧口径（只算了店铺页访客），会按新口径自动补采" });
   }
   const page = evidence?.pageCheck || null;
@@ -432,10 +432,11 @@ export function createCollectorQuality({ dir, primaryNodeId = "", now = () => Da
    * 判定所有店铺最近 windowDays 天的数据状态；另外扫描 legacyRefreshDays 内的旧口径数据。
    * metrics：店铺日报数据（含 fieldSources）；systemDaily：妙手订单按店铺+日期汇总；storeIndex：节点上报的店铺。
    */
-  function evaluate({ metrics = [], systemDaily = [], storeIndex = [] } = {}) {
+  function evaluate({ metrics = [], systemDaily = [], storeIndex = [], activity = new Map(), coverageDays = 31 } = {}) {
     const settings = state.settings;
     const nowMs = now();
-    const metricMap = new Map(metrics.map((row) => [cellKey(row.shopKey, row.date), row]));
+    const metricMap = new Map(metrics.filter(row => !row.salesChannel || row.salesChannel === "TIKTOK_SHOP")
+      .map((row) => [cellKey(row.shopKey, row.date), row]));
     for (const row of metrics) {
       if (row.salesChannel === "TIKTOK_SHOP" && row.definitionVersion === "tiktok-shop-overview-v3") {
         metricMap.set(cellKey(row.shopKey, row.date), row);
@@ -492,16 +493,21 @@ export function createCollectorQuality({ dir, primaryNodeId = "", now = () => Da
     }
 
     const rows = [];
-    const previousRows = new Map((lastEvaluation?.rows || []).filter(r => r.watched).map(r => [r.shopKey, r]));
+    const previousRows = new Map((lastEvaluation?.rows || []).filter(r => r.watched || r.routed).map(r => [r.shopKey, r]));
     const legacy = [];
     for (const shop of shops.values()) {
       const lastDate = addDays(siteToday(shop.site, nowMs), -1);
       const watched = shop.owners.some(o => o.nodeId === primaryNodeId && isShopee(o));
-      const dates = Array.from({ length: watched ? 31 : settings.windowDays }, (_, index) => addDays(lastDate, -index));
+      const routed = shop.owners.some(o => o.routed);
+      const protectedStore = watched || routed;
+      const deep = routed || shop.owners.some(o => o.primaryBinding && o.nodeId === primaryNodeId);
+      const dates = Array.from({ length: protectedStore ? 31 : settings.windowDays }, (_, index) => addDays(lastDate, -index));
+      const knownDays = activity.get(shop.shopKey);
+      const recentStart = addDays(lastDate,-30);
       // A gap must not disappear at midnight while a queue is still draining.
       // Pin only previously actionable dates, within retention and on the same binding.
-      const prev = watched && previousRows.get(shop.shopKey);
-      const sameStore = prev && prev.owners.some(o => o.nodeId === primaryNodeId &&
+      const prev = protectedStore && previousRows.get(shop.shopKey);
+      const sameStore = prev && prev.owners.some(o =>
         shop.owners.some(current => current.nodeId === o.nodeId && current.storeId === o.storeId));
       const cutoff = addDays(lastDate, 1 - settings.retentionDays);
       if (sameStore) {
@@ -510,13 +516,26 @@ export function createCollectorQuality({ dir, primaryNodeId = "", now = () => Da
           if (["missing","incomplete","error","pending"].includes(prev.cells[d]?.status)) dates.push(d);
         }
       }
+      // Outside the recent window keep only holes with independent evidence
+      // or reports with missing core fields. Expired screenshots do not imply
+      // a missing report. Never infer trading before a new store opened.
+      if (deep) {
+        const required = routed ? QUALITY_FIELDS.slice(0,4) : QUALITY_FIELDS;
+        for (let back=31; back<coverageDays; back++) {
+          const date = addDays(lastDate,-back);
+          const metric = metricMap.get(cellKey(shop.shopKey,date));
+          if ((metric ? required.some(k=>num(metric[k])===null) : knownDays?.has(date)) &&
+              !dates.includes(date)) dates.push(date);
+        }
+        dates.sort().reverse();
+      }
       const cells = {};
       for (const date of dates) {
         const key = cellKey(shop.shopKey, date);
         const evidence = state.evidence[key] || null;
         const version = Number(evidence?.templateVersion) || 0;
         const history = [];
-        for (let back = 1; back <= 14; back += 1) {
+        for (let back = 1; back <= 14 && date >= recentStart; back += 1) {
           const previous = addDays(date, -back);
           const row = metricMap.get(cellKey(shop.shopKey, previous));
           const previousVersion = Number(state.evidence[cellKey(shop.shopKey, previous)]?.templateVersion) || 0;
@@ -529,6 +548,7 @@ export function createCollectorQuality({ dir, primaryNodeId = "", now = () => Da
         const failedScreenshot = Boolean(failure && (!evidence || Date.parse(failure.collectedAt) >= Date.parse(evidence.collectedAt)));
         cells[date] = {
           ...cell,
+          ...(deep && (knownDays?.has(date) || metric) ? { confirmedDay:true } : {}),
           values: metric ? Object.fromEntries(QUALITY_FIELDS.map((field) => [field, num(metric[field])])) : null,
           hasEvidence: Boolean(evidence || failure),
           hasScreenshot: Boolean(evidence?.hasScreenshot || failedScreenshot),
@@ -544,10 +564,11 @@ export function createCollectorQuality({ dir, primaryNodeId = "", now = () => Da
         if (version < 2) legacy.push({ shopKey: shop.shopKey, date });
       }
       // Older dates require evidence of a valid binding.
-      const earliestEvidence = watched && dates.filter(d => state.evidence[cellKey(shop.shopKey, d)]).pop();
-      const firstKnown = watched ? [earliestEvidence, sameStore && prev.firstKnown >= cutoff && prev.firstKnown,
+      const earliestEvidence = protectedStore && dates.slice(0,31).filter(d =>
+        state.evidence[cellKey(shop.shopKey, d)] || cells[d].confirmedDay).pop();
+      const firstKnown = protectedStore ? [earliestEvidence, sameStore && prev.firstKnown >= cutoff && prev.firstKnown,
         lastDate].filter(Boolean).sort()[0] : "";
-      rows.push({ watched, firstKnown, shopKey: shop.shopKey, shopName: shop.shopName, site: shop.site, owners: shop.owners.map((owner) => ({ nodeId: owner.nodeId, nodeName: owner.nodeName, storeId: owner.storeId, storeName: owner.storeName, online: owner.online, managed: owner.managed === true, running: Boolean(owner.running), lastSeenAt: owner.lastSeenAt || "", lastStatus: owner.lastStatus, lastMessage: owner.lastMessage, failureCategory: owner.failureCategory, nodeFailure: owner.nodeFailure, bridgeDown: owner.bridgeDown, platform: owner.platform })), dates, cells });
+      rows.push({ watched, routed, firstKnown, shopKey: shop.shopKey, shopName: shop.shopName, site: shop.site, owners: shop.owners.map((owner) => ({ nodeId: owner.nodeId, nodeName: owner.nodeName, storeId: owner.storeId, storeName: owner.storeName, online: owner.online, managed: owner.managed === true, running: Boolean(owner.running), lastSeenAt: owner.lastSeenAt || "", lastStatus: owner.lastStatus, lastMessage: owner.lastMessage, failureCategory: owner.failureCategory, nodeFailure: owner.nodeFailure, bridgeDown: owner.bridgeDown, platform: owner.platform })), dates, cells });
     }
     rows.sort((a, b) => {
       const rank = (row) => Math.min(...Object.values(row.cells).map((cell) => STATUS_ORDER.indexOf(cell.status)));
@@ -587,14 +608,17 @@ export function createCollectorQuality({ dir, primaryNodeId = "", now = () => Da
     const groups = new Map();
     const recentAttempts = (key) => (state.attempts[key] || []).filter((attempt) => nowMs - Date.parse(attempt.at) < 86400000);
     const consider = (row, date, cell) => {
-      if (row.firstKnown && date < row.firstKnown) return;
+      if (row.firstKnown && date < row.firstKnown && !cell.confirmedDay) return;
       const need = backfillReason(cell);
       if (!need) return;
       const key = cellKey(row.shopKey, date);
       const attempts = recentAttempts(key);
       const maxAttempts = need.maxAttempts || settings.maxAttemptsPerDay;
       const last = attempts.length ? Date.parse(attempts[attempts.length - 1].at) : 0;
-      const gap = (need.notReady ? settings.notReadyGapMinutes : settings.retryGapMinutes) * 60000;
+      const isolated = row.watched || row.routed;
+      const urgent = isolated && date === row.dates[0] && ["missing","incomplete"].includes(cell.status);
+      const gap = (need.notReady ? settings.notReadyGapMinutes : urgent ?
+        Math.min(settings.retryGapMinutes,45) : settings.retryGapMinutes) * 60000;
       const owner = row.owners.find((item) => item.online && !item.nodeFailure) || row.owners.find((item) => item.online) || row.owners[0] || null;
       if (!owner) {
         addManual("no_owner", { shopKey: row.shopKey, shopName: row.shopName, title: "没有采集节点负责这个店铺", action: "在某台采集电脑的紫鸟里登录这个店铺（同舟智数会自动发现），或在节点的「店铺」里勾选它。", dates: [date] });
@@ -611,14 +635,26 @@ export function createCollectorQuality({ dir, primaryNodeId = "", now = () => Da
       }
       const blocked = manualForStore(owner);
       const hold = state.storeHolds?.[owner.nodeId + "|" + owner.storeId];
-      const held = row.watched && hold && hold.until > nowMs;
+      const held = isolated && hold && hold.until > nowMs;
       const retrySavedLogin = row.watched && owner.managed && owner.failureCategory === "login" &&
         !held && !/密码错误|账号异常|验证|锁定|incorrect|invalid password|locked|未确认进入卖家中心/i.test(owner.lastMessage || "");
       if (blocked && !retrySavedLogin && ["failed", "partial"].includes(owner.lastStatus)) {
-        addManual(blocked.code, { storeKey: `${owner.nodeId}|${owner.storeId}`, shopKey: row.shopKey, shopName: row.shopName, nodeId: owner.nodeId, nodeName: owner.nodeName, storeId: owner.storeId, storeName: owner.storeName, title: blocked.title, action: blocked.action, message: owner.lastMessage, dates: [date] });
+        addManual(blocked.code, { storeKey: `${owner.nodeId}|${owner.storeId}`, shopKey: row.shopKey, shopName: row.shopName, nodeId: owner.nodeId, nodeName: owner.nodeName, storeId: owner.storeId, storeName: owner.storeName,
+          title: row.routed ? blocked.title.replaceAll("Shopee","TikTok") : blocked.title,
+          action: isolated && blocked.code !== "ziniao_device" ? "请在紫鸟完成登录或安全验证并关闭该店窗口，定时采集成功后会自动复核缺口。" : blocked.action,
+          message: owner.lastMessage, dates: [date] });
         return;
       }
-      if (held) return;
+      if (held) {
+        if (hold.strikes >= 3 && owner.failureCategory === hold.reason) {
+          addManual("repeated_window_failure", { shopKey:row.shopKey,shopName:row.shopName,
+            nodeId:owner.nodeId,nodeName:owner.nodeName,storeId:owner.storeId,storeName:owner.storeName,
+            title:hold.reason==="preopened"?"该店窗口持续占用":"该店连续多次无法采集",
+            action:"系统会自动重试。若需处理，请核对该窗口和紫鸟连接，保留正在使用的窗口。",
+            message:owner.lastMessage,dates:[date] });
+        }
+        return;
+      }
       if (attempts.length >= maxAttempts) {
         if (need.reason !== "anomaly") {
           addManual("exhausted", { shopKey: row.shopKey, shopName: row.shopName, nodeId: owner.nodeId, nodeName: owner.nodeName, storeId: owner.storeId, storeName: owner.storeName, title: need.notReady ? "Shopee 一直没有出数" : "自动补采多次仍未解决", action: need.notReady ? "确认这家店铺这一天在 Shopee 后台是否有数据；如果后台也没有，可以忽略。" : "打开下面的证据看看具体原因；处理后点「立即补采」。", message: cell.issues.map((issue) => issue.message).join("；"), dates: [date] });
@@ -628,11 +664,11 @@ export function createCollectorQuality({ dir, primaryNodeId = "", now = () => Da
       if (last && nowMs - last < gap) return;
       // 节点正在采集：等它这一轮写完再判断，避免重复派活。
       if (owner.running) return;
-      if (row.watched) {
+      if (isolated) {
         const local = new Date(nowMs + 8 * 3600000);
         const minutes = local.getUTCHours() * 60 + local.getUTCMinutes();
         if (minutes >= 855 && minutes < 880) return;
-        if (date === row.dates[0] && minutes < 880) return;
+        if (row.watched && date === row.dates[0] && minutes < 880) return;
       }
       // 最近一天在早上的定时采集之前不自动补采（Shopee 当地凌晨数据还没生成）。
       if (date === row.dates[0] && shanghaiHour(nowMs) < settings.latestDayStartHour) return;
@@ -647,10 +683,11 @@ export function createCollectorQuality({ dir, primaryNodeId = "", now = () => Da
         cell.missingFields.every((field) => SHOPEE_ANALYTICS_FIELDS.includes(field)));
       const daysBack = Math.round((Date.parse(row.dates[0]) - Date.parse(date)) / 86400000);
       const review = need.reason === "anomaly";
-      const priority = !row.watched ? 0 : review ? 4 : daysBack === 0 ? (cell.status === "missing" ? 0 : 1) : daysBack < 7 ? 2 : 3;
-      const chunk = row.watched ? Math.floor(daysBack / 7) : 0;
-      const groupKey = [owner.nodeId, owner.storeId, analyticsOnly, row.watched && review, chunk].join("|");
-      const group = groups.get(groupKey) || { priority, watched: row.watched, nodeId: owner.nodeId, nodeName: owner.nodeName, storeId: owner.storeId, dates: new Set(), keys: [], reasons: new Set(), refresh: analyticsOnly };
+      const priority = !isolated ? 0 : review ? 5 : daysBack === 0 ? (cell.status === "missing" ? 0 : 1) : daysBack < 7 ? 2 : daysBack < 31 ? 3 : 4;
+      const chunk = isolated ? Math.floor(daysBack / 7) : 0;
+      const groupKey = [owner.nodeId, owner.storeId, analyticsOnly, isolated && review, chunk].join("|");
+      const group = groups.get(groupKey) || { priority, watched: isolated, routed:row.routed, lastTried:hold?.at || 0,
+        nodeId: owner.nodeId, nodeName: owner.nodeName, storeId: owner.storeId, dates: new Set(), keys: [], reasons: new Set(), refresh: analyticsOnly };
       group.priority = Math.min(group.priority, priority);
       group.dates.add(date);
       group.keys.push({ key, reason: need.reason });
@@ -691,10 +728,10 @@ export function createCollectorQuality({ dir, primaryNodeId = "", now = () => Da
     }
     const counts = new Map();
     const selectedStores = new Set();
-    const ordered = [...batches.values()].sort((a, b) => a.priority - b.priority || b.dates.at(-1).localeCompare(a.dates.at(-1)));
+    const ordered = [...batches.values()].sort((a, b) => a.priority - b.priority || a.lastTried - b.lastTried || b.dates.at(-1).localeCompare(a.dates.at(-1)));
     const actions = ordered.filter((batch) => {
       const count = counts.get(batch.nodeId) || 0;
-      if (count >= (batch.watched ? 4 : 6)) return false;
+      if (count >= (batch.routed ? 2 : batch.watched ? 4 : 6)) return false;
       const key = batch.nodeId + "|" + batch.storeId;
       if (batch.watched && selectedStores.has(key)) return false;
       if (batch.watched) selectedStores.add(key);
@@ -780,18 +817,24 @@ export function createCollectorQuality({ dir, primaryNodeId = "", now = () => Da
     recordAttempts,
     confirmAttempt(nodeId, command, run) {
       if (!command?.repairKeys || run.nodeFailure?.stage === "bridge_preflight") return;
-      if (nodeId === primaryNodeId) {
+      if (nodeId === primaryNodeId || command.repairKeys.some(k=>/\|tiktok\|/i.test(k.key))) {
         state.storeHolds ||= {};
-        for (const [id, hold] of Object.entries(state.storeHolds)) if (hold.until <= now()) delete state.storeHolds[id];
+        for (const [id, hold] of Object.entries(state.storeHolds)) if (hold.until < now()-86400000) delete state.storeHolds[id];
         for (const store of run.stores) {
           if (!command.repairKeys.some(k => k.storeId === store.storeId)) continue;
           // A single store can lose the Bridge after open, even while list probes
           // succeed. The batch preflight guard above excludes node-wide outages.
-          const minutes = { bridge: 30, preopened: 30, window: 15, login: 1440, browser_session: 15 }[store.failureCategory];
-          if (!minutes) continue;
           const id = nodeId + "|" + store.storeId;
-          const until = (Date.parse(run.finishedAt) || now()) + minutes * 60000;
-          if (until > (state.storeHolds[id]?.until || now())) state.storeHolds[id] = { until, reason: store.failureCategory };
+          const previous = state.storeHolds[id];
+          const at = Date.parse(run.finishedAt) || now();
+          if (previous?.at >= at || (command.id && previous?.commandId === command.id)) continue;
+          if (store.status === "ok" && !store.failureCategory) { delete state.storeHolds[id]; continue; }
+          const minutes = { bridge: 30, preopened: 30, window: 15, login: 1440, browser_session: 15, resource: 15 }[store.failureCategory];
+          if (!minutes) continue;
+          const strikes = previous?.reason === store.failureCategory && previous.stage === store.stage && at-previous.at < 86400000
+            ? Math.min(4,(previous.strikes || 1)+1) : 1;
+          const until = at + minutes * 60000 * (store.failureCategory === "login" ? 1 : 2**(strikes-1));
+          state.storeHolds[id] = { at, until, reason:store.failureCategory, stage:store.stage, strikes, commandId:command.id };
         }
       }
       const attempted = run.stores.filter(store => ["ok", "partial", "failed"].includes(store.status) &&
@@ -806,8 +849,9 @@ export function createCollectorQuality({ dir, primaryNodeId = "", now = () => Da
       const row = lastEvaluation?.rows.find(item => item.shopKey === shopKey);
       if (!row) return [];
       return dates.filter(date => {
-        if (!row.cells[date] || (row.firstKnown && date < row.firstKnown)) return false;
-        const metric = metrics.find(m => m.shopKey === shopKey && m.date === date);
+        if (!row.cells[date] || (row.firstKnown && date < row.firstKnown && !row.cells[date].confirmedDay)) return false;
+        const metric = metrics.find(m => m.shopKey === shopKey && m.date === date &&
+          (!m.salesChannel || m.salesChannel === "TIKTOK_SHOP"));
         const evidence = state.evidence[cellKey(shopKey, date)];
         const cell = evaluateCell({ metric, evidence, watched: row.watched });
         return Boolean(backfillReason(cell)) || row.cells[date].issues.some(i => i.code === "anomaly") &&

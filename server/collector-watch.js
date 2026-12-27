@@ -44,7 +44,7 @@ export function assess(node, quality, now, apiOk = true) {
     }
     for (const d of row?.dates || []) {
       if (d >= yesterday || !["missing","error","incomplete","pending"].includes(row.cells[d]?.status)) continue;
-      if (d < row.firstKnown) coverage.unknownHistory++;
+      if (d < row.firstKnown && !row.cells[d]?.confirmedDay) coverage.unknownHistory++;
       else coverage.history++;
     }
   }
