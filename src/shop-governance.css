@@ -1,0 +1,121 @@
+.sg nav,
+.sg nav button,
+.sg-batch,
+.sg article,
+.sg-batch label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.sg nav,
+.sg-batch {
+  flex-wrap: wrap;
+}
+.sg nav {
+  border-bottom: 1px solid var(--line);
+}
+.sg nav button {
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  padding: 10px;
+  cursor: pointer;
+}
+.sg nav button[aria-pressed="true"] {
+  color: inherit;
+  border-color: var(--orange);
+  font-weight: 700;
+}
+.sg-batch,
+.sg article {
+  border-top: 1px solid var(--line);
+  padding: 14px 18px;
+}
+.sg-batch {
+  background: color-mix(in srgb, var(--orange) 5%, transparent);
+}
+.sg-batch input[type="text"] {
+  flex: 1;
+  min-width: 140px;
+  background: var(--panel-solid);
+  color: inherit;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+}
+.sg input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  accent-color: var(--orange);
+}
+.sg article {
+  align-items: flex-start;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.sg article > div {
+  min-width: 0;
+}
+.sg article p {
+  margin: 4px 0;
+  font-size: 13px;
+}
+.sg article span {
+  font-size: 12px;
+  padding: 3px 7px;
+  border-radius: 5px;
+  color: #87420e;
+  background: #fff1dd;
+  margin-right: 6px;
+}
+.sg article span[data-kind="migration"] {
+  color: #205797;
+  background: #e7f2ff;
+}
+.sg article span[data-kind="stale"] {
+  color: #b32424;
+  background: #ffebe8;
+}
+.sg summary {
+  font-size: 13px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.sg details p {
+  padding-left: 14px;
+}
+.sg .sc-tools {
+  flex-wrap: wrap;
+}
+.sg .sc-tools label {
+  flex: 1 1 230px;
+}
+.sg button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+@media (max-width: 600px) {
+  .sg nav {
+    gap: 0;
+  }
+  .sg nav button {
+    padding: 9px 6px;
+    gap: 4px;
+  }
+  .sg-batch input[type="text"] {
+    order: 3;
+    flex-basis: 100%;
+  }
+  .sg .sc-tools {
+    display: flex;
+  }
+  .sg .sc-tools label {
+    flex-basis: 100%;
+  }
+  .sg header > div:last-child {
+    flex-wrap: wrap;
+  }
+}

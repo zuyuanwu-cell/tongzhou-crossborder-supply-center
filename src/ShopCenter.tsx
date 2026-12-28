@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, ChevronRight, Copy, RefreshCw, Search, Store, X } from "lucide-react";
 import { fetchShopIdentities, type ShopIdentity } from "./api";
 import "./shop-center.css";
+import { ShopGovernance } from "./ShopGovernance";
 
 const statuses = {
   manual: "人工绑定",
@@ -111,6 +112,7 @@ function Detail({ row, close }: { row: ShopIdentity; close: () => void }) {
 }
 
 export function ShopCenter() {
+  const [govern, setGovern] = useState(false);
   const [data, setData] = useState<Awaited<ReturnType<typeof fetchShopIdentities>>>();
   const [reload, refresh] = useState(0);
   const [error, setError] = useState("");
@@ -133,6 +135,8 @@ export function ShopCenter() {
       });
     return () => controller.abort();
   }, [reload]);
+  if (govern && data?.showHistory)
+    return <ShopGovernance back={() => { setGovern(false); refresh(reload + 1); }} />;
   const rows = data?.rows || [];
   const categories: [string, (s: ShopIdentity) => boolean][] = [["全部档案", () => true]];
   if (!data?.external)
@@ -171,6 +175,7 @@ export function ShopCenter() {
           <p>按现有权限展示店铺。每个原始 Key 对应独立编号，同名店铺分别保留。</p>
         </div>
         <div>
+          {data?.showHistory && <button className="ghost-button" onClick={() => setGovern(true)}>关联治理</button>}
           <a href="#performance?tab=shops" className="ghost-button">
             店铺归属 <ArrowUpRight size={15} />
           </a>

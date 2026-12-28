@@ -2616,6 +2616,19 @@ export type PerformanceContributionRow = {
   date?: string;
 };
 
+export type ShopIssue = {
+  id: string; version: string; type: "missing" | "duplicate" | "stale" | "migration";
+  title: string; reason: string; details: string[]; keys: string[];
+  review?: {done: boolean; actor: string; at: string; note: string};
+};
+export type ShopReview = {action: "review" | "reopen"; note: string; items: {id: string; version: string}[]};
+export function shopGovernance(offset: number, q: string, signal?: AbortSignal, command?: ShopReview) {
+  return requestJson<{issues: ShopIssue[]; events: {id: string; at: string; actor: string; action: string;
+    subject: string; before: string; after: string; note: string}[]; total: number}>(
+    "/api/shop-governance?" + new URLSearchParams({offset: String(offset), q}),
+    {signal, ...(command && {method: "POST", body: JSON.stringify(command)})});
+}
+
 export type ShopIdentity = {
   id: string; code: string; key: string; name: string; names: string[]; sources: string[];
   project: string; owner: string; country: string; platform: string;
