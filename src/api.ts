@@ -2616,6 +2616,15 @@ export type PerformanceContributionRow = {
   date?: string;
 };
 
+export type ObservationGrade = "A"|"B"|"C"|"D";
+export type ShopObservation = {
+  mode:"observe"; version:string; at:number;
+  daily:{date:string; samples:number; resolved:number; conflicts:number}[];
+  items:{title:string; key:string; source:string; grade:ObservationGrade; risk:number; count:number;
+    first?:number; last?:number; reasons:string[]; evidence:{name:string;points:number}[]}[];
+};
+export const readShopObservation=(signal:AbortSignal)=>requestJson<ShopObservation>("/api/shop-observation",{signal});
+
 export type RepairAction = "confirm" | "undo" | "restore";
 export type RepairTarget = { id:string; kind:"erp"|"purple"|"rename"|"history"; subject:string; target:string; key:string };
 export type RepairList = {

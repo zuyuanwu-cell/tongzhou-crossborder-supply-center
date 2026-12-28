@@ -105,6 +105,7 @@ import { createPerformanceAnalyticsQueryService } from "./performance-query-serv
 import { miaoshouBusinessDate, normalizeMiaoshouRevenueBasis, MIAOSHOU_REVENUE_BASES } from "./miaoshou-performance.js";
 import { formatDailyRow, buildShopDailyReport, normalizeShopFeeRule, parseShopDailyImport, prepareShopDailyMetrics, validateShopFeeRule, METRIC_FIELDS as SHOP_DAILY_METRIC_FIELDS } from "./shop-daily-report.js";
 import { createShopLinks, matchesUploadScope } from "./shop-links.js";
+import { createShopObserver } from "./shop-observation.js";
 import { repairPlan } from "./shop-repair.js";
 import { createShopGovernance } from "./shop-governance.js";
 import { createShopRegistry } from "./shop-identity.js";
@@ -407,6 +408,7 @@ const inventoryLedgerStore = await initInventoryLedgerStore(inventoryLedgerDbPat
 const performanceAnalyticsStore = await initPerformanceAnalyticsStore(performanceAnalyticsDbPath);
 const shopLinks = createShopLinks(resolve(cacheDir, "shop-collector-links.json"));
 const shopGovernance = createShopGovernance(resolve(cacheDir, "shop-governance.json"));
+const shopObserver = createShopObserver(resolve(cacheDir, "shop-observation.json"));
 const shopRegistry = createShopRegistry(resolve(cacheDir, "shop-identities.json"));
 const shopDailyReportStore = await initShopDailyReportStore(shopDailyReportDbPath);
 const stockupCollaborationStore = await initStockupCollaborationStore(stockupCollaborationDbPath);
@@ -14331,7 +14333,9 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    if (url.pathname === "/api/shop-governance" || url.pathname === "/api/shop-repairs") {
+    const observingShops = url.pathname === "/api/shop-observation";
+    if (observingShops || url.pathname === "/api/shop-governance" || url.pathname === "/api/shop-repairs") {
+      if (observingShops && req.method !== "GET") return sendJson(res, 405, { ok: false, message: "仅支持模拟查询。" });
       res.setHeader("Cache-Control", "no-store");
       if (!["GET", "POST"].includes(req.method)) return sendJson(res, 405, { ok: false });
       const allowed = auth => auth.user && !auth.user.externalOrg && hasPermission(auth, "performance_manage")
@@ -14345,12 +14349,19 @@ const server = http.createServer(async (req, res) => {
       const auth = getAuth(req);
       if (!allowed(auth) || initial.user.id !== auth.user.id || scopesWithShops.shopScopeApplied) return denied();
       if (settingsAtStart !== cachedOrderAnalysisSettings) return sendJson(res, 409, { ok: false, message: "店铺设置已变化，请刷新。" });
-      const { rows } = shopRegistry({ shops: materialization.shopDirectory.shops,
+      const registry = observingShops ? createShopRegistry(resolve(cacheDir, "shop-identities.json"), { persist: false }) : shopRegistry;
+      const { rows } = registry({ shops: materialization.shopDirectory.shops,
         history: shopDailyReportStore.listIdentityKeys(), settings: cachedOrderAnalysisSettings });
       const nodes = collectorCenter.listNodes().map(n => collectorCenter.getNode(n.id));
       const erp = miaoshouAutomation.publicPayload({ taskLimit: 1, eventLimit: 1 }).shops || [];
       const invalidErp = new Set(erp.filter(s => s.connectionStatus === "invalid").map(s => String(s.shopId)));
       const actor = auth.user.displayName || auth.user.username;
+      if (observingShops) {
+        return sendJson(res, 200, shopObserver.report({
+          rows, shops: materialization.shopDirectory.shops, nodes, erp, links: shopLinks.evidence(),
+          settings: cachedOrderAnalysisSettings, journal: shopRepairs,
+        }));
+      }
       if (url.pathname === "/api/shop-repairs") {
         const plan = repairPlan({ rows, erp, nodes, links: shopLinks.evidence(), settings: cachedOrderAnalysisSettings, journal: shopRepairs });
         if (req.method === "GET") return sendJson(res, 200, { ok: true, proposals: plan.proposals, history: plan.history });
@@ -14501,7 +14512,13 @@ const server = http.createServer(async (req, res) => {
           const { materialization } = await prepareDailyScope(directAuth, true);
           if (!collectorNodeFromRequest(req)) return sendJson(res, 401, { ok: false, message: "节点已停用" });
           const erp = miaoshouAutomation.publicPayload({ taskLimit: 1, eventLimit: 1 }).shops || [];
-          const { reason, shopKey, shopName } = shopLinks.resolve(probe, materialization.shopDirectory.shops, erp, shopRepairs);
+          const result = shopLinks.resolve(probe, materialization.shopDirectory.shops, erp, shopRepairs);
+          const { reason, shopKey, shopName } = result;
+          try {
+            shopObserver.capture(node.id, probe, result, materialization.shopDirectory.shops, erp);
+          } catch {
+            console.error("[shop-observation] 模拟样本记录失败，保留原核验结果");
+          }
           return sendJson(res, 200, { ok: true, reason, shopKey, shopName });
         }
         if (url.pathname === "/api/collector/agent/heartbeat" && req.method === "POST") {

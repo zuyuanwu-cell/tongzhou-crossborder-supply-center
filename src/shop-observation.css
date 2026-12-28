@@ -1,0 +1,44 @@
+.sc-page header > div:last-child {
+  flex-wrap: wrap;
+}
+.so-notice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 16px;
+  border-radius: 10px;
+  background: #e6f2ff;
+  color: #1c4b7d;
+}
+.so-notice small {
+  margin-left: auto;
+}
+.so .so-info {
+  padding: 0 16px;
+}
+.so .so-info details {
+  padding: 12px 0;
+}
+.so .so-info details + details {
+  border-top: 1px solid var(--line);
+}
+.so .so-info p {
+  font-size: 13px;
+  line-height: 1.6;
+}
+.so .so-info summary {
+  color: inherit;
+}
+.so article span[data-grade="A"] {
+  background: #e2f7ee;
+  color: #03694d;
+}
+.so article span[data-grade="B"] {
+  background: #e8f1ff;
+  color: #2259a2;
+}
+.so article span[data-grade="D"] {
+  background: #ffebe8;
+  color: #ac2525;
+}
