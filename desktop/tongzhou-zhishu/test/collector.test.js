@@ -1135,3 +1135,38 @@ test("店铺映射：仅恢复同站点同平台唯一精确别名，保留手�
   store.update(config => { config.zhongtai.baseUrl = "https://other.example"; });
   assert.equal(collector.storeOverview()[0].targets[0].shopKey, "");
 });
+
+test("自动关联仅使用实时页面，人工目标和旧版中台保留原行为", async () => {
+  const store = new ConfigStore(tempDir());
+  const item = {storeId:"env1",storeName:"改名",platformName:"Shopee-印尼-本土"};
+  store.update(config => {
+    config.node = {id:"pc1"};
+    config.storeCache = [item];
+  });
+  let calls = 0;
+  const client = {agent:async (route,probe)=>{
+    calls++;
+    assert.equal(route,"resolve-shop");
+    assert.equal(probe.href,undefined);
+    assert.equal(probe.userId,undefined);
+    return {ok:true,shopKey:"stable",shopName:"老店"};
+  }};
+  const collector = new Collector({store,cli:{},zhongtaiFactory:()=>client});
+  const manual = {shopKey:"manual",country:"ID"};
+  await collector.resolveLiveShop(item,manual,null,"shopee");
+  assert.equal(calls,0);
+  const auto = {auto:true,shopKey:"stale",country:"ID"};
+  await collector.resolveLiveShop(item,auto,{shopId:"123",shopName:"改名",href:"private",userId:"private"},"shopee");
+  assert.equal(auto.shopKey,"stable");
+  assert.equal(auto.shopProbe.shopId,"123");
+  assert.equal(collector.storeOverview()[0].targets[0].shopKey,"stable");
+  assert.equal(store.get().stores.env1?.targets,undefined);
+  client.agent=async()=>({ok:true,reason:"conflict"});
+  await assert.rejects(collector.resolveLiveShop(item,auto,null,"shopee"),{code:"STORE_MAPPING_REQUIRED"});
+  assert.equal(collector.storeOverview()[0].targets[0].shopKey,"");
+  client.agent=async()=>{throw Object.assign(new Error("old"),{status:404})};
+  const old={auto:true,country:"ID",shopKey:"original"};
+  await collector.resolveLiveShop(item,old,null,"shopee");
+  assert.equal(old.shopKey,"original");
+  assert.equal(old.shopProbe,undefined);
+});

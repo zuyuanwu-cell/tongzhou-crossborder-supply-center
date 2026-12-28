@@ -211,6 +211,9 @@ async function startCollect({ storeIds = null, dates = null, mode = "upload", tr
   mainWindow?.webContents.send("run-state", { running: true });
   updateTray();
   try {
+    if (trigger === "schedule" && mode === "upload" && !storeIds && store.get().node?.id) {
+      await collector.refreshStores({ attempts: 1 }).catch(() => log("warn", "自动发现紫鸟店铺失败，本轮沿用已有名单。"));
+    }
     const result = await collector.collect({
       storeIds,
       dates,

@@ -2621,6 +2621,7 @@ export type ShopIdentity = {
   project: string; owner: string; country: string; platform: string;
   status: "history" | "restricted" | "manual" | "auto" | "pending" | "excluded" | "stale";
   erpId?: string; erpName?: string; manualId?: string;
+  collector?: {count: number; verifiedAt: string; platformId: boolean};
 };
 
 export function fetchShopIdentities(signal: AbortSignal) {

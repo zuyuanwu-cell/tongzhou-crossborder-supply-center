@@ -78,6 +78,16 @@ function Detail({ row, close }: { row: ShopIdentity; close: () => void }) {
         {row.status === "history" && (
           <p>当前订单目录没有这个 Key。档案保留原始对应关系，尚未与其他店铺合并。</p>
         )}
+        {row.collector && (
+          <>
+            <h3>紫鸟采集关联</h3>
+            <dl>
+              {pair("已验证环境", String(row.collector.count))}
+              {pair("核验依据", row.collector.platformId ? "平台店铺 ID" : "页面店名与目录")}
+              {pair("关联更新", new Date(row.collector.verifiedAt).toLocaleString("zh-CN"))}
+            </dl>
+          </>
+        )}
         <h3>组织归属</h3>
         <dl>
           {pair("项目组", row.project)}
