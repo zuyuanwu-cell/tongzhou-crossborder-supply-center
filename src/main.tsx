@@ -2819,10 +2819,14 @@ function Sidebar({
 }) {
   const { t } = useI18n();
   const items = visibleNavItems(currentUser);
+  const existingDaily = items.find(item=>item.hash==="#performance?tab=daily" || navigationDisplayLabel(item.label)==="店铺日报");
   const dailyAllowed = hasUserPermission(currentUser,"performance_revenue");
   const [dailyOpen,showDaily]=React.useState(false);
   React.useEffect(()=>{
-    const update=()=>showDaily(window.location.hash==="#performance?tab=daily");
+    const update=()=>{
+      const [path, query]=window.location.hash.split("?");
+      showDaily(path==="#performance" && new URLSearchParams(query).get("tab")==="daily");
+    };
     update();
     window.addEventListener("hashchange",update);
     return ()=>window.removeEventListener("hashchange",update);
@@ -2886,8 +2890,8 @@ function Sidebar({
             {currentUser.role!=="guest" && <button type="button" className={"lp-home-link "+(activeView==="我的工作台"?"active":"")} title="我的工作台" onClick={()=>onChange("我的工作台")}><Home size={18}/><span className="nav-label-wrap">{t("我的工作台")}</span></button>}
             {navSections.map((section) => {
               const sectionItems = items.filter(item=>item.section===section.id && item.hash!=="#home")
-                .flatMap(item=>item.hash==="#performance" && dailyAllowed
-                  ? [{...item,hash:"#performance?tab=daily",label:"店铺日报",icon:Store},item] : [item]);
+                .flatMap(item=>item.hash==="#performance" && dailyAllowed && !existingDaily
+                  ? [item,{...item,hash:"#performance?tab=daily",label:"店铺日报",icon:Store}] : [item]);
               if (!sectionItems.length) return null;
               const sectionCollapsed = collapsedSections.has(section.id);
               return (
@@ -2908,7 +2912,7 @@ function Sidebar({
                     {sectionItems.map((item) => {
                       const Icon = item.icon;
                       const daily = item.hash==="#performance?tab=daily";
-                      const active = daily ? activeView==="经营贡献" && dailyOpen :
+                      const active = daily || item===existingDaily ? (activeView==="经营贡献" && dailyOpen) || (!daily && activeView===item.label) :
                         activeView===item.label && !(item.hash==="#performance" && dailyAllowed && dailyOpen);
                       return (
                         <button
@@ -10368,7 +10372,7 @@ function PerformanceAnalysisPage({
   canSync: boolean;
 }) {
   const defaults = performanceDefaultRange();
-  const [tab, setTab] = React.useState<"products" | "brands" | "quality" | "sources" | "costs" | "shops" | "daily">(initialReason ? "quality" : "products");
+  const [tab, setTab] = React.useState<"products" | "brands" | "quality" | "sources" | "costs" | "shops" | "daily">(canReadRevenue && window.location.hash==="#performance?tab=daily" ? "daily" : initialReason ? "quality" : "products");
 
   function openTab(next: typeof tab) {
     setTab(next);
@@ -10412,7 +10416,7 @@ function PerformanceAnalysisPage({
   const [transactionMessage, setTransactionMessage] = React.useState("");
   const totals = payload?.totals;
   const permissions = payload?.permissions || { revenue: false, cost: false, profit: false, manageRates: false, manageCosts: false, manageTransactionSource: false };
-  useRouteTab<typeof tab>("#performance",["products","brands","shops","quality",...(permissions.cost?["costs" as const]:[]),...(canReadRevenue && permissions.revenue ? ["daily" as const,"sources" as const] : [])],setTab);
+  useRouteTab<typeof tab>("#performance",["products","brands","shops","quality",...(permissions.cost?["costs" as const]:[]),...(canReadRevenue && (!payload || permissions.revenue) ? ["daily" as const] : []),...(canReadRevenue && permissions.revenue ? ["sources" as const] : [])],setTab);
   const orderJobRunning = Boolean(orderSyncJob && ["queued", "running"].includes(orderSyncJob.status));
   const latestRates = React.useMemo(() => {
     const values = new Map<string, number>();
@@ -10905,6 +10909,7 @@ function PerformanceAnalysisPage({
 
   return (
     <main className="performance-page">
+      {tab !== "daily" && <>
       <section className="performance-hero">
         <div>
           <p className="eyebrow">Portfolio Performance</p>
@@ -11016,6 +11021,7 @@ function PerformanceAnalysisPage({
         </article>
       </section>
 
+      </>}
       <section className="performance-workspace">
         <div className="performance-tabs">
           {canReadRevenue && permissions.revenue ? <button className={tab === "daily" ? "active" : ""} type="button" onClick={() => openTab("daily")}><Store size={15} />店铺日报</button> : null}
@@ -11027,7 +11033,7 @@ function PerformanceAnalysisPage({
           <button className={tab === "shops" ? "active" : ""} type="button" onClick={() => openTab("shops")}>店铺归属 <span>{formatNumber(payload?.shopDirectory.shops.length || 0)}</span></button>
         </div>
 
-        {tab === "daily" && canReadRevenue && permissions.revenue ? (
+        {tab === "daily" && !payload ? <p role="status">正在读取店铺日报…</p> : tab === "daily" && canReadRevenue && permissions.revenue ? (
           <ShopDailyReport filters={{
             dateFrom: payload?.filters.dateFrom || defaults.dateFrom,
             dateTo: payload?.filters.dateTo || defaults.dateTo,

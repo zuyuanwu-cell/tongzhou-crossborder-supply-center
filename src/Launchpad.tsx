@@ -68,7 +68,7 @@ export function destinations(base: Entry[], user: AuthUser) {
       ? forms.filter((form) => user.permissions.includes(form.permission)).map((form) => ({ ...item, ...form }))
       : []),
     ...(tabs[item.hash] || [])
-      .filter(([key]) => key !== "daily" || user.permissions.includes("performance_revenue"))
+      .filter(([key]) => key !== "daily" || (user.permissions.includes("performance_revenue") && !base.some(entry=>entry.name==="店铺日报" || entry.hash==="#performance?tab=daily")))
       .map(([key, name]) => ({ ...item, hash: item.hash + "?tab=" + key, name, old: name })),
   ]);
 }
