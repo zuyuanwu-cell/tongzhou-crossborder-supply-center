@@ -104,6 +104,7 @@ import { buildPerformanceAnalyticsPayload, normalizePackagingFeeRules, normalize
 import { createPerformanceAnalyticsQueryService } from "./performance-query-service.js";
 import { miaoshouBusinessDate, normalizeMiaoshouRevenueBasis, MIAOSHOU_REVENUE_BASES } from "./miaoshou-performance.js";
 import { formatDailyRow, buildShopDailyReport, normalizeShopFeeRule, parseShopDailyImport, prepareShopDailyMetrics, validateShopFeeRule, METRIC_FIELDS as SHOP_DAILY_METRIC_FIELDS } from "./shop-daily-report.js";
+import { createShopRegistry } from "./shop-identity.js";
 import { initShopDailyReportStore } from "./shop-daily-report-db.js";
 import { createShopDailyIngestIdempotency } from "./shop-daily-ingest-idempotency.js";
 import { createCollectorCenter } from "./collector-center.js";
@@ -399,6 +400,7 @@ let cachedOutsourcingOrders = attachProductionMaterialProgress(
 const movementHistoryStore = await initMovementHistoryStore(movementHistoryDbPath, cachedMovementHistory);
 const inventoryLedgerStore = await initInventoryLedgerStore(inventoryLedgerDbPath, cachedOrdersSync);
 const performanceAnalyticsStore = await initPerformanceAnalyticsStore(performanceAnalyticsDbPath);
+const shopRegistry = createShopRegistry(resolve(cacheDir, "shop-identities.json"));
 const shopDailyReportStore = await initShopDailyReportStore(shopDailyReportDbPath);
 const stockupCollaborationStore = await initStockupCollaborationStore(stockupCollaborationDbPath);
 const hermesIntegrationStore = await initHermesIntegrationStore(hermesIntegrationDbPath);
@@ -6386,14 +6388,14 @@ function projectShopDailyRow(row, permissions) {
   return next;
 }
 
-async function prepareDailyScope(auth) {
+async function prepareDailyScope(auth, waitForFresh = false) {
   const user = auth?.user || directAuth.user;
   const scopes = normalizeDataScopes(user.dataScopes);
   const exchangeRates = performanceAnalyticsStore.listExchangeRates();
   const performanceSettings = performanceAnalyticsStore.getPerformanceSettings();
   const packagingFeeRules = normalizePackagingFeeRules(performanceSettings.packagingFeeRules);
   const miaoshouShopState = miaoshouAutomation.publicPayload({ taskLimit: 1, eventLimit: 1 });
-  const materialization = await performanceMaterialization(exchangeRates, packagingFeeRules, miaoshouShopState, performanceSettings);
+  const materialization = await performanceMaterialization(exchangeRates, packagingFeeRules, miaoshouShopState, performanceSettings, { waitForFresh });
   const canManageAll = hasPermission(auth, "performance_manage");
   const shopScope = resolveShopScope({ user, directory: materialization.shopDirectory, canManageAll });
   const scopesWithShops = {
@@ -14260,6 +14262,34 @@ const server = http.createServer(async (req, res) => {
         pageSize: url.searchParams.get("pageSize") || "50",
       }, auth));
       return;
+    }
+
+    if (url.pathname === "/api/shop-identities") {
+      res.setHeader("Cache-Control", "no-store");
+      if (req.method !== "GET") return sendJson(res, 405, { ok: false, message: "店铺档案仅供查询。" });
+      const auth = getAuth(req);
+      if (!hasPermission(auth, "performance_analysis")) return sendJson(res, 403, { ok: false, message: "无店铺查看权限。" });
+      const { scopesWithShops: scopes, materialization } = await prepareDailyScope(auth, true);
+      const directory = materialization.shopDirectory;
+      let visible = publicShopDirectory(directory, auth).shops;
+      const restricted = scopes.skus.length || scopes.countries.length || scopes.warehouseIds.length;
+      if (restricted) {
+        const result = await performanceAnalyticsQueryService.query({
+          dataVersion: materialization.dataVersion, scopes, queryType: "shop-identities",
+          materializedFacts: Array.isArray(materialization.facts) ? materialization.facts : undefined,
+          cachePath: Array.isArray(materialization.facts) ? "" : performanceMaterializationCachePath,
+          partitionDir: !Array.isArray(materialization.facts) && materialization.partitioned ? performancePartitionDir : "",
+        });
+        if (result.dataVersion !== materialization.dataVersion || !Array.isArray(result.visibleShopKeys)) {
+          return sendJson(res, 409, { ok: false, message: "店铺范围已变化，请刷新。" });
+        }
+        const allowed = new Set(result.visibleShopKeys);
+        visible = visible.filter(shop => allowed.has(shop.key));
+      }
+      const external = Boolean(auth.user?.externalOrg);
+      const history = !external && !restricted && !scopes.shopScopeApplied && hasPermission(auth, "performance_manage")
+        && shopDailyPermissions(auth).view ? shopDailyReportStore.listIdentityKeys() : null;
+      return sendJson(res, 200, shopRegistry({ shops: visible, history, external, settings: history ? cachedOrderAnalysisSettings : {} }));
     }
 
     if (url.pathname === "/api/shop-daily-report" && req.method === "GET") {

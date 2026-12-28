@@ -2616,6 +2616,17 @@ export type PerformanceContributionRow = {
   date?: string;
 };
 
+export type ShopIdentity = {
+  id: string; code: string; key: string; name: string; names: string[]; sources: string[];
+  project: string; owner: string; country: string; platform: string;
+  status: "history" | "restricted" | "manual" | "auto" | "pending" | "excluded" | "stale";
+  erpId?: string; erpName?: string; manualId?: string;
+};
+
+export function fetchShopIdentities(signal: AbortSignal) {
+  return requestJson<{rows: ShopIdentity[]; showHistory: boolean; external: boolean}>("/api/shop-identities", {signal});
+}
+
 export type ShopDirectoryProfile = {
   key: string;
   rawName: string;

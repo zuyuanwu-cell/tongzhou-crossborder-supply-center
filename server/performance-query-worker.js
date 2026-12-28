@@ -121,6 +121,11 @@ function queryPerformance(message) {
     const visible = scoped ? ranged.filter(row => withinScope(row, scopes)) : ranged;
     return { payload: summarizeProfitRisk(visible) };
   }
+  if (message.queryType === "shop-identities") {
+    const keys = new Set();
+    if (scoped) for (const row of facts) if (withinScope(row, scopes)) keys.add(text(row.shopKey));
+    return { visibleShopKeys: scoped ? [...keys] : null };
+  }
   const scopedAllFacts = scoped ? facts.filter((row) => withinScope(row, scopes)) : facts;
   const visibleShopKeys = scoped
     ? [...new Set(scopedAllFacts.map((row) => text(row.shopKey)).filter(Boolean))]

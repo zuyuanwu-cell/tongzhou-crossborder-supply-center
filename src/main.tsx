@@ -1,3 +1,4 @@
+import { ShopCenter } from "./ShopCenter";
 import { AgentConnect } from "./AgentConnect";
 import { Home } from "lucide-react";
 import { Launchpad, MenuFinder, destinations, remember, landing, useRouteTab } from "./Launchpad";
@@ -487,6 +488,7 @@ const navItems = [
   { label: "物流与到仓", icon: Truck, hash: "#stockup-logistics", section: "stockup", permission: "stockup_shipment_update", additionalPermissions: ["stockup_receipt_confirm", "stockup_execution_manage"] },
   { label: "伙伴协同", icon: Handshake, hash: "#partner-collaboration", section: "stockup", permission: "collaboration_task_view", alternativePermission: "collaboration_task_publish" },
   { label: "业务链路", icon: GitBranch, hash: "#business-chain", section: "stockup", permission: "business_chain_view", adminOnly: true },
+  { label: "店铺中心", icon: Store, hash: "#shop-center", section: "analysis", permission: "performance_analysis" },
   { label: "经营贡献", icon: BarChart3, hash: "#performance", section: "analysis", permission: "performance_analysis" },
   { label: "订单分析", icon: FileText, hash: "#order-analysis", section: "analysis", permission: "order_analysis" },
   { label: "Ozon 订单", icon: ShoppingBag, hash: "#ozon-orders", section: "analysis", permission: "ozon_orders", additionalPermissions: ["ozon_order_push", "ozon_config"] },
@@ -2306,6 +2308,8 @@ function App() {
               return result;
             }}
           /></React.Suspense>
+        ) : activeView === "店铺中心" ? (
+          <ShopCenter key={currentUser.id} />
         ) : activeView === "经营贡献" ? (
           <PerformanceAnalysisPage
             canReadRevenue={hasUserPermission(currentUser,"performance_revenue")}
