@@ -105,6 +105,7 @@ import { createPerformanceAnalyticsQueryService } from "./performance-query-serv
 import { miaoshouBusinessDate, normalizeMiaoshouRevenueBasis, MIAOSHOU_REVENUE_BASES } from "./miaoshou-performance.js";
 import { formatDailyRow, buildShopDailyReport, normalizeShopFeeRule, parseShopDailyImport, prepareShopDailyMetrics, validateShopFeeRule, METRIC_FIELDS as SHOP_DAILY_METRIC_FIELDS } from "./shop-daily-report.js";
 import { createShopLinks, matchesUploadScope } from "./shop-links.js";
+import { shopInbox } from "./shop-inbox.js";
 import { createShopSafety } from "./shop-safety.js";
 import { createShopObserver } from "./shop-observation.js";
 import { repairPlan } from "./shop-repair.js";
@@ -14386,6 +14387,13 @@ const server = http.createServer(async (req, res) => {
       const { issues, events } = shopGovernance.view({ rows, nodes, invalidErp }, command, actor);
       if (command) appendActionLog(auth, "店铺关联核对", "shop_governance", command.action, { count: command.items.length });
       const q = (url.searchParams.get("q") || "").trim().slice(0, 120).toLowerCase();
+      const workspace = url.searchParams.get("workspace");
+      let reversible;
+      if (!command && (workspace === "tasks" || workspace === "history")) {
+        const plan = repairPlan({ rows, erp, nodes, links: shopLinks.evidence(), settings: cachedOrderAnalysisSettings, journal: shopRepairs });
+        if (workspace === "tasks") return sendJson(res, 200, {ok:true, tasks:shopInbox(rows, issues, plan.proposals),events:[],total:0});
+        reversible = plan.history.filter(item => item.next);
+      }
       const repairLog = (shopRepairs.events || []).map(({ id, at, actor, action, subject, target, key }) => ({
         id, at, actor, subject: subject + " · " + key, action: { confirm: "确认关联", undo: "撤销关联", restore: "恢复关联" }[action],
         before: action === "undo" ? target : "未设置", after: action === "undo" ? "未设置" : target, note: "",
@@ -14393,7 +14401,7 @@ const server = http.createServer(async (req, res) => {
       const allEvents = [...events, ...repairLog].sort((a, b) => b.at.localeCompare(a.at));
       const filtered = q ? allEvents.filter(e => Object.values(e).join(" ").toLowerCase().includes(q)) : allEvents;
       const offset = Math.max(0, Number.parseInt(url.searchParams.get("offset"), 10) || 0);
-      return sendJson(res, 200, { ok: true, issues, events: filtered.slice(offset, offset + 20), total: filtered.length });
+      return sendJson(res, 200, { ok: true, issues: reversible ? undefined : issues, reversible, events: filtered.slice(offset, offset + 20), total: filtered.length });
     }
 
     if (url.pathname === "/api/shop-identities") {

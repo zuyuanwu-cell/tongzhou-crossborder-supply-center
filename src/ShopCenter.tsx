@@ -1,17 +1,20 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useMemo, useEffect, useRef, useState } from "react";
 import { ArrowUpRight, ChevronRight, Copy, RefreshCw, Search, Store, X } from "lucide-react";
 import { fetchShopIdentities, type ShopIdentity } from "./api";
 import "./shop-center.css";
-import { ShopSafety } from "./ShopSafety";
-import { ShopObservationPage } from "./ShopObservation";
-import { ShopGovernance } from "./ShopGovernance";
+import "./shop-governance.css";
+const ShopSafety = lazy(() => import("./ShopSafety").then((m) => ({ default: m.ShopSafety })));
+const ShopObservationPage = lazy(() =>
+  import("./ShopObservation").then((m) => ({ default: m.ShopObservationPage })),
+);
+const ShopGovernance = lazy(() => import("./ShopGovernance").then((m) => ({ default: m.ShopGovernance })));
 
 const statuses = {
   manual: "人工绑定",
   auto: "自动匹配",
   excluded: "明确不关联",
   stale: "绑定已失效",
-  pending: "未匹配",
+  pending: "待确认",
   history: "仅历史记录",
   restricted: "受限",
 };
@@ -62,25 +65,19 @@ function Detail({ row, close }: { row: ShopIdentity; close: () => void }) {
     >
       <article>
         <header>
-          <b>店铺身份档案</b>
+          <b>店铺详情</b>
           <button aria-label="关闭档案" onClick={close}>
             <X size={18} />
           </button>
         </header>
         <h2 id="sc-title">{row.name}</h2>
         <p>{[row.platform, row.country].filter(Boolean).join(" · ")}</p>
-        <h3>身份与历史 Key 对照</h3>
         <dl>
           {identity("店铺编号", row.code)}
-          {identity("永久 ID", row.id)}
-          {identity("原店铺 Key", row.key)}
-          {pair("档案来源", row.sources.join(" · ") || "历史留存")}
           {pair("其他名称", row.names.filter((n) => n !== row.name).join("、"))}
         </dl>
         <small role="status">{message}</small>
-        {row.status === "history" && (
-          <p>当前订单目录没有这个 Key。档案保留原始对应关系，尚未与其他店铺合并。</p>
-        )}
+        {row.status === "history" && <p>这份店铺档案仅存在于历史记录，未合并到其他店铺。</p>}
         {row.collector && (
           <>
             <h3>紫鸟采集关联</h3>
@@ -102,26 +99,57 @@ function Detail({ row, close }: { row: ShopIdentity; close: () => void }) {
             <dl>
               {pair("目录状态", statuses[row.status])}
               {pair("目录店铺", row.erpName)}
-              {pair("目录店铺 ID", row.erpId)}
-              {row.manualId !== undefined && pair("人工设置", row.manualId || "明确不关联")}
             </dl>
             {row.status === "stale" && <p>原人工绑定已失效。若有自动匹配结果，请在店铺归属中核对。</p>}
           </>
         )}
+        {row.status !== "restricted" && row.status !== "history" && (
+          <p>
+            <a href={"#performance?tab=shops&shop=" + encodeURIComponent(row.key)}>查看店铺归属 ↗</a>
+          </p>
+        )}
+        <details>
+          <summary>技术详情与历史编号</summary>
+          <dl>
+            {identity("永久 ID", row.id)}
+            {identity("原店铺 Key", row.key)}
+            {pair("档案来源", row.sources.join(" · ") || "历史留存")}
+          </dl>
+
+          {row.status !== "restricted" && (
+            <dl>
+              {pair("妙手店铺 ID", row.erpId)}
+              {row.manualId !== undefined && pair("人工设置", row.manualId || "明确不关联")}
+            </dl>
+          )}
+        </details>
       </article>
     </dialog>
   );
 }
 
+function route() {
+  const params = new URLSearchParams(location.hash.split("?")[1]);
+  return { tab: params.get("tab") || "", key: params.get("key") || "" };
+}
 export function ShopCenter() {
-  const [safety,setSafety]=useState(false);
-  const [observe,setObserve]=useState(false);
-  const [govern, setGovern] = useState(false);
+  const [view, navigate] = useState(route);
+  const [tool, open] = useState("");
+  const [changed, mark] = useState(false);
+  useEffect(() => {
+    function sync() {
+      navigate(route());
+      open("");
+      select(undefined);
+    }
+    window.addEventListener("hashchange", sync);
+    return () => window.removeEventListener("hashchange", sync);
+  }, []);
   const [data, setData] = useState<Awaited<ReturnType<typeof fetchShopIdentities>>>();
   const [reload, refresh] = useState(0);
   const [error, setError] = useState("");
   const [query, search] = useState("");
-  const [tab, choose] = useState("全部档案");
+  const [tab, choose] = useState("当前店铺");
   const [filters, filter] = useState<Record<string, string>>({});
   const [page, go] = useState(0);
   const [selected, select] = useState<ShopIdentity>();
@@ -139,25 +167,57 @@ export function ShopCenter() {
       });
     return () => controller.abort();
   }, [reload]);
-  if (safety && data?.showHistory) return <ShopSafety back={()=>setSafety(false)} />;
-  if (observe && data?.showHistory) return <ShopObservationPage back={()=>setObserve(false)} />;
-  if (govern && data?.showHistory)
-    return <ShopGovernance back={() => { setGovern(false); refresh(reload + 1); }} />;
   const rows = data?.rows || [];
-  const categories: [string, (s: ShopIdentity) => boolean][] = [["全部档案", () => true]];
+  const full = !!data?.showHistory;
+  const pending = !data?.external && (view.tab === "tasks" || view.tab === "mapping");
+  const history = full && view.tab === "history";
+  const inbox = full && (pending || history);
+  useEffect(() => {
+    if (!inbox && changed) {
+      mark(false);
+      refresh((n) => n + 1);
+    }
+  }, [changed, inbox]);
+  useEffect(() => {
+    go(0);
+    search("");
+    filter({});
+    choose("当前店铺");
+  }, [view]);
+  const categories: [string, (s: ShopIdentity) => boolean][] = [["当前店铺", (s) => s.status !== "history"]];
   if (!data?.external)
     categories.push(
       ["妙手已关联", linked],
-      ["待核对", check],
+      ["待确认", (s) => s.status === "pending"],
+      ["关联失效", (s) => s.status === "stale"],
       ["明确不关联", (s) => s.status === "excluded"],
     );
-  if (data?.showHistory) categories.push(["仅历史记录", (s) => s.status === "history"]);
+  if (full) categories.push(["历史档案", (s) => s.status === "history"]);
+  const choices = useMemo(
+    () =>
+      ["country", "platform", "project"].map((f) =>
+        [
+          ...new Set(data?.rows.map((r) => r[f as "country" | "platform" | "project"]).filter(Boolean)),
+        ].sort(),
+      ),
+    [data],
+  );
+  if (full && tool)
+    return (
+      <Suspense fallback={<p>正在加载工具…</p>}>
+        {tool === "safety" ? (
+          <ShopSafety back={() => open("")} />
+        ) : (
+          <ShopObservationPage back={() => open("")} />
+        )}
+      </Suspense>
+    );
   const fields = ["country", "platform", "project"] as const;
   const options = { country: "全部国家", platform: "全部平台", project: "全部项目组" };
   const reset = () => {
     filter({});
     search("");
-    choose("全部档案");
+    choose("当前店铺");
     go(0);
   };
   const keyword = query.toLowerCase().trim();
@@ -170,34 +230,52 @@ export function ShopCenter() {
           .toLowerCase()
           .includes(keyword)),
   );
-  const result = matches.filter((categories.find(([label]) => label === tab) || categories[0])[1]);
+  const counts = categories.map(([name, match]) => ({ name, count: matches.filter(match).length }));
+  const result =
+    pending && !full
+      ? matches.filter(check)
+      : matches.filter((categories.find(([label]) => label === tab) || categories[0])[1]);
   const pages = Math.max(1, Math.ceil(result.length / 20));
   const index = Math.min(page, pages - 1);
   return (
-    <main className="sc-page">
+    <main className="sc-page sm">
       <header>
-        <div>
-          <b>统一店铺档案</b>
-          <p>按现有权限展示店铺。每个原始 Key 对应独立编号，同名店铺分别保留。</p>
-        </div>
-        <div>
-          {data?.showHistory && <button className="ghost-button" onClick={()=>setSafety(true)}>安全控制中心</button>}
-          {data?.showHistory && <button className="ghost-button" onClick={()=>setObserve(true)}>自动化观察</button>}
-          {data?.showHistory && <button className="ghost-button" onClick={() => setGovern(true)}>关联治理</button>}
-          <a href="#performance?tab=shops" className="ghost-button">
-            店铺归属 <ArrowUpRight size={15} />
+        <nav aria-label="店铺管理">
+          <a href="#shop-center" aria-current={!pending && !history ? "page" : undefined}>
+            全部店铺
           </a>
-          <button
-            className="ghost-button"
-            onClick={() => {
-              reset();
-              refresh(reload + 1);
-            }}
-            disabled={!data && !error}
-          >
-            <RefreshCw size={15} />
-            刷新
-          </button>
+          {data && !data.external && (
+            <a href="#shop-center?tab=tasks" aria-current={pending ? "page" : undefined}>
+              待处理
+            </a>
+          )}
+          {full && (
+            <a href="#shop-center?tab=history" aria-current={history ? "page" : undefined}>
+              操作记录
+            </a>
+          )}
+        </nav>
+        <div>
+          {data && !data.external && (
+            <a href="#performance?tab=shops" className="ghost-button">
+              店铺归属 <ArrowUpRight size={15} />
+            </a>
+          )}
+          {full && (
+            <details className="sm-more">
+              <summary>更多工具</summary>
+              <div>
+                <button onClick={() => open("observe")}>查看身份核验</button>
+                <button onClick={() => open("safety")}>安全控制中心（模拟）</button>
+              </div>
+            </details>
+          )}
+          {!inbox && (
+            <button className="ghost-button" onClick={() => refresh(reload + 1)} disabled={!data && !error}>
+              <RefreshCw size={15} />
+              刷新
+            </button>
+          )}
         </div>
       </header>
       {error ? (
@@ -206,23 +284,40 @@ export function ShopCenter() {
         </p>
       ) : !data ? (
         <p role="status">正在读取店铺档案…</p>
+      ) : inbox ? (
+        <Suspense fallback={<p>正在加载…</p>}>
+          <ShopGovernance
+            key={JSON.stringify(view)}
+            history={history}
+            mapping={view.tab === "mapping"}
+            focusKey={view.key}
+            changed={() => mark(true)}
+          />
+        </Suspense>
       ) : (
         <>
-          <section className="sc-cards">
-            {categories.map(([label, predicate]) => (
-              <button
-                key={label}
-                aria-pressed={tab === label}
-                onClick={() => {
-                  choose(label);
-                  go(0);
-                }}
-              >
-                <span>{label}</span>
-                <strong>{matches.filter(predicate).length}</strong>
-              </button>
-            ))}
-          </section>
+          {pending && !full && (
+            <p className="sm-info">
+              当前权限仅显示可见店铺的妙手关联状态。采集环境或绑定异常请联系管理员核查。
+            </p>
+          )}
+          {!pending && (
+            <section className="sc-cards">
+              {counts.slice(0, 4).map(({ name: label, count }) => (
+                <button
+                  key={label}
+                  aria-pressed={tab === label}
+                  onClick={() => {
+                    choose(label);
+                    go(0);
+                  }}
+                >
+                  <span>{label}</span>
+                  <strong>{count}</strong>
+                </button>
+              ))}
+            </section>
+          )}
           <section className="panel sc-list">
             <div className="sc-tools">
               <label>
@@ -230,7 +325,7 @@ export function ShopCenter() {
                 <input
                   type="search"
                   aria-label="搜索店铺"
-                  placeholder="搜索名称、编号、负责人或旧 Key"
+                  placeholder="搜索店名、编号或负责人"
                   value={query}
                   onChange={(e) => {
                     search(e.target.value);
@@ -238,7 +333,24 @@ export function ShopCenter() {
                   }}
                 />
               </label>
-              {fields.map((f) => (
+              {!pending && !data.external && (
+                <select
+                  aria-label="档案状态"
+                  value={tab}
+                  onChange={(e) => {
+                    choose(e.target.value);
+                    go(0);
+                  }}
+                >
+                  {counts.map(({ name, count }) => (
+                    <option key={name} value={name}>
+                      {name}
+                      {name === "当前店铺" ? "" : " (" + count + ")"}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {fields.map((f, n) => (
                 <select
                   key={f}
                   value={filters[f] || ""}
@@ -249,7 +361,7 @@ export function ShopCenter() {
                   }}
                 >
                   <option value="">{options[f]}</option>
-                  {[...new Set(rows.map((row) => row[f]).filter(Boolean))].sort().map((v) => (
+                  {choices[n].map((v) => (
                     <option key={v}>{v}</option>
                   ))}
                 </select>
@@ -266,8 +378,8 @@ export function ShopCenter() {
                     <th>平台 / 国家</th>
                     <th>项目组{!data.external && " / 负责人"}</th>
                     {!data.external && <th>妙手关联</th>}
-                    <th>原店铺 Key</th>
-                    <th>档案</th>
+                    {full && <th>紫鸟关联</th>}
+                    <th>操作</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -297,14 +409,32 @@ export function ShopCenter() {
                           </span>
                         </td>
                       )}
-                      <td>
-                        <code title={row.key}>{row.key}</code>
-                      </td>
+                      {full && (
+                        <td>
+                          {row.collector ? (
+                            <>
+                              已核验 · {row.collector.count} 个环境
+                              <small>{new Date(row.collector.verifiedAt).toLocaleDateString("zh-CN")}</small>
+                            </>
+                          ) : (
+                            "暂无核验记录"
+                          )}
+                        </td>
+                      )}
                       <td>
                         <button aria-label={"查看档案 " + row.name} className="sc-open">
-                          查看
+                          详情
                           <ChevronRight size={14} />
                         </button>
+                        {full && check(row) && (
+                          <a
+                            className="sm-link"
+                            onClick={(e) => e.stopPropagation()}
+                            href={"#shop-center?tab=tasks&key=" + encodeURIComponent(row.key)}
+                          >
+                            处理
+                          </a>
+                        )}
                       </td>
                     </tr>
                   ))}

@@ -118,6 +118,16 @@ try {
   const choices = initial.proposals.filter((i) => i.level !== "线索");
   assert.deepEqual(new Set(choices.map((i) => i.key)), new Set([coast, luna]));
   const ids = choices.map((i) => i.id);
+  const inbox = await call(root, "/api/shop-governance?workspace=tasks");
+  assert.deepEqual(
+    new Set(inbox.tasks.flatMap((t) => t.suggestions.filter((p) => p.level !== "线索").map((p) => p.id))),
+    new Set(ids),
+  );
+  assert.ok(
+    inbox.tasks
+      .filter((t) => [coast, luna].includes(t.key))
+      .every((t) => t.issues.length && t.suggestions.length),
+  );
   await submit("confirm", [ids[0], ids[0]], 400);
   await submit("confirm", [ids[0], "stale"], 409);
   assert.deepEqual(readFileSync(file), before);
@@ -135,6 +145,9 @@ try {
   assert.deepEqual(persisted().shopMiaoshouBindings, settings.shopMiaoshouBindings);
   const undone = (await current()).history.filter((i) => i.next === "restore");
   assert.equal(undone.length, 2);
+  const log = await call(root, "/api/shop-governance?workspace=history");
+  assert.equal(log.reversible.length, 2);
+  assert.ok(log.reversible.every((r) => r.next === "restore" && log.events.some((e) => e.id === r.id)));
   await submit(
     "restore",
     undone.map((i) => i.id),

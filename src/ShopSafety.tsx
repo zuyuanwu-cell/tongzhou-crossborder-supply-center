@@ -69,7 +69,7 @@ export function ShopSafety({ back }: { back: () => void }) {
         <div>
           <button className="ghost-button" onClick={back}>
             <ArrowLeft size={16} />
-            店铺中心
+            店铺管理
           </button>
           <button className="ghost-button" disabled={busy} onClick={() => load()}>
             <RefreshCw size={15} />

@@ -84,6 +84,8 @@ try {
   ]) {
     const viewer = await account(name, permissions, scope);
     await call(viewer.token, path, "GET", undefined, 403);
+    for (const tab of ["tasks", "history"])
+      await call(viewer.token, path + "?workspace=" + tab, "GET", undefined, 403);
     await call(viewer.token, path, "POST", {}, 403);
   }
   const pair = async (name) =>
@@ -112,6 +114,14 @@ try {
   );
   assert.ok(!initial.issues.some((i) => i.keys.includes(excluded)));
   assert.ok(!JSON.stringify(initial).includes(a));
+  const { tasks } = await call(root, path + "?workspace=tasks");
+  assert.equal(tasks.flatMap((t) => t.issues).length, initial.issues.length);
+  assert.equal(tasks.filter((t) => t.key === missing).length, 1);
+  assert.deepEqual(
+    new Set(tasks.find((t) => t.key === missing).issues.map((i) => i.type)),
+    new Set(["missing", "migration"]),
+  );
+  assert.ok(tasks.some((t) => t.title === "New Market" && t.issues[0].env));
   const items = initial.issues.map(select);
   const cmd = { items, action: "review", note: "已比对目录" };
   await call(root, path, "POST", { ...cmd, items: [items[0], items[0]] }, 400);

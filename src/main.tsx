@@ -488,9 +488,9 @@ const navItems = [
   { label: "物流与到仓", icon: Truck, hash: "#stockup-logistics", section: "stockup", permission: "stockup_shipment_update", additionalPermissions: ["stockup_receipt_confirm", "stockup_execution_manage"] },
   { label: "伙伴协同", icon: Handshake, hash: "#partner-collaboration", section: "stockup", permission: "collaboration_task_view", alternativePermission: "collaboration_task_publish" },
   { label: "业务链路", icon: GitBranch, hash: "#business-chain", section: "stockup", permission: "business_chain_view", adminOnly: true },
-  { label: "店铺中心", icon: Store, hash: "#shop-center", section: "analysis", permission: "performance_analysis" },
   { label: "经营贡献", icon: BarChart3, hash: "#performance", section: "analysis", permission: "performance_analysis" },
   { label: "订单分析", icon: FileText, hash: "#order-analysis", section: "analysis", permission: "order_analysis" },
+  { label: "店铺中心", icon: Store, hash: "#shop-center", section: "analysis", permission: "performance_analysis" },
   { label: "Ozon 订单", icon: ShoppingBag, hash: "#ozon-orders", section: "analysis", permission: "ozon_orders", additionalPermissions: ["ozon_order_push", "ozon_config"] },
   { label: "妙手 ERP", icon: Store, hash: "#miaoshou", section: "analysis", permission: "miaoshou_alias", additionalPermissions: ["miaoshou_automation", "miaoshou_config"] },
   { label: "复盘中心", icon: Activity, hash: "#review-center", section: "analysis", permission: "action_log", adminOnly: true },
@@ -518,6 +518,7 @@ const navItems = [
 const hermesHandoffRoutes = new Set(["#inventory", "#movement", "#movement-analysis", "#stockup", "#stockup-recommendations", "#stockup-execution", "#production"]);
 
 const navigationDisplayLabels: Record<string, string> = {
+  店铺中心: "店铺管理",
   "API 接入": "MCP 与 API",
   经营总览: "经营工作台",
   动销监控: "库存风险",
@@ -2891,7 +2892,7 @@ function Sidebar({
             {navSections.map((section) => {
               const sectionItems = items.filter(item=>item.section===section.id && item.hash!=="#home")
                 .flatMap(item=>item.hash==="#performance" && dailyAllowed && !existingDaily
-                  ? [item,{...item,hash:"#performance?tab=daily",label:"店铺日报",icon:Store}] : [item]);
+                  ? [{...item,hash:"#performance?tab=daily",label:"店铺日报",icon:Store},item] : [item]);
               if (!sectionItems.length) return null;
               const sectionCollapsed = collapsedSections.has(section.id);
               return (
@@ -10405,7 +10406,10 @@ function PerformanceAnalysisPage({
   const [selectedShopKeys, setSelectedShopKeys] = React.useState<Set<string>>(new Set());
   const [projectGroupDraft, setProjectGroupDraft] = React.useState("");
   const [shopMessage, setShopMessage] = React.useState("");
-  const [shopSearch, setShopSearch] = React.useState("");
+  const [shopSearch, setShopSearch] = React.useState(() => {
+    const params = new URLSearchParams(location.hash.split("?")[1]);
+    return params.get("tab") === "shops" ? params.get("shop") || "" : "";
+  });
   const [shopGroupFilter, setShopGroupFilter] = React.useState("__all__");
   const [shopMatchFilter, setShopMatchFilter] = React.useState("__all__");
   const [pendingShopGroups, setPendingShopGroups] = React.useState<Record<string, string>>({});
@@ -10457,7 +10461,7 @@ function PerformanceAnalysisPage({
       if (shopMatchFilter === "matched" && !shop.miaoshouMatched) return false;
       if (shopMatchFilter === "unmatched" && shop.miaoshouMatched) return false;
       if (!term) return true;
-      return [shop.displayName, shop.rawName, shop.platform, shop.country, effectiveGroup, shop.ownerName, ...(shop.viewerNames || []), shop.miaoshouAlias, shop.miaoshouShopName]
+      return [shop.key, shop.displayName, shop.rawName, shop.platform, shop.country, effectiveGroup, shop.ownerName, ...(shop.viewerNames || []), shop.miaoshouAlias, shop.miaoshouShopName]
         .some((value) => String(value || "").toLowerCase().includes(term));
     });
   }, [shopRows, shopSearch, shopGroupFilter, shopMatchFilter, pendingShopGroups]);

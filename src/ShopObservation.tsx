@@ -42,7 +42,7 @@ export function ShopObservationPage({ back }: { back: () => void }) {
         <div>
           <button className="ghost-button" onClick={back}>
             <ArrowLeft size={15} />
-            店铺中心
+            店铺管理
           </button>
           <button
             className="ghost-button"

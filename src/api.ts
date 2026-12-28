@@ -2631,20 +2631,21 @@ export type RepairList = {
   proposals: (RepairTarget & { scope:string; level:"高"|"中"|"线索"; reasons:string[] })[];
   history: (RepairTarget & { batch:string; action:RepairAction; next?:"undo"|"restore"; actor:string; at:string })[];
 };
-export const readRepairs = (signal:AbortSignal) => requestJson<RepairList>("/api/shop-repairs",{signal});
 export const applyRepairs = (action:RepairAction, ids:string[]) =>
   requestJson<{count:number}>("/api/shop-repairs",{method:"POST",body:JSON.stringify({action,ids})});
 
 export type ShopIssue = {
+  env?: string;
   id: string; version: string; type: "missing" | "duplicate" | "stale" | "migration";
   title: string; reason: string; details: string[]; keys: string[];
   review?: {done: boolean; actor: string; at: string; note: string};
 };
 export type ShopReview = {action: "review" | "reopen"; note: string; items: {id: string; version: string}[]};
-export function shopGovernance(offset: number, q: string, signal?: AbortSignal, command?: ShopReview) {
-  return requestJson<{issues: ShopIssue[]; events: {id: string; at: string; actor: string; action: string;
+export type ShopTask={id:string;title:string;key:string;issues:ShopIssue[];suggestions:RepairList["proposals"]};
+export function shopGovernance(offset: number, q: string, signal?: AbortSignal, command?: ShopReview,workspace="tasks") {
+  return requestJson<{tasks?:ShopTask[]; reversible?:RepairList["history"]; events: {id: string; at: string; actor: string; action: string;
     subject: string; before: string; after: string; note: string}[]; total: number}>(
-    "/api/shop-governance?" + new URLSearchParams({offset: String(offset), q}),
+    "/api/shop-governance?" + new URLSearchParams({offset: String(offset), q, workspace}),
     {signal, ...(command && {method: "POST", body: JSON.stringify(command)})});
 }
 

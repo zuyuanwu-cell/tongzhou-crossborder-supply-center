@@ -1,3 +1,4 @@
+import { scopeOf } from "./shop-links.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync, renameSync } from "node:fs";
 import { normalizedCountryKey } from "./performance-analytics.js";
@@ -31,7 +32,9 @@ export function issuesFor({ rows, nodes, invalidErp }, uploads) {
     // Offline/online is transient. A new node, target, disablement or upload transition is not.
     const facts = [title, reason, type === "migration" ? [] : details, keys, evidence];
     const fingerprint = hash(facts);
-    issues.set(id, { id, type, title, reason, details, keys, fingerprint });
+    const env = subject[0] === "env" && subject.length === 5 && subject[2] && subject[3] && subject[4]
+      ? JSON.stringify([scopeOf(subject[2], subject[3]), subject[4]]) : undefined;
+    issues.set(id, { id, type, title, reason, details, keys, fingerprint, env });
   }
   for (const row of rows) {
     const { name, key, code, erpId, manualId, platform, country, status } = row;
