@@ -2279,6 +2279,11 @@
 .as-warehouse-toolbar select { padding: 0 10px; border: 1px solid #d3ddea; border-radius: 8px; background: #fff; }
 .as-warehouse-toolbar > button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 15px; color: #fff; border: 0; border-radius: 8px; background: #2451a4; font: inherit; font-size: 12px; font-weight: 800; cursor: pointer; }
 .as-warehouse-toolbar > button:disabled { cursor: wait; opacity: .72; }
+.as-result-count { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; color: #52647d; font-size: 12px; }
+.as-result-count:empty { display: none; }
+.as-result-count strong { color: #173d7a; }
+.as-result-count button { padding: 3px 6px; background: transparent; color: #2451a4; border: 0; font: inherit; font-weight: 700; cursor: pointer; }
+.after-sales-tabs button > span { white-space: nowrap; }
 .as-ticket-table { overflow-x: auto; border: 1px solid #dfe6ef; border-radius: 12px; background: #fff; box-shadow: 0 10px 30px rgba(23,61,122,.055); }
 .as-ticket-table > .head,.as-ticket-table > .row { display: grid; grid-template-columns: minmax(200px,1.2fr) minmax(210px,1.25fr) 125px 105px 120px 115px 80px; min-width: 980px; align-items: center; gap: 12px; padding: 12px 15px; }
 .as-ticket-table > .head { color: #62748d; background: #edf3ff; font-size: 11px; font-weight: 850; }

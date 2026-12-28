@@ -31,7 +31,6 @@ import {
   AfterSalesDraft,
   AfterSalesItem,
   AfterSalesOrderSyncPayload,
-  AfterSalesPayload,
   AfterSalesProductOption,
   AfterSalesReissueItem,
   AfterSalesTicket,
@@ -42,7 +41,6 @@ import {
   createAfterSalesTicket,
   deleteAfterSalesDraft,
   downloadAfterSalesAttachment,
-  fetchAfterSales,
   fetchAfterSalesDrafts,
   fetchAfterSalesTicket,
   fetchWarehouseNotificationTeams,
@@ -55,6 +53,7 @@ import {
   updateAfterSalesWarehouse,
   uploadAfterSalesFile,
 } from "./api";
+import { useAfterSalesList, visibleAfterSalesTickets } from "./useAfterSalesList";
 import { WarehouseReturnQuery } from "./WarehouseReturnQuery";
 
 import { AfterSalesImport } from "./AfterSalesImport";
@@ -75,19 +74,11 @@ const statusMeta: Record<string, { label: string; tone: string }> = {
   cancelled: { label: "已作废", tone: "muted" },
 };
 
-type AfterSalesListFilters = { status?: string; keyword?: string; mine?: boolean };
-type AfterSalesCacheEntry = { payload: AfterSalesPayload; cachedAt: number };
 type AfterSalesMediaPreview = { src: string; title: string; description?: string; kind: "image" | "video" };
 
-const AFTER_SALES_CACHE_MAX_AGE_MS = 15 * 60 * 1000;
-const AFTER_SALES_REQUEST_TIMEOUT_MS = 30 * 1000;
-const AFTER_SALES_RETRY_DELAY_MS = 2500;
-const AFTER_SALES_AUTO_REFRESH_MS = 30 * 1000;
 const REMINDER_COOLDOWN_MS = 30 * 60 * 1000;
-const AFTER_SALES_STORAGE_PREFIX = "tongzhou_after_sales_list_v1:";
 const AFTER_SALES_DOCUMENT_MAX_BYTES = 8 * 1024 * 1024;
 const AFTER_SALES_VIDEO_MAX_BYTES = 50 * 1024 * 1024;
-const afterSalesListCache = new Map<string, AfterSalesCacheEntry>();
 
 function afterSalesOwnerKey(user: AuthUser) {
   return String(user.id || user.username || user.role || "guest");
@@ -98,53 +89,6 @@ function reminderRemainingMinutes(timeline: AfterSalesTicket["timeline"], now: n
   const remindedAt = reminder ? Date.parse(reminder.createdAt) : Number.NaN;
   if (!Number.isFinite(remindedAt)) return 0;
   return Math.max(0, Math.ceil((remindedAt + REMINDER_COOLDOWN_MS - now) / 60_000));
-}
-
-function afterSalesQueryKey(ownerKey: string, filters: AfterSalesListFilters) {
-  return [ownerKey, filters.mine ? "mine" : "all", filters.status || "all", (filters.keyword || "").trim().toLowerCase()].join("|");
-}
-
-function readAfterSalesCache(ownerKey: string, filters: AfterSalesListFilters) {
-  const key = afterSalesQueryKey(ownerKey, filters);
-  let cached = afterSalesListCache.get(key) || null;
-  if (!cached) {
-    try {
-      const stored = sessionStorage.getItem(`${AFTER_SALES_STORAGE_PREFIX}${key}`);
-      const parsed = stored ? JSON.parse(stored) as AfterSalesCacheEntry : null;
-      if (parsed?.payload?.tickets && Number.isFinite(parsed.cachedAt)) {
-        cached = parsed;
-        afterSalesListCache.set(key, parsed);
-      }
-    } catch {
-      // Session cache is an optional speed-up; a storage failure must not block the live request.
-    }
-  }
-  if (!cached) return null;
-  if (Date.now() - cached.cachedAt > AFTER_SALES_CACHE_MAX_AGE_MS) {
-    afterSalesListCache.delete(key);
-    try { sessionStorage.removeItem(`${AFTER_SALES_STORAGE_PREFIX}${key}`); } catch { /* no-op */ }
-    return null;
-  }
-  return cached;
-}
-
-function writeAfterSalesCache(key: string, entry: AfterSalesCacheEntry) {
-  afterSalesListCache.set(key, entry);
-  try { sessionStorage.setItem(`${AFTER_SALES_STORAGE_PREFIX}${key}`, JSON.stringify(entry)); } catch { /* no-op */ }
-}
-
-function clearAfterSalesCache(ownerKey: string) {
-  for (const key of afterSalesListCache.keys()) {
-    if (key.startsWith(`${ownerKey}|`)) afterSalesListCache.delete(key);
-  }
-  try {
-    for (let index = sessionStorage.length - 1; index >= 0; index -= 1) {
-      const storageKey = sessionStorage.key(index) || "";
-      if (storageKey.startsWith(`${AFTER_SALES_STORAGE_PREFIX}${ownerKey}|`)) sessionStorage.removeItem(storageKey);
-    }
-  } catch {
-    // The live refresh still invalidates the in-memory cache when storage is unavailable.
-  }
 }
 
 const blankCustomer: AfterSalesCustomer = {
@@ -378,15 +322,20 @@ export function AfterSalesCenter({
   const canReturnQuery = hasPermission(currentUser, "warehouse_return_query");
   const canAdmin = hasPermission(currentUser, "operations");
   const ownerKey = afterSalesOwnerKey(currentUser);
-  const initialTab = initialView === "returns" && canReturnQuery ? "returns" : canReport ? "report" : canWarehouse ? "warehouse" : "returns";
-  const initialFilters: AfterSalesListFilters = { status: "all", keyword: "", mine: false };
-  const initialCache = readAfterSalesCache(ownerKey, initialFilters);
-  const [tab, setTab] = React.useState<"report" | "drafts" | "mine" | "warehouse" | "returns">(initialTab);
-  const [payload, setPayload] = React.useState<AfterSalesPayload | null>(initialCache?.payload || null);
-  const [loading, setLoading] = React.useState(!initialCache);
-  const [refreshing, setRefreshing] = React.useState(false);
-  const [slowLoading, setSlowLoading] = React.useState(false);
-  const [lastLoadedAt, setLastLoadedAt] = React.useState(initialCache?.cachedAt || 0);
+  const initialTab = initialView === "returns" && canReturnQuery ? "returns"
+    : initialView === "warehouse" && canWarehouse ? "warehouse"
+    : initialView === "mine" && canReport ? "mine"
+    : canReport ? "report" : canWarehouse ? "warehouse" : "returns";
+  const [tab, selectTab] = React.useState<"report" | "drafts" | "mine" | "warehouse" | "returns">(initialTab);
+  const [revision, refresh] = React.useReducer((n: number) => n + 1, 0);
+  const mine = useAfterSalesList(ownerKey, true, canReport, tab === "mine", revision);
+  const warehouse = useAfterSalesList(ownerKey, false, canWarehouse, tab === "warehouse", revision);
+  const feed = tab === "mine" || !canWarehouse ? mine : warehouse;
+  const summary = feed?.summary;
+  const loading = !feed || (feed.pending && !feed.tickets);
+  const refreshing = Boolean(feed?.pending && feed.loadedAt);
+  const slowLoading = feed?.slow;
+  const lastLoadedAt = feed?.loadedAt;
   const [busy, setBusy] = React.useState("");
   const [reminderNow, setReminderNow] = React.useState(Date.now());
   const [message, setMessage] = React.useState("");
@@ -412,6 +361,17 @@ export function AfterSalesCenter({
   const [adjustmentReason, setAdjustmentReason] = React.useState("");
   const [keyword, setKeyword] = React.useState("");
   const [status, setStatus] = React.useState("all");
+  const filtered = Boolean(keyword.trim()) || status !== "all";
+  const results = React.useMemo(() => visibleAfterSalesTickets(feed?.tickets || [], status, keyword), [feed?.tickets, status, keyword]);
+  function resetFilters() {
+    setStatus("all");
+    setKeyword("");
+  }
+  function setTab(next: typeof tab) {
+    resetFilters();
+    selectTab(next);
+  }
+
   const [selectedTicket, setSelectedTicket] = React.useState<AfterSalesTicket | null>(null);
   const [previewImage, setPreviewImage] = React.useState<AfterSalesMediaPreview | null>(null);
   const [warehouseRemark, setWarehouseRemark] = React.useState("");
@@ -427,7 +387,6 @@ export function AfterSalesCenter({
   const [productOptions, setProductOptions] = React.useState<AfterSalesProductOption[]>([]);
   const [productLoading, setProductLoading] = React.useState(false);
   const openedDeepLinkRef = React.useRef("");
-  const payloadRef = React.useRef<AfterSalesPayload | null>(initialCache?.payload || null);
   const primaryReasonSelectRef = React.useRef<HTMLSelectElement | null>(null);
   const secondaryReasonSelectRef = React.useRef<HTMLSelectElement | null>(null);
 
@@ -437,11 +396,6 @@ export function AfterSalesCenter({
     const timer = window.setInterval(() => setReminderNow(Date.now()), 30_000);
     return () => window.clearInterval(timer);
   }, [selectedTicket?.id]);
-  const activeFiltersRef = React.useRef<AfterSalesListFilters>(initialFilters);
-  const activeQueryKeyRef = React.useRef(afterSalesQueryKey(ownerKey, initialFilters));
-  const requestIdRef = React.useRef(0);
-  const abortRef = React.useRef<AbortController | null>(null);
-  const retryTimerRef = React.useRef<number | null>(null);
 
   const responsibility = responsibilityFor(primaryReason, secondaryReason);
   const affectedCost = responsibility.party === "warehouse"
@@ -458,79 +412,6 @@ export function AfterSalesCenter({
     : [];
   const effectiveNeedsReissue = secondaryReason === "补发且留错品" || needsReissue;
 
-  const refresh = React.useCallback(async (filters: AfterSalesListFilters = {}) => {
-    const normalizedFilters = {
-      status: filters.status || "all",
-      keyword: (filters.keyword || "").trim(),
-      mine: Boolean(filters.mine),
-    };
-    const queryKey = afterSalesQueryKey(ownerKey, normalizedFilters);
-    const cached = readAfterSalesCache(ownerKey, normalizedFilters);
-    const sameQuery = activeQueryKeyRef.current === queryKey;
-    const visiblePayload = sameQuery ? payloadRef.current : cached?.payload || null;
-
-    activeFiltersRef.current = normalizedFilters;
-    activeQueryKeyRef.current = queryKey;
-    if (retryTimerRef.current !== null) {
-      window.clearTimeout(retryTimerRef.current);
-      retryTimerRef.current = null;
-    }
-    if (!sameQuery) {
-      payloadRef.current = visiblePayload;
-      setPayload(visiblePayload);
-      setLastLoadedAt(cached?.cachedAt || 0);
-    }
-
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-    const requestId = requestIdRef.current + 1;
-    requestIdRef.current = requestId;
-    let timedOut = false;
-    setLoading(!visiblePayload);
-    setRefreshing(Boolean(visiblePayload));
-    setSlowLoading(false);
-    setError("");
-    const slowTimer = window.setTimeout(() => {
-      if (requestIdRef.current === requestId) setSlowLoading(true);
-    }, 900);
-    const timeoutTimer = window.setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, AFTER_SALES_REQUEST_TIMEOUT_MS);
-    try {
-      const nextPayload = await fetchAfterSales(normalizedFilters, controller.signal);
-      if (requestIdRef.current !== requestId) return;
-      const cachedAt = Date.now();
-      payloadRef.current = nextPayload;
-      writeAfterSalesCache(queryKey, { payload: nextPayload, cachedAt });
-      setPayload(nextPayload);
-      setLastLoadedAt(cachedAt);
-    } catch (refreshError) {
-      if (requestIdRef.current !== requestId || (controller.signal.aborted && !timedOut)) return;
-      if (timedOut) {
-        // Keep the last trusted snapshot visible and recover automatically when
-        // a background sync briefly occupies the API process.
-        setError(visiblePayload ? "" : "后台同步任务较忙，售后数据正在自动重试；填报功能仍可继续使用。");
-        retryTimerRef.current = window.setTimeout(() => {
-          retryTimerRef.current = null;
-          void refresh(activeFiltersRef.current);
-        }, AFTER_SALES_RETRY_DELAY_MS);
-      } else {
-        setError(refreshError instanceof Error ? refreshError.message : "读取售后单失败。");
-      }
-    } finally {
-      window.clearTimeout(slowTimer);
-      window.clearTimeout(timeoutTimer);
-      if (requestIdRef.current === requestId) {
-        setLoading(false);
-        setRefreshing(false);
-        setSlowLoading(false);
-        abortRef.current = null;
-      }
-    }
-  }, [ownerKey]);
-
   const loadDrafts = React.useCallback(async () => {
     if (!canReport) return;
     setDraftsLoading(true);
@@ -543,33 +424,6 @@ export function AfterSalesCenter({
       setDraftsLoading(false);
     }
   }, [canReport]);
-
-  React.useEffect(() => {
-    if (tab === "returns" || tab === "drafts") return;
-    if (tab === "report" && payloadRef.current) return;
-    void refresh({
-      status: tab === "report" ? "all" : status,
-      keyword: tab === "report" ? "" : keyword,
-      mine: tab === "mine",
-    });
-  }, [refresh, tab]);
-
-  React.useEffect(() => {
-    const refreshVisibleList = () => {
-      if (tab !== "report" && tab !== "drafts" && tab !== "returns" && document.visibilityState === "visible") void refresh(activeFiltersRef.current);
-    };
-    const timer = window.setInterval(refreshVisibleList, AFTER_SALES_AUTO_REFRESH_MS);
-    document.addEventListener("visibilitychange", refreshVisibleList);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", refreshVisibleList);
-      abortRef.current?.abort();
-      if (retryTimerRef.current !== null) {
-        window.clearTimeout(retryTimerRef.current);
-        retryTimerRef.current = null;
-      }
-    };
-  }, [refresh, tab]);
 
   React.useEffect(() => {
     if (!canReport) return;
@@ -611,8 +465,13 @@ export function AfterSalesCenter({
       setTab("returns");
       return;
     }
+    if (!initialTicketId.trim()) {
+      if (initialView === "mine" && canReport) setTab("mine");
+      if (initialView === "warehouse" && canWarehouse) setTab("warehouse");
+      return;
+    }
     const ticketId = initialTicketId.trim();
-    if (!ticketId || openedDeepLinkRef.current === ticketId) return;
+    if (openedDeepLinkRef.current === ticketId) return;
     openedDeepLinkRef.current = ticketId;
     const targetTab = initialView === "warehouse" && canWarehouse ? "warehouse" : canReport ? "mine" : "warehouse";
     setTab(targetTab);
@@ -895,9 +754,8 @@ export function AfterSalesCenter({
       setMessage(notificationMessage(`售后单 ${result.ticket.id} 已提交，等待仓库接单`, result.notification));
       resetReport();
       void loadDrafts();
-      clearAfterSalesCache(ownerKey);
       setTab("mine");
-      await refresh({ mine: true });
+      refresh();
     } catch (submitError) {
       setError(submitError instanceof Error ? submitError.message : "提交售后单失败。");
     } finally {
@@ -950,7 +808,7 @@ export function AfterSalesCenter({
       setSelectedTicket(result.ticket);
       setLabelUploads([]);
       setMessage(notificationMessage(`已上传并归档 ${uploads.length} 张补发面单`, result.notification));
-      clearAfterSalesCache(ownerKey);
+      refresh();
     } catch (uploadError) {
       setError(uploadError instanceof Error ? uploadError.message : "上传面单失败。");
     } finally {
@@ -975,8 +833,7 @@ export function AfterSalesCenter({
       setSelectedTicket(result.ticket);
       setLabelUploads([]);
       setMessage(notificationMessage(`${result.ticket.id} 已更新为“${statusMeta[result.ticket.status]?.label || result.ticket.status}”`, result.notification));
-      clearAfterSalesCache(ownerKey);
-      await refresh({ status, keyword, mine: tab === "mine" });
+      refresh();
     } catch (actionError) {
       setError(actionError instanceof Error ? actionError.message : "更新售后单失败。");
     } finally {
@@ -1007,8 +864,7 @@ export function AfterSalesCenter({
       setSelectedTicket(result.ticket);
       setCorrectionNote("");
       setMessage(notificationMessage(`${result.ticket.id} 已修改并重新提交仓库`, result.notification));
-      clearAfterSalesCache(ownerKey);
-      await refresh({ status, keyword, mine: true });
+      refresh();
     } catch (resubmitError) {
       setError(resubmitError instanceof Error ? resubmitError.message : "重新提交售后单失败。");
     } finally {
@@ -1026,8 +882,7 @@ export function AfterSalesCenter({
       setSelectedTicket(result.ticket);
       setReminderNow(Date.now());
       setMessage(notificationMessage(`已催办仓库处理售后单 ${result.ticket.id}`, result.notification));
-      clearAfterSalesCache(ownerKey);
-      await refresh({ status, keyword, mine: tab === "mine" });
+      refresh();
     } catch (reminderError) {
       setError(reminderError instanceof Error ? reminderError.message : "催办仓库失败。");
     } finally {
@@ -1060,17 +915,21 @@ export function AfterSalesCenter({
     return (
       <section className="after-sales-warehouse">
         {myTickets ? <div className="as-progress-intro"><BadgeCheck size={20} /><div><strong>我填报的售后进度</strong><span>仓库接单、补发和完结后会更新到这里；启用企业微信场景通知后，进度也会同步到运营群。</span></div></div> : null}
-        <div className="as-warehouse-toolbar">
-          <div className="as-filter-search"><Search size={17} /><input value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="搜索售后单号、原订单号、店铺别名" /></div>
-          <select value={status} onChange={(event) => setStatus(event.target.value)}><option value="all">全部状态</option>{Object.entries(statusMeta).map(([value, meta]) => <option value={value} key={value}>{meta.label}</option>)}</select>
-          <button type="button" disabled={loading || refreshing} onClick={() => void refresh({ status, keyword, mine: myTickets })}><RefreshCw className={loading || refreshing ? "spinning" : ""} size={16} />{loading ? "读取中" : refreshing ? "刷新中" : "查询"}</button>
+        <form className="as-warehouse-toolbar" onSubmit={(event) => { event.preventDefault(); refresh(); }}>
+          <div className="as-filter-search"><Search size={17} /><input type="search" value={keyword} onChange={(event) => setKeyword(event.target.value)} aria-label="搜索售后单号、原订单号、店铺别名" placeholder="搜索售后单号、原订单号、店铺别名" /></div>
+          <select value={status} aria-label="售后状态" onChange={(event) => setStatus(event.target.value)}><option value="all">全部状态</option>{Object.entries(statusMeta).map(([value, meta]) => <option value={value} key={value}>{meta.label}</option>)}</select>
+          <button type="submit" disabled={loading || refreshing}><RefreshCw className={loading || refreshing ? "spinning" : ""} size={16} />{loading ? "读取中" : refreshing ? "刷新中" : "查询"}</button>
+        </form>
+        <div className="as-result-count" role="status">
+          {feed?.tickets && summary ? <span>{filtered ? <>匹配 <strong>{results.length}</strong> 单 · </> : null}共 {summary.total} 单 · {myTickets ? "未完结" : "待接单"} {myTickets ? summary.open : summary.pendingWarehouse} 单 · 最新提交在前</span> : null}
+          {filtered ? <button type="button" onClick={resetFilters}>清空筛选</button> : null}
         </div>
         <div className="as-ticket-table">
           <div className="head"><span>售后单 / 原订单</span><span>问题与处理</span><span>处理仓库</span><span>补发</span><span>仓库承担</span><span>状态</span><span></span></div>
-          {loading && !payload ? <div className="as-table-loading" role="status" aria-live="polite"><LoaderCircle className="spinning" size={24} /><div><strong>正在同步{myTickets ? "你的" : "仓库"}售后单</strong><span>{slowLoading ? "网络响应较慢，仍在读取；完成前不会显示为“没有售后单”。" : "已优先读取售后数据，请稍候…"}</span></div></div> : null}
-          {!loading && !payload ? <div className="as-table-load-error"><AlertTriangle size={22} /><div><strong>售后单暂未加载成功</strong><span>这不代表没有售后单，请重新读取。</span></div><button type="button" onClick={() => void refresh(activeFiltersRef.current)}>重新读取</button></div> : null}
-          {!loading && payload && !payload.tickets.length ? <div className="as-table-empty"><PackageCheck size={24} />{myTickets ? "你还没有填报符合当前筛选条件的售后单" : "当前筛选下没有售后单"}</div> : null}
-          {(payload?.tickets || []).map((ticket) => (
+          {loading && !feed?.tickets ? <div className="as-table-loading" role="status" aria-live="polite"><LoaderCircle className="spinning" size={24} /><div><strong>正在同步{myTickets ? "你的" : "仓库"}售后单</strong><span>{slowLoading ? "网络响应较慢，仍在读取；完成前不会显示为“没有售后单”。" : "已优先读取售后数据，请稍候…"}</span></div></div> : null}
+          {!loading && !feed?.tickets ? <div className="as-table-load-error"><AlertTriangle size={22} /><div><strong>售后单暂未加载成功</strong><span>这不代表没有售后单，请重新读取。</span></div><button type="button" onClick={refresh}>重新读取</button></div> : null}
+          {!loading && feed?.tickets && !results.length ? <div className="as-table-empty"><PackageCheck size={24} />{myTickets ? "你还没有填报符合当前筛选条件的售后单" : "当前筛选下没有售后单"}</div> : null}
+          {results.map((ticket) => (
             <button type="button" className="row" key={ticket.id} onClick={() => void openTicket(ticket)}>
               <span><strong>{ticket.id}</strong><small>{ticket.originalOrderNumber}</small><small>{ticket.shopAlias || ticket.platformShopName || "未配置店铺别名"}</small></span>
               <span><strong>{ticket.primaryReason}</strong><small>{ticket.secondaryReason}</small></span>
@@ -1127,29 +986,30 @@ export function AfterSalesCenter({
       </section> : null}
 
       {tab !== "returns" && tab !== "drafts" ? <section className="after-sales-kpis">
-        <article><span>{tab === "mine" ? "我的待接单" : "待仓库接单"}</span><strong>{payload ? payload.summary.pendingWarehouse : "—"}</strong><small>{payload ? "需要仓库确认处理" : "数据读取中，不展示为 0"}</small></article>
-        <article><span>处理中</span><strong>{payload ? payload.summary.processing : "—"}</strong><small>{payload ? "含待补发工单" : "数据读取中，不展示为 0"}</small></article>
-        <article><span>待补发</span><strong>{payload ? payload.summary.awaitingReshipment : "—"}</strong><small>{payload ? "等待面单与发出" : "数据读取中，不展示为 0"}</small></article>
-        <article className="liability"><span>待核销仓库承担</span><strong>{payload ? money(payload.summary.warehouseLiabilityCny) : "—"}</strong><small>{payload ? `已核销 ${money(payload.summary.writtenOffCny)}；核销后余额自动减少` : "数据读取中，不展示为 0"}</small></article>
+        <article><span>{tab === "mine" ? "我的待接单" : "待仓库接单"}</span><strong>{summary ? summary.pendingWarehouse : "—"}</strong><small>{summary ? "需要仓库确认处理" : "数据读取中，不展示为 0"}</small></article>
+        <article><span>处理中</span><strong>{summary ? summary.processing : "—"}</strong><small>{summary ? "含待补发工单" : "数据读取中，不展示为 0"}</small></article>
+        <article><span>待补发</span><strong>{summary ? summary.awaitingReshipment : "—"}</strong><small>{summary ? "等待面单与发出" : "数据读取中，不展示为 0"}</small></article>
+        <article className="liability"><span>待核销仓库承担</span><strong>{summary ? money(summary.warehouseLiabilityCny) : "—"}</strong><small>{summary ? `已核销 ${money(summary.writtenOffCny)}；核销后余额自动减少` : "数据读取中，不展示为 0"}</small></article>
       </section> : null}
 
       <div className="after-sales-tabs" role="tablist">
         {canReport ? <button className={tab === "report" ? "active" : ""} onClick={() => setTab("report")}><Clipboard size={17} />运营填报</button> : null}
         {canReport ? <button className={tab === "drafts" ? "active" : ""} onClick={() => setTab("drafts")}><FileText size={17} />草稿箱 <span>{draftsLoading ? "…" : drafts.length}</span></button> : null}
-        {canReport ? <button className={tab === "mine" ? "active" : ""} onClick={() => setTab("mine")}><BadgeCheck size={17} />我的售后 {tab === "mine" ? <span>{payload ? payload.summary.open : "…"}</span> : null}</button> : null}
-        {canWarehouse ? <button className={tab === "warehouse" ? "active" : ""} onClick={() => setTab("warehouse")}><Truck size={17} />仓库处理 <span>{payload ? payload.summary.pendingWarehouse : "…"}</span></button> : null}
+        {canReport ? <button className={tab === "mine" ? "active" : ""} onClick={() => setTab("mine")}><BadgeCheck size={17} />我的售后 <span>{tab === "mine" && filtered ? <>匹配 {mine?.tickets ? results.length : "…"}</> : <>未完结 {mine?.summary?.open ?? "…"}</>}</span></button> : null}
+        {canWarehouse ? <button className={tab === "warehouse" ? "active" : ""} onClick={() => setTab("warehouse")}><Truck size={17} />仓库处理 <span>{tab === "warehouse" && filtered ? <>匹配 {warehouse?.tickets ? results.length : "…"}</> : <>待接单 {warehouse?.summary?.pendingWarehouse ?? "…"}</>}</span></button> : null}
         {canReturnQuery ? <button className={tab === "returns" ? "active" : ""} onClick={() => setTab("returns")}><PackageSearch size={17} />退货查询</button> : null}
         <div className="as-data-freshness" role="status" aria-live="polite">
-          {tab === "returns" ? <><ShieldCheck size={14} />仅在查询时直连 WMS，不保存结果</> : tab === "drafts" ? <><ShieldCheck size={14} />草稿仅本人可见，不通知仓库</> : refreshing ? <><RefreshCw className="spinning" size={14} />正在后台更新，当前列表可继续使用</> : lastLoadedAt ? <><BadgeCheck size={14} />数据更新于 {new Date(lastLoadedAt).toLocaleTimeString("zh-CN", { hour12: false })}</> : <><LoaderCircle className="spinning" size={14} />正在首次读取</>}
+          {tab === "returns" ? <><ShieldCheck size={14} />仅在查询时直连 WMS，不保存结果</> : tab === "drafts" ? <><ShieldCheck size={14} />草稿仅本人可见，不通知仓库</> : feed?.error ? "更新失败，请重试" : refreshing ? <><RefreshCw className="spinning" size={14} />正在后台更新，当前列表可继续使用</> : lastLoadedAt ? <><BadgeCheck size={14} />数据更新于 {new Date(lastLoadedAt).toLocaleTimeString("zh-CN", { hour12: false })}</> : <><LoaderCircle className="spinning" size={14} />正在首次读取</>}
         </div>
       </div>
 
+      {tab !== "returns" && tab !== "drafts" && feed?.error ? <div className="as-notice error" role="alert"><AlertTriangle size={17} />{feed.error}{feed.loadedAt ? " 当前为上次成功读取的数据。" : ""}</div> : null}
       {tab !== "returns" && error ? <div className="as-notice error"><AlertTriangle size={17} />{error}<button onClick={() => setError("")}><X size={15} /></button></div> : null}
       {tab !== "returns" && message ? <div className="as-notice success"><Check size={17} />{message}<button onClick={() => setMessage("")}><X size={15} /></button></div> : null}
 
       {importOpen && canReport && <AfterSalesImport key={ownerKey} teamId={currentUser.notificationTeamId || notificationTeams?.defaultTeamId || "__global__"}
         onClose={() => setImportOpen(false)}
-        onChanged={() => { clearAfterSalesCache(ownerKey); void loadDrafts(); void refresh(activeFiltersRef.current); }} />}
+        onChanged={() => { void loadDrafts(); refresh(); }} />}
 
       {tab === "report" && canReport ? (
         <div className="after-sales-report-layout">

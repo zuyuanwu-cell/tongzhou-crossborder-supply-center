@@ -6858,13 +6858,18 @@ export function fetchWarehouseQualificationCoverage(input: { warehouseId?: strin
   return requestJson<WarehouseQualificationCoveragePayload>(`/api/warehouse-collaboration/qualification-coverage${query}`, { signal });
 }
 
+export function fetchAfterSalesSummary(mine: boolean, signal?: AbortSignal) {
+  const path = "/api/after-sales?mode=workbench-counts" + (mine ? "&mine=1" : "");
+  return requestJson<Pick<AfterSalesPayload, "summary">>(path, { signal, cache: "no-store" });
+}
+
 export function fetchAfterSales(input: { status?: string; keyword?: string; mine?: boolean } = {}, signal?: AbortSignal) {
   const params = new URLSearchParams();
   if (input.status) params.set("status", input.status);
   if (input.keyword) params.set("keyword", input.keyword);
   if (input.mine) params.set("mine", "1");
   const query = params.toString() ? `?${params.toString()}` : "";
-  return requestJson<AfterSalesPayload>(`/api/after-sales${query}`, { signal });
+  return requestJson<AfterSalesPayload>(`/api/after-sales${query}`, { signal, cache: "no-store" });
 }
 
 export function queryWarehouseReturns(input: {
