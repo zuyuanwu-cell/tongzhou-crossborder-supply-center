@@ -119,3 +119,7 @@
     flex-wrap: wrap;
   }
 }
+.sr-confirm {padding:20px;overflow-wrap:anywhere;line-height:1.6}
+.app-shell .sr button.ghost-button.sr-action:not(:disabled) {background:#164579;color:white;border-color:#164579}
+.sr-confirm button + button {margin-left:12px}
+.sr .sc-tools {flex-wrap:wrap}

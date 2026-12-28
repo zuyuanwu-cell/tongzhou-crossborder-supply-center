@@ -2616,6 +2616,16 @@ export type PerformanceContributionRow = {
   date?: string;
 };
 
+export type RepairAction = "confirm" | "undo" | "restore";
+export type RepairTarget = { id:string; kind:"erp"|"purple"|"rename"|"history"; subject:string; target:string; key:string };
+export type RepairList = {
+  proposals: (RepairTarget & { scope:string; level:"高"|"中"|"线索"; reasons:string[] })[];
+  history: (RepairTarget & { batch:string; action:RepairAction; next?:"undo"|"restore"; actor:string; at:string })[];
+};
+export const readRepairs = (signal:AbortSignal) => requestJson<RepairList>("/api/shop-repairs",{signal});
+export const applyRepairs = (action:RepairAction, ids:string[]) =>
+  requestJson<{count:number}>("/api/shop-repairs",{method:"POST",body:JSON.stringify({action,ids})});
+
 export type ShopIssue = {
   id: string; version: string; type: "missing" | "duplicate" | "stale" | "migration";
   title: string; reason: string; details: string[]; keys: string[];

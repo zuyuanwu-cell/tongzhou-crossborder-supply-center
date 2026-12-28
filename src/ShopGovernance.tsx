@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { ArrowLeft, History, RefreshCw, Search } from "lucide-react";
 import { shopGovernance, type ShopIssue, type ShopReview } from "./api";
 import "./shop-governance.css";
+import { ShopRepairs } from "./ShopRepairs";
 
 const labels = {
   all: "全部问题",
@@ -13,6 +14,7 @@ const labels = {
 const date = (v: string) => new Date(v).toLocaleString("zh-CN", { hour12: false });
 const size = 20;
 export function ShopGovernance({ back }: { back: () => void }) {
+  const [repair, openRepairs] = useState(false);
   const [data, setData] = useState<Awaited<ReturnType<typeof shopGovernance>>>();
   const [history, logs] = useState(false);
   const [done, reviewed] = useState(false);
@@ -86,6 +88,7 @@ export function ShopGovernance({ back }: { back: () => void }) {
       saving(false);
     }
   }
+  if (repair) return <ShopRepairs back={() => {openRepairs(false);reset();load(revision+1)}} />;
   return (
     <main className="sc-page sg">
       <header>
@@ -94,6 +97,7 @@ export function ShopGovernance({ back }: { back: () => void }) {
           <p>核对只记录处理结果。绑定变更请前往店铺归属，节点管理请前往采集中心。</p>
         </div>
         <div>
+          <button className="ghost-button" disabled={busy} onClick={()=>openRepairs(true)}>智能修复</button>
           <button className="ghost-button" disabled={busy} onClick={back}>
             <ArrowLeft size={15} />
             店铺档案

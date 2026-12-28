@@ -105,6 +105,7 @@ import { createPerformanceAnalyticsQueryService } from "./performance-query-serv
 import { miaoshouBusinessDate, normalizeMiaoshouRevenueBasis, MIAOSHOU_REVENUE_BASES } from "./miaoshou-performance.js";
 import { formatDailyRow, buildShopDailyReport, normalizeShopFeeRule, parseShopDailyImport, prepareShopDailyMetrics, validateShopFeeRule, METRIC_FIELDS as SHOP_DAILY_METRIC_FIELDS } from "./shop-daily-report.js";
 import { createShopLinks, matchesUploadScope } from "./shop-links.js";
+import { repairPlan } from "./shop-repair.js";
 import { createShopGovernance } from "./shop-governance.js";
 import { createShopRegistry } from "./shop-identity.js";
 import { initShopDailyReportStore } from "./shop-daily-report-db.js";
@@ -352,7 +353,9 @@ const ARRAY_CONTENT_VOLATILE_KEYS = new Set(["syncedAt", "fetchedAt", "capturedA
 const arrayContentVersionCache = new WeakMap();
 let lastSavedOrderContentVersion = "";
 let cachedOrderSyncJobs = loadJsonCache(orderSyncJobsCachePath) || { updatedAt: "", jobs: [] };
-let cachedOrderAnalysisSettings = normalizeOrderAnalysisSettings(loadJsonCache(orderAnalysisSettingsPath));
+let shopSettingsSnapshot = loadJsonCache(orderAnalysisSettingsPath);
+let shopRepairs = shopSettingsSnapshot?.shopRepairs || {};
+let cachedOrderAnalysisSettings = normalizeOrderAnalysisSettings(shopSettingsSnapshot);
 let cachedOverseasInventoryReconciliation = loadJsonCache(overseasInventoryReconciliationCachePath) || { updatedAt: "", orders: [], warehouseStates: {}, claims: {} };
 let cachedStockupSync = loadJsonCache(stockupCachePath) || { syncedAt: "", orders: [], results: [] };
 let cachedStockupDecisions = loadJsonCache(stockupDecisionCachePath) || { updatedAt: "", decisions: {} };
@@ -1143,12 +1146,36 @@ function normalizeOrderAnalysisSettings(input = {}) {
   return normalizeShopDirectorySettings(input);
 }
 
+// Keep the private journal out of business API responses. Publish one complete snapshot per batch.
+function persistShopSettings(settings, repairs, changes = null) {
+  let snapshot = settings;
+  if (changes) {
+    const raw = loadJsonCache(orderAnalysisSettingsPath);
+    if ((existsSync(orderAnalysisSettingsPath) && !raw) || JSON.stringify(raw) !== JSON.stringify(shopSettingsSnapshot)) {
+      throw Object.assign(new Error("店铺设置文件已变化，本批未保存。请重新核对。"), { statusCode: 409 });
+    }
+    const bindings = { ...raw?.shopMiaoshouBindings };
+    for (const change of changes) {
+      if (change.kind !== "erp") continue;
+      if (change.action === "undo") delete bindings[change.key];
+      else bindings[change.key] = change.value;
+    }
+    snapshot = { ...raw, updatedAt: settings.updatedAt, shopMiaoshouBindings: bindings };
+  }
+  const payload = { ...snapshot, ...(Object.keys(repairs).length && { shopRepairs: repairs }) };
+  const temp = orderAnalysisSettingsPath + ".tmp";
+  writeFileSync(temp, JSON.stringify(payload, null, 2), { mode: 0o600 });
+  renameSync(temp, orderAnalysisSettingsPath);
+  shopSettingsSnapshot = JSON.parse(JSON.stringify(payload));
+  cachedOrderAnalysisSettings = settings;
+  shopRepairs = repairs;
+}
 function saveOrderAnalysisSettings() {
   cachedOrderAnalysisSettings = normalizeOrderAnalysisSettings({
     ...cachedOrderAnalysisSettings,
     updatedAt: new Date().toISOString(),
   });
-  saveJsonCache(orderAnalysisSettingsPath, cachedOrderAnalysisSettings);
+  persistShopSettings(cachedOrderAnalysisSettings, shopRepairs);
   clearPerformanceAnalyticsResponseCache();
 }
 
@@ -6664,7 +6691,7 @@ async function importShopDailyMetrics({ rows = [], collectorProofs = null, colle
     sample: visibleRows.slice(0, 30).map((row) => ({ date: row.date, shopKey: row.shopKey, shopName: row.shopName, country: row.country, platform: row.platform, ...row.values })),
   };
   if (dryRun || !visibleRows.length) return preview;
-  const links = new Map();
+  const links = new Map(), uploads = new Map();
   if (collectorProofs) {
     const erp = miaoshouAutomation.publicPayload({ taskLimit: 1, eventLimit: 1 }).shops || [];
     const seen = new Map();
@@ -6675,8 +6702,8 @@ async function importShopDailyMetrics({ rows = [], collectorProofs = null, colle
         const probe = input?.shopProbe;
         if (!probe) continue;
         const signature = JSON.stringify(probe);
-        if (!answers.has(signature)) answers.set(signature, shopLinks.resolve(probe, context.shops, erp));
-        const { link } = answers.get(signature);
+        if (!answers.has(signature)) answers.set(signature, shopLinks.resolve(probe, context.shops, erp, shopRepairs));
+        const { link, provisional } = answers.get(signature);
         if (!link || !matchesUploadScope(link, input) || link.key !== row.shopKey || input.shopKey !== row.shopKey ||
             probe.storeId !== input.evidence?.storeId || probe.site !== input.evidence?.site) {
           throw Object.assign(new Error("采集店铺身份已变化，已停止写入，请重新核对店铺。"), { statusCode: 409, code: "STORE_MAPPING_REQUIRED" });
@@ -6688,15 +6715,16 @@ async function importShopDailyMetrics({ rows = [], collectorProofs = null, colle
           if (seen.has(token) && seen.get(token) !== value) throw Object.assign(new Error("同批采集身份冲突，已停止写入。"), { statusCode: 409, code: "STORE_MAPPING_REQUIRED" });
           seen.set(token, value);
         }
-        links.set(signature, link);
+        uploads.set(signature, link);
+        if (!provisional) links.set(signature, link);
       }
     }
   }
   const result = shopDailyReportStore.upsertMetrics(visibleRows, { source, updatedBy: shopDailyActor(auth) || source });
-  if (result.written && links.size) {
+  if (result.written && uploads.size) {
     try {
-      shopLinks.remember([...links.values()]);
-      if (collectorNode) shopGovernance.upload(collectorNode, [...links.values()]);
+      if (links.size) shopLinks.remember([...links.values()]);
+      if (collectorNode) shopGovernance.upload(collectorNode, [...uploads.values()]);
     }
     catch { console.error("[shop-links] 日报已写入，采集身份对照保存失败"); }
   }
@@ -14303,7 +14331,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    if (url.pathname === "/api/shop-governance") {
+    if (url.pathname === "/api/shop-governance" || url.pathname === "/api/shop-repairs") {
       res.setHeader("Cache-Control", "no-store");
       if (!["GET", "POST"].includes(req.method)) return sendJson(res, 405, { ok: false });
       const allowed = auth => auth.user && !auth.user.externalOrg && hasPermission(auth, "performance_manage")
@@ -14312,19 +14340,36 @@ const server = http.createServer(async (req, res) => {
       const initial = getAuth(req);
       if (!allowed(initial)) return denied();
       const command = req.method === "POST" ? await parseRequestBody(req, 65536) : undefined;
+      const settingsAtStart = cachedOrderAnalysisSettings;
       const { scopesWithShops, materialization } = await prepareDailyScope(initial, true);
       const auth = getAuth(req);
       if (!allowed(auth) || initial.user.id !== auth.user.id || scopesWithShops.shopScopeApplied) return denied();
+      if (settingsAtStart !== cachedOrderAnalysisSettings) return sendJson(res, 409, { ok: false, message: "店铺设置已变化，请刷新。" });
       const { rows } = shopRegistry({ shops: materialization.shopDirectory.shops,
         history: shopDailyReportStore.listIdentityKeys(), settings: cachedOrderAnalysisSettings });
       const nodes = collectorCenter.listNodes().map(n => collectorCenter.getNode(n.id));
       const erp = miaoshouAutomation.publicPayload({ taskLimit: 1, eventLimit: 1 }).shops || [];
       const invalidErp = new Set(erp.filter(s => s.connectionStatus === "invalid").map(s => String(s.shopId)));
       const actor = auth.user.displayName || auth.user.username;
+      if (url.pathname === "/api/shop-repairs") {
+        const plan = repairPlan({ rows, erp, nodes, links: shopLinks.evidence(), settings: cachedOrderAnalysisSettings, journal: shopRepairs });
+        if (req.method === "GET") return sendJson(res, 200, { ok: true, proposals: plan.proposals, history: plan.history });
+        const { settings, journal, changes } = plan.apply(command, actor);
+        persistShopSettings(settings, journal, changes);
+        clearPerformanceAnalyticsResponseCache();
+        void warmPerformanceAnalyticsMaterialization();
+        appendActionLog(auth, "店铺智能关联", "shop_repair", command.action, { batch: changes[0].batch, count: changes.length });
+        return sendJson(res, 200, { ok: true, count: changes.length });
+      }
       const { issues, events } = shopGovernance.view({ rows, nodes, invalidErp }, command, actor);
       if (command) appendActionLog(auth, "店铺关联核对", "shop_governance", command.action, { count: command.items.length });
       const q = (url.searchParams.get("q") || "").trim().slice(0, 120).toLowerCase();
-      const filtered = q ? events.filter(e => Object.values(e).join(" ").toLowerCase().includes(q)) : events;
+      const repairLog = (shopRepairs.events || []).map(({ id, at, actor, action, subject, target, key }) => ({
+        id, at, actor, subject: subject + " · " + key, action: { confirm: "确认关联", undo: "撤销关联", restore: "恢复关联" }[action],
+        before: action === "undo" ? target : "未设置", after: action === "undo" ? "未设置" : target, note: "",
+      }));
+      const allEvents = [...events, ...repairLog].sort((a, b) => b.at.localeCompare(a.at));
+      const filtered = q ? allEvents.filter(e => Object.values(e).join(" ").toLowerCase().includes(q)) : allEvents;
       const offset = Math.max(0, Number.parseInt(url.searchParams.get("offset"), 10) || 0);
       return sendJson(res, 200, { ok: true, issues, events: filtered.slice(offset, offset + 20), total: filtered.length });
     }
@@ -14456,7 +14501,7 @@ const server = http.createServer(async (req, res) => {
           const { materialization } = await prepareDailyScope(directAuth, true);
           if (!collectorNodeFromRequest(req)) return sendJson(res, 401, { ok: false, message: "节点已停用" });
           const erp = miaoshouAutomation.publicPayload({ taskLimit: 1, eventLimit: 1 }).shops || [];
-          const { reason, shopKey, shopName } = shopLinks.resolve(probe, materialization.shopDirectory.shops, erp);
+          const { reason, shopKey, shopName } = shopLinks.resolve(probe, materialization.shopDirectory.shops, erp, shopRepairs);
           return sendJson(res, 200, { ok: true, reason, shopKey, shopName });
         }
         if (url.pathname === "/api/collector/agent/heartbeat" && req.method === "POST") {
@@ -15294,8 +15339,11 @@ const server = http.createServer(async (req, res) => {
       const before = describe(bindings[shopKey]);
       if (clear) delete bindings[shopKey];
       else bindings[shopKey] = { miaoshouShopId, updatedAt: new Date().toISOString(), updatedBy: auth.user?.displayName || auth.user?.username || "管理员" };
-      cachedOrderAnalysisSettings = { ...cachedOrderAnalysisSettings, shopMiaoshouBindings: bindings };
-      saveOrderAnalysisSettings();
+      const managed = { ...shopRepairs.managed };
+      delete managed[shopKey];
+      const manual = { ...shopRepairs.manual, [shopKey]: randomBytes(12).toString("hex") };
+      persistShopSettings({ ...cachedOrderAnalysisSettings, updatedAt: new Date().toISOString(), shopMiaoshouBindings: bindings },
+        { ...shopRepairs, manual, managed });
       try {
         shopGovernance.record(auth.user.displayName || auth.user.username, "妙手绑定变更", shopKey, before, describe(bindings[shopKey]));
       } catch { console.error("[shop-governance] 妙手绑定已保存，治理记录写入失败"); }

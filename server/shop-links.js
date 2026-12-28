@@ -8,7 +8,7 @@ const platform = (value) =>
 const site = (value) =>
   ({ 新加坡: "SG", 台湾: "TW", 墨西哥: "MX", 巴西: "BR", 智利: "CL", 哥伦比亚: "CO" })[text(value)] ||
   normalizedCountryKey(value);
-const scopeOf = (p, c) => JSON.stringify([platform(p), site(c)]);
+export const scopeOf = (p, c) => JSON.stringify([platform(p), site(c)]);
 const reject = (reason) => ({ reason });
 const sameScope = (row, scope) => scopeOf(row.platform, row.country || row.site || row.siteName) === scope;
 
@@ -30,7 +30,7 @@ export function createShopLinks(path) {
       throw Error("采集店铺对照文件异常");
     return (saved = file.links);
   }
-  function resolve(probe, shops, erp = []) {
+  function resolve(probe, shops, erp = [], repairs = {}) {
     const storeId = text(probe?.storeId),
       p = platform(probe?.platform),
       country = site(probe?.site);
@@ -58,6 +58,8 @@ export function createShopLinks(path) {
     const erpHits = active.filter((s) => exact(s.shopNick, s.platformShopName));
     if (erpHits.length > 1) return reject("ambiguous_erp");
     const keys = new Set(known.map((l) => l.key));
+    const approved = repairs.environments?.[JSON.stringify([scope, storeId])];
+    if (approved) keys.add(approved.key);
     const matched = candidates.filter((s) =>
       exact(s.rawName, s.displayName, s.alias, s.miaoshouShopName, s.miaoshouAlias),
     );
@@ -93,7 +95,9 @@ export function createShopLinks(path) {
       return reject("erp_conflict");
     const erpMatch =
       hitId && !excluded && (shop.miaoshouShopId === hitId || prior.some((l) => l.erpId === hitId));
-    if (!pinned && !matched.length && !erpMatch) return reject("unconfirmed");
+    const assisted = approved && approved.key === shop.key && approved.aliases.some(a => names.includes(a));
+    if (assisted && hitId && !erpMatch) return reject("erp_conflict");
+    if (!assisted && !pinned && !matched.length && !erpMatch) return reject("unconfirmed");
     // A renamed Purple Bird label may be unknown, but must never point at a different shop.
     const label = norm(probe.storeName);
     if (
@@ -108,7 +112,9 @@ export function createShopLinks(path) {
     )
       return reject("label_conflict");
     return {
-      reason: pinned ? "platform_id" : erpMatch ? "erp" : "page",
+      // Do not turn reversible decisions into independent permanent evidence.
+      provisional: Boolean(assisted || repairs.managed?.[shop.key]),
+      reason: assisted ? "approved" : pinned ? "platform_id" : erpMatch ? "erp" : "page",
       shopKey: shop.key,
       shopName: shop.displayName || shop.rawName,
       link: {
@@ -145,6 +151,7 @@ export function createShopLinks(path) {
   return {
     resolve,
     remember,
+    evidence: () => read().map(link => ({ ...link })),
     summary(key) {
       if (!summaryIndex) {
         const links = read();
