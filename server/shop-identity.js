@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 
 // 单进程写入，沿用业务缓存的临时文件 + 原子替换。只存身份和名称，不保存可见范围。
-export function createShopRegistry(path) {
+export function createShopRegistry(path, { persist = true } = {}) {
   let records;
   function load() {
     if (records) return records;
@@ -133,7 +133,7 @@ export function createShopRegistry(path) {
         }),
       });
     }
-    if (changed) {
+    if (changed && persist) {
       const temporary = path + ".tmp";
       writeFileSync(temporary, JSON.stringify({ version: 1, entries: [...next.values()] }), { mode: 0o600 });
       renameSync(temporary, path);
