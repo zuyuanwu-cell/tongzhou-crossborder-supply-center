@@ -112,6 +112,12 @@ try {
   assert.ok(!earlyPlan.actions.some((item) => item.dates.includes("2026-11-10")));
   assert.ok(earlyPlan.actions[0].dates.includes("2026-11-09"));
 
+  // 旧证据能找到店铺，但当前节点明确报告映射失败时，不能按历史目标反复下发。
+  const unmapped = { ...storeIndex[0], shopKey: "", lastStatus: "failed", lastMessage: "店铺没有唯一中台映射" };
+  const held = quality.plan(quality.evaluate({ metrics: [], storeIndex: [unmapped] }));
+  assert.ok(held.manual.some(item => item.code === "shop_mapping"));
+  assert.ok(!held.actions.some(action => action.storeIds.includes(unmapped.storeId)));
+
   // 设置
   assert.equal(quality.updateSettings({ autoBackfill: false, windowDays: 99 }).windowDays, 31);
   assert.deepEqual(quality.nodeSettings(), { pageCheck: true, screenshot: true });

@@ -53,6 +53,12 @@ export const STATUS_LABELS = Object.freeze({
 
 const MANUAL_PATTERNS = Object.freeze([
   {
+    code: "shop_mapping",
+    test: /STORE_MAPPING_REQUIRED|唯一.{0,6}映射|唯一对应到妙手店铺|店铺映射不存在/i,
+    title: "店铺映射待核对",
+    action: "核对同平台、同站点的中台店铺名单和妙手别名。重名或多站点请在同舟智数「店铺」指定目标，确认后再补采。",
+  },
+  {
     code: "ziniao_device",
     test: /未绑定设备|错误码[:：]?\s*104|launch data/i,
     title: "紫鸟账号未绑定设备",
@@ -451,7 +457,7 @@ export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayM
         const version = Number(state.evidence[cellKey(shop.shopKey, date)]?.templateVersion) || 0;
         if (version < 2) legacy.push({ shopKey: shop.shopKey, date });
       }
-      rows.push({ shopKey: shop.shopKey, shopName: shop.shopName, site: shop.site, owners: shop.owners.map((owner) => ({ nodeId: owner.nodeId, nodeName: owner.nodeName, storeId: owner.storeId, storeName: owner.storeName, online: owner.online, running: Boolean(owner.running), lastSeenAt: owner.lastSeenAt || "", lastStatus: owner.lastStatus, lastMessage: owner.lastMessage })), dates, cells });
+      rows.push({ shopKey: shop.shopKey, shopName: shop.shopName, site: shop.site, owners: shop.owners.map((owner) => ({ nodeId: owner.nodeId, nodeName: owner.nodeName, storeId: owner.storeId, storeName: owner.storeName, online: owner.online, running: Boolean(owner.running), lastSeenAt: owner.lastSeenAt || "", lastStatus: owner.lastStatus, lastMessage: owner.lastMessage, mappingConfirmed: owner.shopKey === shop.shopKey })), dates, cells });
     }
     rows.sort((a, b) => {
       const rank = (row) => Math.min(...Object.values(row.cells).map((cell) => STATUS_ORDER.indexOf(cell.status)));
@@ -506,6 +512,8 @@ export function createCollectorQuality({ dir, now = () => Date.now(), saveDelayM
       const blocked = manualFromMessage(owner.lastMessage);
       if (blocked && ["failed", "partial"].includes(owner.lastStatus)) {
         addManual(blocked.code, { storeKey: `${owner.nodeId}|${owner.storeId}`, shopKey: row.shopKey, shopName: row.shopName, nodeId: owner.nodeId, nodeName: owner.nodeName, storeId: owner.storeId, storeName: owner.storeName, title: blocked.title, action: blocked.action, message: owner.lastMessage, dates: [date] });
+        // 无映射时历史证据不能证明当前绑定。节点重新上报明确目标后允许重试。
+        if (blocked.code === "shop_mapping" && !owner.mappingConfirmed) return;
         // 人工处理之前每 6 小时才试一次，避免反复打开失败的店铺。
         if (last && nowMs - last < 6 * 3600 * 1000) return;
       }
