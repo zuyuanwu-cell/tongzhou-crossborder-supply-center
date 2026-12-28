@@ -245,7 +245,7 @@ function loadJson(path, fallback) {
   }
 }
 
-function createStore(cachePath) {
+function createStore(cachePath, markDispatch) {
   let state = loadJson(cachePath, {
     version: 2,
     updatedAt: "",
@@ -300,15 +300,21 @@ function createStore(cachePath) {
     byOrder(orderNumber) { return state.tickets.filter((ticket) => ticket.originalOrderNumber === orderNumber); },
     create(ticket) {
       const created = { ...ticket, id: nextId() };
+      const dispatch = markDispatch(created);
+      if (dispatch) {
+        created.wechatDispatch = dispatch;
+        created.timeline.push(event("wechat", "已加入微信推送队列", {}, created.needsReissue ? "请安排补发" : "仅通知，无需补发"));
+      }
       state.tickets.unshift(created);
-      persist();
+      try { persist(); } catch (error) { state.tickets.shift(); throw error; }
       return created;
     },
     update(id, updater) {
       const index = state.tickets.findIndex((ticket) => ticket.id === id);
       if (index < 0) return null;
-      state.tickets[index] = updater({ ...state.tickets[index] });
-      persist();
+      const previous = state.tickets[index];
+      state.tickets[index] = updater({ ...previous });
+      try { persist(); } catch (error) { state.tickets[index] = previous; throw error; }
       return state.tickets[index];
     },
     listDrafts() { return state.drafts; },
@@ -708,7 +714,8 @@ function summaryFor(tickets, batches = [], reversals = []) {
 }
 
 export function createAfterSalesService({ cachePath, uploadDir, performanceStore, connector, getProducts, lookupWarehouseOrder }) {
-  const store = createStore(cachePath);
+  let markDispatch = () => undefined;
+  const store = createStore(cachePath, ticket => markDispatch(ticket));
 
   function currentSummary(tickets = store.list()) {
     return summaryFor(tickets, store.listSettlementBatches(), store.listSettlementReversals());
@@ -1574,7 +1581,8 @@ export function createAfterSalesService({ cachePath, uploadDir, performanceStore
     return { ok: true, ticket, summary: currentSummary() };
   }
 
-  function updateWarehouse(id, input, actor) {
+  function applyWarehouseTransition(ticket, input, actor) {
+    const id = ticket.id;
     const action = text(input.action);
     const transitions = {
       accept: { from: ["pending_warehouse"], to: "processing", label: "仓库已接单" },
@@ -1593,57 +1601,62 @@ export function createAfterSalesService({ cachePath, uploadDir, performanceStore
         .find((item) => item.sourceId === text(id));
       if (number(liability?.writtenOffCny) > 0) throw new Error("该售后责任费用已经核销，请先在费用核销中冲销对应批次，再作废售后单。");
     }
-    const updated = store.update(id, (ticket) => {
-      if (!transition.from.includes(ticket.status)) throw new Error("当前状态不能执行该操作，请刷新后重试。");
-      const newLabels = attachments(input.labelUploadIds, "label");
-      const allLabels = [...(ticket.labelUploads || []), ...newLabels];
-      const labelIds = new Set();
-      ticket.labelUploads = allLabels.filter((upload) => !labelIds.has(upload.id) && labelIds.add(upload.id));
-      if (action === "shipped" && ticket.needsReissue && !ticket.labelUploads.length) throw new Error("请先上传补发面单再标记已发出。");
-      if (action === "complete" && ticket.needsReissue && ticket.status !== "shipped") throw new Error("需要补发的售后单请先上传面单并标记已发出。");
-      const rejectionReason = text(input.rejectionReason || input.note || input.warehouseRemark);
-      if (action === "reject" && !rejectionReason) throw new Error("驳回售后单前，请填写具体原因和需要运营修改的内容。");
-      const previousStatus = ticket.status;
-      const restorableStatuses = new Set(["pending_warehouse", "processing", "awaiting_reshipment", "rejected", "shipped"]);
-      const nextStatus = action === "activate" && restorableStatuses.has(text(ticket.cancelledFromStatus))
-        ? text(ticket.cancelledFromStatus)
-        : transition.to;
-      ticket.status = nextStatus;
-      ticket.warehouseRemark = text(input.warehouseRemark || ticket.warehouseRemark);
-      ticket.updatedAt = nowIso();
-      ticket.completedAt = nextStatus === "completed" ? ticket.updatedAt : "";
-      if (action === "cancel") {
-        ticket.cancelledFromStatus = previousStatus;
-        ticket.cancelledAt = ticket.updatedAt;
-        ticket.cancelledBy = actorName(actor);
-      }
-      if (action === "activate") {
-        ticket.activatedAt = ticket.updatedAt;
-        ticket.activatedBy = actorName(actor);
-      }
-      if (action === "reject") {
-        ticket.rejectionReason = rejectionReason;
-        ticket.rejectedAt = ticket.updatedAt;
-        ticket.rejectedBy = actorName(actor);
-        ticket.rejectionHistory = [...(ticket.rejectionHistory || []), {
-          reason: rejectionReason,
-          rejectedAt: ticket.updatedAt,
-          rejectedBy: actorName(actor),
-        }];
-      }
-      const statusLabels = {
-        pending_warehouse: "待仓库接单",
-        processing: "仓库已受理",
-        awaiting_reshipment: "待补发",
-        rejected: "仓库已驳回，待运营修改",
-        shipped: "补发已发出",
-      };
-      const timelineLabel = action === "activate"
-        ? `售后已激活，恢复为${statusLabels[nextStatus] || "待仓库接单"}`
-        : transition.label;
-      ticket.timeline = [...(ticket.timeline || []), event(action, timelineLabel, actor, input.note || input.warehouseRemark)];
-      return ticket;
-    });
+    if (!transition.from.includes(ticket.status)) throw new Error("当前状态不能执行该操作，请刷新后重试。");
+    const newLabels = attachments(input.labelUploadIds, "label");
+    const allLabels = [...(ticket.labelUploads || []), ...newLabels];
+    const labelIds = new Set();
+    ticket.labelUploads = allLabels.filter((upload) => !labelIds.has(upload.id) && labelIds.add(upload.id));
+    if (action === "shipped" && ticket.needsReissue && !ticket.labelUploads.length) throw new Error("请先上传补发面单再标记已发出。");
+    if (action === "complete" && ticket.needsReissue && ticket.status !== "shipped") throw new Error("需要补发的售后单请先上传面单并标记已发出。");
+    const rejectionReason = text(input.rejectionReason || input.note || input.warehouseRemark);
+    if (action === "reject" && !rejectionReason) throw new Error("驳回售后单前，请填写具体原因和需要运营修改的内容。");
+    const previousStatus = ticket.status;
+    const restorableStatuses = new Set(["pending_warehouse", "processing", "awaiting_reshipment", "rejected", "shipped"]);
+    const nextStatus = action === "activate" && restorableStatuses.has(text(ticket.cancelledFromStatus))
+      ? text(ticket.cancelledFromStatus)
+      : transition.to;
+    ticket.status = nextStatus;
+    ticket.warehouseRemark = text(input.warehouseRemark || ticket.warehouseRemark);
+    ticket.updatedAt = nowIso();
+    ticket.completedAt = nextStatus === "completed" ? ticket.updatedAt : "";
+    if (action === "cancel") {
+      ticket.cancelledFromStatus = previousStatus;
+      ticket.cancelledAt = ticket.updatedAt;
+      ticket.cancelledBy = actorName(actor);
+    }
+    if (action === "activate") {
+      ticket.activatedAt = ticket.updatedAt;
+      ticket.activatedBy = actorName(actor);
+    }
+    if (action === "reject") {
+      ticket.rejectionReason = rejectionReason;
+      ticket.rejectedAt = ticket.updatedAt;
+      ticket.rejectedBy = actorName(actor);
+      ticket.rejectionHistory = [...(ticket.rejectionHistory || []), {
+        reason: rejectionReason,
+        rejectedAt: ticket.updatedAt,
+        rejectedBy: actorName(actor),
+      }];
+    }
+    const statusLabels = {
+      pending_warehouse: "待仓库接单",
+      processing: "仓库已受理",
+      awaiting_reshipment: "待补发",
+      rejected: "仓库已驳回，待运营修改",
+      shipped: "补发已发出",
+    };
+    const timelineLabel = action === "activate"
+      ? `售后已激活，恢复为${statusLabels[nextStatus] || "待仓库接单"}`
+      : transition.label;
+    ticket.timeline = [...(ticket.timeline || []), event(action, timelineLabel, actor, input.note || input.warehouseRemark)];
+    if (["cancel", "reopen", "activate", "reject"].includes(action) && ticket.wechatDispatch) {
+      ticket.wechatDispatch = { ...ticket.wechatDispatch, state: "stopped" };
+    }
+    return ticket;
+  }
+
+  function updateWarehouse(id, input, actor) {
+    const updated = store.update(id, ticket => applyWarehouseTransition(ticket, input, actor));
     if (!updated) throw new Error("售后单不存在。");
     return { ok: true, ticket: updated, summary: currentSummary() };
   }
@@ -1742,6 +1755,7 @@ export function createAfterSalesService({ cachePath, uploadDir, performanceStore
         updatedAt: now,
         warehouseRemark: "",
         rejectionReason: "",
+        wechatDispatch: markDispatch(ticket, true),
         timeline: [...(ticket.timeline || []), event("resubmit", "运营修改并重新提交", actor, correctionNote)],
       };
     });
@@ -1816,6 +1830,22 @@ export function createAfterSalesService({ cachePath, uploadDir, performanceStore
 
   return {
     list,
+    // The delivery marker and each verified transition share the ticket’s atomic write.
+    bindWechatDispatch(marker) {
+      markDispatch = marker;
+      return {
+        list: store.list, get: store.get, uploadPath,
+        commit(id, deliveryId, patch, actions = [], actor = {}, notice) {
+          return store.update(id, ticket => {
+            if (!deliveryId || deliveryId !== ticket.wechatDispatch?.id) throw new Error("推送版本已变更");
+            for (const input of actions) ticket = applyWarehouseTransition(ticket, input, actor);
+            if (notice) ticket.timeline = [...ticket.timeline, event("wechat", notice[0], actor, notice[1])];
+            ticket.wechatDispatch = { ...ticket.wechatDispatch, ...patch };
+            return ticket;
+          });
+        },
+      };
+    },
     searchProducts,
     get(id, dataScopes = {}, createdById = "") {
       const ticket = store.get(id);

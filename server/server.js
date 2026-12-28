@@ -99,6 +99,8 @@ import { createMiaoshouCategoryService, normalizeAiPlatformAttributes, validateT
 import { createMiaoshouPerformanceSyncService } from "./miaoshou-performance-sync.js";
 import { createMiaoshouOrderAliasMatcher } from "./miaoshou-order-alias.js";
 import { createMiaoshouOrderAliasJobService } from "./miaoshou-order-alias-jobs.js";
+import { createAfterSalesBot, loadAfterSalesConfig } from "./after-sales-openbot.js";
+import { OpenBotError } from "./openbot-webhook.js";
 import { createAfterSalesService } from "./after-sales.js";
 import { actualOperationFee } from "./after-sales-operation-fee.js";
 import { lookupAfterSalesWmsOrder } from "./after-sales-wms-lookup.js";
@@ -704,6 +706,18 @@ const canvasCredentialSecret = configuredAiCredentialSecret
 const integrationCredentialSecret = String(process.env.INTEGRATION_CREDENTIAL_ENCRYPTION_KEY || "").trim()
   || (isProductionRuntime ? "" : createHash("sha256").update(`tongzhou-integration-local:${sessionSecret}`).digest("hex"));
 assertSecureRuntimeConfig();
+const afterSalesBot = createAfterSalesBot({
+  service: afterSalesService,
+  config: loadAfterSalesConfig(resolve(cacheDir, "after-sales-openbot.bin"), integrationCredentialSecret),
+  warehouses: () => warehouseConnections,
+  onChange(ticket, action, receipt, user) {
+    appendActionLog({ user }, "微信确认售后处理", "after_sales_ticket", ticket.id, {
+      action: action || "review", status: ticket.status, receipt,
+    });
+    if (action) void deliverAfterSalesNotification(ticket, action, process.env.PUBLIC_APP_ORIGIN || "https://gyl.tongzhoukuajing.com")
+      .catch(() => console.warn("[after-sales] 微信进度通知失败"));
+  },
+});
 const ruMonthly = createRuMonthly(storageUrl("ledger", inventoryLedgerDbPath), {
   syncSelf:true,
   secret: integrationCredentialSecret,
@@ -11443,6 +11457,71 @@ async function handleRequest(req, res) {
       return;
     }
 
+    // The private file capability stays in the fragment. Neither Nginx nor access logs see it in the URL.
+    if (url.pathname === "/api/after-sales/openbot/attachment" && req.method === "GET") {
+      const nonce = randomBytes(16).toString("hex");
+      res.writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store",
+        "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex, nofollow",
+        "Content-Security-Policy": "default-src 'none'; script-src 'nonce-" + nonce + "'; base-uri 'none'; connect-src 'self'; frame-ancestors 'none'",
+      });
+      res.end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>同舟售后凭证</title><main><h2>同舟售后凭证</h2><p>仅供本单处理仓库使用，请勿转发。链接自发送准备起 24 小时内有效。</p>
+        <button id="save">下载原文件</button><p id="hint">若微信无法下载，请使用浏览器打开原链接。</p></main>
+        <script nonce="${nonce}">
+        const grant=location.hash.slice(1),button=document.getElementById("save"),hint=document.getElementById("hint");
+        button.onclick=async()=>{button.disabled=true;hint.textContent="正在获取文件…";try {
+          const r=await fetch("/api/after-sales/openbot/download",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({grant}),credentials:"omit",redirect:"error"});
+          if(!r.ok)throw Error();
+          const a=document.createElement("a");a.href=URL.createObjectURL(await r.blob());
+          a.download=r.headers.get("X-File-Name")||"attachment";document.body.append(a);a.click();a.remove();
+          setTimeout(()=>URL.revokeObjectURL(a.href),60000);hint.textContent="如未下载，请在浏览器中打开原链接。";
+        } catch {hint.textContent="链接无效、已过期或文件不可用，请联系运营。";}finally{button.disabled=false;}};
+        </script></html>`);
+      return;
+    }
+    if (url.pathname === "/api/after-sales/openbot/download" && req.method === "POST") {
+      res.setHeader("Cache-Control", "private, no-store");
+      try {
+        const { grant } = await parseRequestBody(req, 1024);
+        const file = afterSalesBot.download(grant);
+        res.writeHead(200, {
+          "Content-Disposition": 'attachment; filename="' + file.name + '"', "Content-Type": "application/octet-stream",
+          "Content-Length": file.size, "X-File-Name": file.name, "X-Content-Type-Options": "nosniff",
+        });
+        createReadStream(file.path).on("error", () => res.destroy()).pipe(res);
+      } catch {
+        sendJson(res, 404, { ok: false, message: "文件链接无效或已过期。" });
+      }
+      return;
+    }
+    if (url.pathname === "/api/after-sales/openbot/worker" && req.method === "POST") {
+      res.setHeader("Cache-Control", "no-store, private");
+      try {
+        const body = await parseRequestBody(req, 16384);
+        const result = afterSalesBot.call(body, req.headers["x-tongzhou-signature"]);
+        if (result.file) {
+          const { path, upload } = result.file;
+          res.setHeader("Content-Type", "application/octet-stream");
+          res.setHeader("Content-Length", upload.size);
+          res.setHeader("Content-Disposition", "attachment");
+          res.setHeader("X-Content-Type-Options", "nosniff");
+          createReadStream(path).on("error", () => res.destroy()).pipe(res);
+        } else sendJson(res, 200, result);
+      } catch (error) {
+        sendJson(res, error instanceof OpenBotError ? error.status : 400, {
+          ok: false, message: error instanceof OpenBotError ? error.message : "售后回执无法处理，请核对订单进度。",
+        });
+      }
+      return;
+    }
+    if (url.pathname === "/api/after-sales/openbot/status" && req.method === "GET") {
+      const auth = getAuth(req);
+      if (!auth.user || auth.user.role !== "admin" || !canManage(auth)) {
+        sendJson(res, 403, { ok: false, message: "无权查看推送状态。" });
+      } else sendJson(res, 200, { ok: true, ...afterSalesBot.status() });
+      return;
+    }
     // The OpenBot download is authenticated by a time-limited per-file capability.
     if (url.pathname === "/api/feedback/openbot/file" && req.method === "GET") {
       await handleFeedback(req,res,url);
