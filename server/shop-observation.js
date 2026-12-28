@@ -120,7 +120,7 @@ export function createShopObserver(path, clock = Date.now) {
     renameSync(path + ".tmp", path);
     cache = next;
   }
-  function report(input) {
+  function report(input, inspect) {
     const now = clock(),
       state = load();
     const samples = Object.values(state.latest).filter((s) => s.last >= now - retention);
@@ -139,13 +139,13 @@ export function createShopObserver(path, clock = Date.now) {
       version,
       at: now,
       daily: [...daily.values()],
-      items: evaluate({ ...input, samples, now }),
+      items: evaluate({ ...input, samples, now, inspect }),
     };
   }
   return { capture, report };
 }
 
-function evaluate({ rows, shops, links, nodes, erp, settings, journal, samples, now }) {
+function evaluate({ rows, shops, links, nodes, erp, settings, journal, samples, now, inspect }) {
   const items = [];
   const profiles = new Map(shops.map((s) => [s.key, s]));
   const nodeById = new Map(nodes.map((n) => [n.id, n]));
@@ -178,6 +178,7 @@ function evaluate({ rows, shops, links, nodes, erp, settings, journal, samples, 
   function add(title, key, source, grade, evidence, reasons, sample) {
     const points = evidence.reduce((sum, e) => sum + e.points, 0);
     const risk = grade === "D" ? 100 : Math.max(grade === "A" ? 0 : grade === "B" ? 25 : 50, 100 - points);
+    if (sample) inspect?.(sample, { grade, risk, title, reasons });
     items.push({
       title,
       key,

@@ -8471,3 +8471,14 @@ export const homeCounts = {
   requests: () => requestJson<{ counts: { exceptions: number; pendingAcceptance: number } }>("/api/stockup/collaboration/requests?mode=workbench-counts"),
   afterSales: () => requestJson<{ summary: { pendingWarehouse: number } }>("/api/after-sales?mode=workbench-counts"),
 };
+
+export type SimulationPolicy={site:string;group:string;scenario:string;percent:number;limit:number;allow:string;exclude:string};
+export type ShopSimulation={
+ mode:"simulation";revision:number;canManage:boolean;paused:boolean;policy:SimulationPolicy;
+ baseline:number;total:number;used:number;observed:number;blocked:number;pending:number;invalid:number;
+ stops:{level:string;target:string;reason:string}[];
+ rows:{id:string;title:string;key:string;storeId:string;site:string;group:string;scenario:string;last:number;count:number;version:string;bucket:number;reason:string;ready:boolean;eligible:boolean}[];
+ runs:{ref:string;at:number;title?:string;failed?:boolean;rolled:boolean;before?:{store:string;node:string};after?:{key:string};version?:string}[];
+ audit:{rev:number;at:number;actor:string;message:string}[];
+};
+export const shopSimulation=(command?:Record<string,unknown>,signal?:AbortSignal)=>requestJson<ShopSimulation>("/api/shop-simulation",command?{method:"POST",body:JSON.stringify(command),signal}:{signal});

@@ -120,6 +120,8 @@ try {
   assert.equal(response.shopKey, shopDirectoryKey(order));
   assert.equal(response.link, undefined);
 
+  const safety = "/api/shop-simulation";
+  const ledger = join(cacheDir, "shop-simulation.sqlite");
   const api = "/api/shop-observation";
   const record = join(cacheDir, "shop-observation.json");
   const before = readFileSync(record, "utf8");
@@ -128,8 +130,27 @@ try {
     ["scoped", ["performance_analysis", "performance_revenue", "performance_manage"], { skus: ["SKU-0"] }],
   ]) {
     const viewer = await account(name, permissions, scope);
+    await call(viewer.token, safety, "GET", undefined, 403);
+    await call(viewer.token, safety, "POST", { action: "pause", revision: 0 }, 403);
     await call(viewer.token, api, "GET", undefined, 403);
   }
+  const manager = await account(
+    "manager",
+    ["performance_analysis", "performance_revenue", "performance_manage"],
+    {},
+  );
+  assert.equal((await call(manager.token, safety)).canManage, false);
+  await call(manager.token, safety, "POST", { action: "pause", revision: 0 }, 403);
+  assert.equal((await call(root, safety)).paused, true);
+  assert.equal(existsSync(ledger), false);
+  await call(root, safety, "POST", { action: "apply", revision: 0 }, 400);
+  assert.equal((await call(root, safety)).revision, 0);
+  const sim = await call(root, safety, "POST", { action: "drill", kind: "manual", revision: 0 });
+  assert.match(sim.audit[0].message, /拒绝覆盖/);
+  assert.equal(sim.mode, "simulation");
+  const saved = readFileSync(ledger);
+  assert.equal((await call(root, safety)).revision, 1);
+  assert.deepEqual(readFileSync(ledger), saved);
   await call(root, api, "POST", {}, 405);
   for (let i = 0; i < 2; i++) {
     const report = await call(root, api);

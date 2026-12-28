@@ -105,6 +105,7 @@ import { createPerformanceAnalyticsQueryService } from "./performance-query-serv
 import { miaoshouBusinessDate, normalizeMiaoshouRevenueBasis, MIAOSHOU_REVENUE_BASES } from "./miaoshou-performance.js";
 import { formatDailyRow, buildShopDailyReport, normalizeShopFeeRule, parseShopDailyImport, prepareShopDailyMetrics, validateShopFeeRule, METRIC_FIELDS as SHOP_DAILY_METRIC_FIELDS } from "./shop-daily-report.js";
 import { createShopLinks, matchesUploadScope } from "./shop-links.js";
+import { createShopSafety } from "./shop-safety.js";
 import { createShopObserver } from "./shop-observation.js";
 import { repairPlan } from "./shop-repair.js";
 import { createShopGovernance } from "./shop-governance.js";
@@ -408,6 +409,7 @@ const inventoryLedgerStore = await initInventoryLedgerStore(inventoryLedgerDbPat
 const performanceAnalyticsStore = await initPerformanceAnalyticsStore(performanceAnalyticsDbPath);
 const shopLinks = createShopLinks(resolve(cacheDir, "shop-collector-links.json"));
 const shopGovernance = createShopGovernance(resolve(cacheDir, "shop-governance.json"));
+const shopSafety = createShopSafety(resolve(cacheDir, "shop-simulation.sqlite"));
 const shopObserver = createShopObserver(resolve(cacheDir, "shop-observation.json"));
 const shopRegistry = createShopRegistry(resolve(cacheDir, "shop-identities.json"));
 const shopDailyReportStore = await initShopDailyReportStore(shopDailyReportDbPath);
@@ -14333,9 +14335,10 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    const observingShops = url.pathname === "/api/shop-observation";
+    const simulating = url.pathname === "/api/shop-simulation";
+    const observingShops = simulating || url.pathname === "/api/shop-observation";
     if (observingShops || url.pathname === "/api/shop-governance" || url.pathname === "/api/shop-repairs") {
-      if (observingShops && req.method !== "GET") return sendJson(res, 405, { ok: false, message: "仅支持模拟查询。" });
+      if (observingShops && !simulating && req.method !== "GET") return sendJson(res, 405, { ok: false, message: "仅支持模拟查询。" });
       res.setHeader("Cache-Control", "no-store");
       if (!["GET", "POST"].includes(req.method)) return sendJson(res, 405, { ok: false });
       const allowed = auth => auth.user && !auth.user.externalOrg && hasPermission(auth, "performance_manage")
@@ -14357,10 +14360,18 @@ const server = http.createServer(async (req, res) => {
       const invalidErp = new Set(erp.filter(s => s.connectionStatus === "invalid").map(s => String(s.shopId)));
       const actor = auth.user.displayName || auth.user.username;
       if (observingShops) {
-        return sendJson(res, 200, shopObserver.report({
+        const observationInput = {
           rows, shops: materialization.shopDirectory.shops, nodes, erp, links: shopLinks.evidence(),
           settings: cachedOrderAnalysisSettings, journal: shopRepairs,
-        }));
+        };
+        if (simulating) {
+          const canManage = auth.role === "admin";
+          if (req.method === "POST" && !canManage) return denied();
+          if (req.method === "POST" && !command?.action) return sendJson(res, 400, {ok:false, message:"请选择模拟操作。"});
+          const result = shopSafety(shopObserver, observationInput, command, actor);
+          return sendJson(res, 200, {...result, canManage});
+        }
+        return sendJson(res, 200, shopObserver.report(observationInput));
       }
       if (url.pathname === "/api/shop-repairs") {
         const plan = repairPlan({ rows, erp, nodes, links: shopLinks.evidence(), settings: cachedOrderAnalysisSettings, journal: shopRepairs });

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, ChevronRight, Copy, RefreshCw, Search, Store, X } from "lucide-react";
 import { fetchShopIdentities, type ShopIdentity } from "./api";
 import "./shop-center.css";
+import { ShopSafety } from "./ShopSafety";
 import { ShopObservationPage } from "./ShopObservation";
 import { ShopGovernance } from "./ShopGovernance";
 
@@ -113,6 +114,7 @@ function Detail({ row, close }: { row: ShopIdentity; close: () => void }) {
 }
 
 export function ShopCenter() {
+  const [safety,setSafety]=useState(false);
   const [observe,setObserve]=useState(false);
   const [govern, setGovern] = useState(false);
   const [data, setData] = useState<Awaited<ReturnType<typeof fetchShopIdentities>>>();
@@ -137,6 +139,7 @@ export function ShopCenter() {
       });
     return () => controller.abort();
   }, [reload]);
+  if (safety && data?.showHistory) return <ShopSafety back={()=>setSafety(false)} />;
   if (observe && data?.showHistory) return <ShopObservationPage back={()=>setObserve(false)} />;
   if (govern && data?.showHistory)
     return <ShopGovernance back={() => { setGovern(false); refresh(reload + 1); }} />;
@@ -178,6 +181,7 @@ export function ShopCenter() {
           <p>按现有权限展示店铺。每个原始 Key 对应独立编号，同名店铺分别保留。</p>
         </div>
         <div>
+          {data?.showHistory && <button className="ghost-button" onClick={()=>setSafety(true)}>安全控制中心</button>}
           {data?.showHistory && <button className="ghost-button" onClick={()=>setObserve(true)}>自动化观察</button>}
           {data?.showHistory && <button className="ghost-button" onClick={() => setGovern(true)}>关联治理</button>}
           <a href="#performance?tab=shops" className="ghost-button">

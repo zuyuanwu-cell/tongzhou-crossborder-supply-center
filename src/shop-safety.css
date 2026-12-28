@@ -1,0 +1,137 @@
+.safety {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.safety section,
+.safe-stats > div {
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 20px;
+  min-width: 0;
+}
+.safety h3,
+.safe-banner,
+.safe-actions,
+.safe-log {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.safety h3 {
+  font-size: 16px;
+  margin: 0 0 12px;
+  justify-content: space-between;
+}
+.safety section.safe-banner {
+  background: #123963;
+  color: white;
+  border: none;
+  gap: 16px;
+  line-height: 1.7;
+}
+.safe-banner > div {
+  flex: 1;
+  min-width: 190px;
+  font-size: 13px;
+  color: #cee4fa;
+}
+.safe-banner strong {
+  font-size: 17px;
+  color: white;
+}
+.safe-stats,
+.safe-layout,
+.safety fieldset {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.safe-stats {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.safe-stats strong {
+  display: block;
+  margin-top: 8px;
+  font-size: 24px;
+  color: #194678;
+}
+.safety fieldset {
+  border: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.safety label,
+.safety p,
+.safety ul {
+  font-size: 13px;
+  line-height: 1.7;
+  color: #526683;
+}
+.safety ul {
+  padding-left: 18px;
+  margin-bottom: 24px;
+}
+.safety label:first-child {
+  grid-column: 1/-1;
+}
+.safety input,
+.safety select {
+  display: block;
+  border: 1px solid #d6e0ed;
+  border-radius: 8px;
+  background: white;
+  padding: 9px;
+  color: #173351;
+  font: inherit;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+.safe-actions > input,
+.safe-actions > select {
+  flex: 1 0 190px;
+}
+.safe-alert,
+.safe-note,
+.safe-empty {
+  padding: 14px;
+  border-radius: 9px;
+  background: #eff6fd;
+  color: #21568c;
+}
+.safety .safe-alert {
+  background: #fff2e8;
+  color: #ac4319;
+}
+.safe-log,
+.safety details {
+  border-top: 1px solid var(--line);
+  padding: 12px 0;
+}
+.safety summary {
+  cursor: pointer;
+}
+.safety button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+@media (max-width: 950px) {
+  .safe-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .safe-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .safe-stats > div {
+    padding: 12px;
+  }
+  .safe-stats > div:last-child {
+    grid-column: 1/-1;
+  }
+  .safety section {
+    padding: 14px;
+  }
+}
