@@ -8,6 +8,7 @@ export function useMovementPage(query: MovementQuery, refresh: number, setPage: 
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
   const [pending, setPending] = useState(true);
+  const [slow, setSlow] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [diagnostics, setDiagnostics] = useState<{ id: string; rows: MovementWarehouseDiagnostic[] }>();
   const [diagnosticError, setDiagnosticError] = useState("");
@@ -20,13 +21,16 @@ export function useMovementPage(query: MovementQuery, refresh: number, setPage: 
   useEffect(() => {
     const controller = new AbortController();
     setPending(true);
+    setSlow(false);
+    // A slow edge transfer can outlast the old 20 s deadline. Keep the same read in flight.
+    const slowTimer = window.setTimeout(() => setSlow(true), 12_000);
     setError("");
     const input = JSON.parse(key);
     const timeout = window.setTimeout(() => {
       controller.abort();
       setPending(false);
       setError("库存风险读取超时，请重试。");
-    }, 20_000);
+    }, 55_000);
     fetchMovement(input, controller.signal).then((data) => {
       if (controller.signal.aborted) return;
       const previous = lastSnapshot.current;
@@ -43,10 +47,12 @@ export function useMovementPage(query: MovementQuery, refresh: number, setPage: 
     }).catch((err) => {
       if (!controller.signal.aborted) setError(err.message || "读取风险清单失败");
     }).finally(() => {
+      window.clearTimeout(slowTimer);
       window.clearTimeout(timeout);
       if (!controller.signal.aborted) setPending(false);
     });
     return () => {
+      window.clearTimeout(slowTimer);
       window.clearTimeout(timeout);
       controller.abort();
       exportController.current?.abort();
@@ -93,7 +99,7 @@ export function useMovementPage(query: MovementQuery, refresh: number, setPage: 
 
   return {
     data: result?.data, hasCurrentData: result?.key === key, snapshotNotice, dismissNotice: () => setSnapshotNotice(false),
-    pending: pending || (result?.key !== key && !error),
+    slow, pending: pending || (result?.key !== key && !error),
     error, retry: () => setRetry((value) => value + 1), exportRisks,
     diagnosticsOpen, setDiagnosticsOpen, diagnosticError,
     diagnostics: result?.legacy?.warehouseDiagnostics ?? (diagnostics?.id === snapshotId ? diagnostics?.rows : undefined),

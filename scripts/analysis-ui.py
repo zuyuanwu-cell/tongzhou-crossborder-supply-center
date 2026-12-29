@@ -2,6 +2,7 @@
 import json
 import re
 import sys
+import time
 from playwright.sync_api import sync_playwright
 
 fixture = json.load(sys.stdin)
@@ -19,8 +20,16 @@ def large_order(route):
     route.fulfill(response=response, json=data)
 
 
+slow_reads = []
+
 def sample_risk(route):
     response = route.fetch()
+    if not slow_reads:
+        slow_reads.append(route.request.url)
+        time.sleep(21)
+        assert "仍在读取库存风险清单" in page.locator(".risk-loading").inner_text(timeout=1500)
+    elif not slow_reads[-1] == "loaded":
+        raise AssertionError("The slow inventory read was repeated")
     if response.status == 304:
         return route.fulfill(response=response)
     data = response.json()
@@ -49,6 +58,8 @@ with sync_playwright() as pw:
     page.add_init_script("if (location.origin === " + json.dumps(base) + " && !localStorage.getItem('tongzhou_auth_token')) localStorage.setItem('tongzhou_auth_token'," + json.dumps(fixture["tokens"]["admin"]) + ")")
     for url in ["movement", "movement-analysis", "order-analysis"]:
         page.set_viewport_size({"width": 1440, "height": 930})
+        if url == "movement":
+            page.set_default_timeout(40000)
         page.goto(base + "/?test=" + url + "#" + url)
         root = page.locator(".analysis-layout")
         root.wait_for()
@@ -58,6 +69,10 @@ with sync_playwright() as pw:
         if url == "movement":
             row = root.locator(".risk-full article.movement-row").first
             row.wait_for()
+            assert len(slow_reads) == 1
+            slow_reads.append("loaded")
+            page.set_default_timeout(9000)
+            print("21s inventory response rendered without a duplicate request")
             assert root.locator(".risk-full .movement-head > *").count() == 14
             assert row.locator(".movement-sales-window").count() == 6
             assert row.locator(".sparkline span").count() == 30

@@ -5183,7 +5183,7 @@ function MovementBoard({
         </div>}
         {exporting && <div role="status">正在准备全部筛选风险…</div>}
         {list.error && <div className="notice warning" role="alert">{list.error}<button type="button" onClick={list.retry}>重新读取</button></div>}
-        {list.pending && !list.hasCurrentData ? <div className="risk-loading" role="status">正在读取风险清单…</div>
+        {list.pending && !list.hasCurrentData ? <div className="risk-loading" role="status">{list.slow ? "本次加载较慢，仍在读取库存风险清单，请稍候…" : "正在读取风险清单…"}</div>
           : !list.hasCurrentData ? null : <>
           <nav className="risk-pages" aria-label="风险清单分页">
             <span aria-live="polite">{total ? `${offset + 1}–${Math.min(offset + pageSize, total)} / ${total} 条` : "没有符合条件的 SKU"}</span>
