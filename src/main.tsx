@@ -285,6 +285,7 @@ import "./movement-review.css";
 import { OutboundTrend } from "./OutboundTrend";
 import "./workspace-polish.css";
 import "./report-layout.css";
+import "./analysis-layout.css";
 import "../collaboration/shared/ui-tokens.css";
 import "../collaboration/shared/operational-ui.css";
 
@@ -4524,6 +4525,16 @@ function MovementDiagnosticsPanel({
   );
 }
 
+function AnalysisJump({ target, children }: { target: string; children: React.ReactNode }) {
+  return (
+    <button className="analysis-jump" type="button" aria-controls={target} onClick={() => {
+      const panel = document.getElementById(target);
+      panel?.focus({ preventScroll: true });
+      panel?.scrollIntoView({ block: "start" });
+    }}>{children} ↓</button>
+  );
+}
+
 function MovementBoard({
   refresh,
   onJob,
@@ -4702,14 +4713,17 @@ function MovementBoard({
   const disableExport = !riskCount || !riskMetricsReady || exporting || list.pending || Boolean(list.error);
 
   return (
-    <main className="movement-page movement-review">
+    <main className="movement-page analysis-layout movement-review">
       <section className="library-hero movement-hero">
         <div>
-          <p className="eyebrow">Movement Control</p>
-          <h2>库存风险工作台</h2>
-          <p>
-            先定位需要处理的风险 SKU，再查看计算依据并直接创建备货草稿。技术同步诊断已收纳到下方详情中。
-          </p>
+          <div className="analysis-caption">
+            <h2>库存风险工作台</h2>
+            <AnalysisJump target="risk-list">风险清单</AnalysisJump>
+          </div>
+          <details className="analysis-help">
+            <summary>操作说明</summary>
+            <span>先定位需要处理的风险 SKU，再查看计算依据并直接创建备货草稿。技术同步诊断已收纳到下方详情中。</span>
+          </details>
           <div className="source-row">
             <span className={`status-pill ${orderStatusTone}`}>
               {orderStatusLabel}
@@ -4809,6 +4823,22 @@ function MovementBoard({
         </button>
       </form>
 
+      {(keyword || keywordInput || riskOnly || country !== "全部" || warehouse !== "全部" || status !== "全部") && (
+        <div className="risk-selection">
+          <span>{[keyword && `搜索：${keyword}`, country !== "全部" && country,
+            warehouse !== "全部" && (warehouses.find(item => item.id === warehouse)?.name || warehouse),
+            status !== "全部" && status, riskOnly && "仅风险", keywordInput !== keyword && "新关键词待搜索"
+          ].filter(Boolean).join(" · ")}</span>
+          <button type="button" onClick={() => {
+            setCountry("全部");
+            setWarehouse("全部");
+            setStatus("全部");
+            setRiskOnly(false);
+            setKeywordInput("");
+            setKeyword("");
+          }}>清除筛选</button>
+        </div>
+      )}
       <details className="movement-saved">
         <summary>常用筛选 · {filterPresets.length} 个预设</summary>
         <section className="movement-filter-presets">
@@ -4852,7 +4882,7 @@ function MovementBoard({
         </section>
       ) : null}
 
-      <section className="panel movement-table-panel">
+      <section className="panel movement-table-panel" id="risk-list" tabIndex={-1}>
         <div className="panel-heading">
           <div>
             <p className="eyebrow">SKU Risk Queue</p>
@@ -4861,7 +4891,7 @@ function MovementBoard({
           <div className="movement-risk-toolbar">
             <span className="status-pill muted">{formatNumber(pagination?.filtered ?? 0)} 个 SKU</span>
             <button className="ghost-button compact-button" type="button" aria-pressed={riskOnly} onClick={() => setRiskOnly(!riskOnly)}>仅风险 · {formatNumber(riskCount)}</button>
-            <button className="ghost-button compact-button" type="button" onClick={() => setCompactColumns(value => !value)}>{compactColumns ? "全部列" : "精简列"}</button>
+            <button className="ghost-button compact-button" type="button" aria-pressed={compactColumns} onClick={() => setCompactColumns(value => !value)}>{compactColumns ? "全部列" : "精简列"}</button>
             {canExport && <>
             <button className="ghost-button compact-button" type="button" onClick={() => void exportList(true)} disabled={disableExport}>
               <Copy size={14} />
@@ -11402,6 +11432,14 @@ function OrderAnalysisPage({
   const [previewImage, setPreviewImage] = React.useState<{ url: string; title: string } | null>(null);
   const [aliasEditor, setAliasEditor] = React.useState<{ rawShopName: string; currentLabel: string; value: string } | null>(null);
   const [aliasMessage, setAliasMessage] = React.useState("");
+  const [moreFilters, setMoreFilters] = React.useState(false);
+  const dimensions = [
+    country && (payload?.options.countries.find(item => item.value === country)?.label || country),
+    warehouseId && (payload?.options.warehouses.find(item => item.warehouseId === warehouseId)?.warehouseName || warehouseId),
+    platform && (payload?.options.platforms.find(item => item.value === platform)?.label || platform),
+    projectGroup && (payload?.options.projectGroups.find(item => item.value === projectGroup)?.label || projectGroup),
+    shopName && (payload?.options.shops.find(item => item.value === shopName)?.label || shopName),
+  ].filter(Boolean);
   const filters = payload?.filters;
   const counts = payload?.counts;
   const maxDaily = Math.max(...(payload?.daily || []).map((item) => item.orderCount), 1);
@@ -11498,12 +11536,19 @@ function OrderAnalysisPage({
   }
 
   return (
-    <main className="movement-page order-analysis-page">
+    <main className="movement-page analysis-layout order-analysis-page">
       <section className="library-hero movement-hero">
         <div>
-          <p className="eyebrow">Order Analysis</p>
-          <h2>订单分析中心</h2>
-          <p>按同一口径核对订单数、SKU 行和出库件数；默认聚焦马来、越南、印尼三个目标仓，也可切换俄罗斯或全部仓库。</p>
+          <div className="analysis-caption">
+            <h2>订单分析中心</h2>
+            <AnalysisJump target="order-reconcile">出库对账</AnalysisJump>
+            <AnalysisJump target="order-ranks">趋势与排行</AnalysisJump>
+            <AnalysisJump target="order-products">产品排行</AnalysisJump>
+          </div>
+          <details className="analysis-help">
+            <summary>统计说明</summary>
+            <span>按同一口径核对订单数、SKU 行和出库件数；默认聚焦马来、越南、印尼三个目标仓，也可切换俄罗斯或全部仓库。</span>
+          </details>
           <div className="source-row">
             <span className={`status-pill ${payload?.syncState?.complete ? "good" : "warning"}`}>{payload?.syncState?.running ? "订单同步中（临时数据）" : payload?.syncState?.complete ? "订单覆盖完整" : payload?.syncedAt ? "订单覆盖不足" : "等待订单同步"}</span>
             <span>{payload?.syncedAt ? new Date(payload.syncedAt).toLocaleString("zh-CN") : "先同步订单后可查看分析"}</span>
@@ -11516,26 +11561,6 @@ function OrderAnalysisPage({
           </button>
         ) : <span className="status-pill muted">只读分析</span>}
       </section>
-
-      <section className="metric-strip movement-metrics">
-        <Metric title="订单数" value={orderAnalysisReady ? formatNumber(counts?.orderCount || 0) : "—"} note={orderAnalysisReady ? "按订单号去重" : "正在读取近90天订单"} icon={FileText} tone="blue" />
-        <Metric title="出库件数" value={orderAnalysisReady ? formatNumber(counts?.quantity || 0) : "—"} note={orderAnalysisReady ? `${formatNumber(counts?.orderLines || 0)} 条 SKU 行` : "等待订单数据"} icon={PackageCheck} tone="green" />
-        <Metric title="项目组" value={orderAnalysisReady ? formatNumber(counts?.projectGroupCount || 0) : "—"} note={orderAnalysisReady ? `${formatNumber(counts?.shopCount || 0)} 个店铺` : "等待订单数据"} icon={ShoppingBag} tone="orange" />
-        <Metric title="SKU 数" value={orderAnalysisReady ? formatNumber(counts?.skuCount || 0) : "—"} note={orderAnalysisReady ? `${formatNumber(counts?.platformCount || 0)} 个平台` : "等待订单数据"} icon={Boxes} tone="red" />
-      </section>
-
-      {orderAnalysisReady && counts && (counts.amountsByCurrency?.length || counts.excludedLines) ? (
-        <section className="order-currencies" aria-label="订单原币金额">
-          <div><strong>订单原币金额</strong><small>按币种分别汇总 · 当前筛选范围</small></div>
-          {counts.amountsByCurrency?.map(item => <span key={item.currency}>{formatOriginalAmount(item.amount, item.currency)}</span>)}
-          {Boolean(counts.excludedLines) && <small role="status">{formatNumber(counts.excludedLines ?? 0)} 行金额或币种待核验，未计入汇总</small>}
-        </section>
-      ) : null}
-      {(counts?.unrecognizedShopRows || 0) > 0 ? (
-        <div className="notice warning">
-          当前仍有 {formatNumber(counts?.unrecognizedShopRows || 0)} 条俄罗斯订单未识别店铺。新版本已接入 YunWMS 的 platform_shop 字段，重同步俄罗斯订单后会补齐。
-        </div>
-      ) : null}
 
       <form className="order-analysis-filter panel" onSubmit={submitFilters}>
         <div className="order-analysis-date-presets" role="group" aria-label="快捷时间范围">
@@ -11562,52 +11587,81 @@ function OrderAnalysisPage({
           <span>结束日期</span>
           <input type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} />
         </label>
-        <label>
-          <span>国家</span>
-          <select value={country} onChange={(event) => setCountry(event.target.value)}>
-            <option value="">全部国家</option>
-            {payload?.options.countries.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-          </select>
-        </label>
-        <label>
-          <span>仓库</span>
-          <select value={warehouseId} onChange={(event) => setWarehouseId(event.target.value)}>
-            <option value="">全部仓库</option>
-            {payload?.options.warehouses.map((item) => <option key={item.warehouseId} value={item.warehouseId}>{item.warehouseName}</option>)}
-          </select>
-        </label>
-        <label>
-          <span>平台</span>
-          <select value={platform} onChange={(event) => setPlatform(event.target.value)}>
-            <option value="">全部平台</option>
-            {payload?.options.platforms.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-          </select>
-        </label>
-        <label>
-          <span>项目组</span>
-          <select value={projectGroup} onChange={(event) => setProjectGroup(event.target.value)}>
-            <option value="">全部项目组</option>
-            {payload?.options.projectGroups.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-          </select>
-        </label>
-        <label>
-          <span>店铺</span>
-          <select value={shopName} onChange={(event) => setShopName(event.target.value)}>
-            <option value="">全部店铺</option>
-            {payload?.options.shops.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-          </select>
-        </label>
         <label className="order-analysis-keyword">
           <span>搜索</span>
           <input value={keywordDraft} onChange={(event) => setKeywordDraft(event.target.value)} placeholder="订单号、SKU、商品名" />
         </label>
         <div className="order-analysis-actions">
+          <button className="ghost-button" type="button" aria-expanded={moreFilters} aria-controls="order-dimensions"
+            onClick={() => setMoreFilters(value => !value)}>
+            {moreFilters ? "收起筛选" : "更多筛选"}{dimensions.length ? `（${dimensions.length}）` : ""}
+          </button>
           <button className="ghost-button" type="button" onClick={resetFilters} disabled={loading}>清空</button>
           <button className="sync-button" type="submit" disabled={loading}>{loading ? "查询中" : "查询"}</button>
         </div>
+        <div id="order-dimensions" hidden={!moreFilters}>
+          <label>
+            <span>国家</span>
+            <select value={country} onChange={(event) => setCountry(event.target.value)}>
+              <option value="">全部国家</option>
+              {payload?.options.countries.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+            </select>
+          </label>
+          <label>
+            <span>仓库</span>
+            <select value={warehouseId} onChange={(event) => setWarehouseId(event.target.value)}>
+              <option value="">全部仓库</option>
+              {payload?.options.warehouses.map((item) => <option key={item.warehouseId} value={item.warehouseId}>{item.warehouseName}</option>)}
+            </select>
+          </label>
+          <label>
+            <span>平台</span>
+            <select value={platform} onChange={(event) => setPlatform(event.target.value)}>
+              <option value="">全部平台</option>
+              {payload?.options.platforms.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+            </select>
+          </label>
+          <label>
+            <span>项目组</span>
+            <select value={projectGroup} onChange={(event) => setProjectGroup(event.target.value)}>
+              <option value="">全部项目组</option>
+              {payload?.options.projectGroups.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+            </select>
+          </label>
+          <label>
+            <span>店铺</span>
+            <select value={shopName} onChange={(event) => setShopName(event.target.value)}>
+              <option value="">全部店铺</option>
+              {payload?.options.shops.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+            </select>
+          </label>
+        </div>
+        {!moreFilters && dimensions.length > 0 && <small className="order-selection">筛选条件 · {dimensions.join(" / ")}</small>}
       </form>
 
-      <section className="panel order-analysis-panel">
+      <section className="metric-strip movement-metrics">
+        <Metric title="订单数" value={orderAnalysisReady ? formatNumber(counts?.orderCount || 0) : "—"} note={orderAnalysisReady ? "按订单号去重" : "正在读取近90天订单"} icon={FileText} tone="blue" />
+        <Metric title="出库件数" value={orderAnalysisReady ? formatNumber(counts?.quantity || 0) : "—"} note={orderAnalysisReady ? `${formatNumber(counts?.orderLines || 0)} 条 SKU 行` : "等待订单数据"} icon={PackageCheck} tone="green" />
+        <Metric title="项目组" value={orderAnalysisReady ? formatNumber(counts?.projectGroupCount || 0) : "—"} note={orderAnalysisReady ? `${formatNumber(counts?.shopCount || 0)} 个店铺` : "等待订单数据"} icon={ShoppingBag} tone="orange" />
+        <Metric title="SKU 数" value={orderAnalysisReady ? formatNumber(counts?.skuCount || 0) : "—"} note={orderAnalysisReady ? `${formatNumber(counts?.platformCount || 0)} 个平台` : "等待订单数据"} icon={Boxes} tone="red" />
+      </section>
+
+      {orderAnalysisReady && counts && (counts.amountsByCurrency?.length || counts.excludedLines) ? (
+        <section className="order-currencies" aria-label="订单原币金额">
+          <div><strong>订单原币金额</strong><small>按币种分别汇总 · 当前筛选范围</small></div>
+          {counts.amountsByCurrency?.map(item => <span key={item.currency}>{formatOriginalAmount(item.amount, item.currency)}</span>)}
+          {Boolean(counts.excludedLines) && <small role="status">{formatNumber(counts.excludedLines ?? 0)} 行金额或币种待核验，未计入汇总</small>}
+        </section>
+      ) : null}
+      {(counts?.unrecognizedShopRows || 0) > 0 ? (
+        <div className="notice warning">
+          当前仍有 {formatNumber(counts?.unrecognizedShopRows || 0)} 条俄罗斯订单未识别店铺。新版本已接入 YunWMS 的 platform_shop 字段，重同步俄罗斯订单后会补齐。
+        </div>
+      ) : null}
+
+
+
+      <section className="panel order-analysis-panel" id="order-reconcile" tabIndex={-1}>
         <div className="panel-heading">
           <div>
             <p className="eyebrow">Outbound Reconciliation</p>
@@ -11634,7 +11688,7 @@ function OrderAnalysisPage({
         </div>
       ) : null}
 
-      <section className="order-analysis-grid">
+      <section className="order-analysis-grid" id="order-ranks" tabIndex={-1}>
         <article className="panel order-analysis-panel order-trend-panel">
           <div className="panel-heading">
             <div>
@@ -11705,7 +11759,7 @@ function OrderAnalysisPage({
         </article>
       </section>
 
-      <section className="panel order-analysis-panel">
+      <section className="panel order-analysis-panel" id="order-products" tabIndex={-1}>
         <div className="panel-heading">
           <div>
             <p className="eyebrow">Product Ranking</p>
@@ -12012,12 +12066,19 @@ function MovementAnalysisPage({
   }
 
   return (
-    <main className="movement-page movement-analysis-page">
+    <main className="movement-page analysis-layout movement-analysis-page">
       <section className="library-hero movement-hero">
         <div>
-          <p className="eyebrow">Movement Analytics</p>
-          <h2>动销分析</h2>
-          <p>按日保存 SKU 与仓库维度的动销快照，支持历史查看、趋势对比、时区口径筛选和 CSV 导出。</p>
+          <div className="analysis-caption">
+            <h2>动销分析</h2>
+            {canCompare && <AnalysisJump target="movement-compare">库存对比</AnalysisJump>}
+            <AnalysisJump target="movement-trend">趋势图</AnalysisJump>
+            <AnalysisJump target="movement-rows">历史明细</AnalysisJump>
+          </div>
+          <details className="analysis-help">
+            <summary>统计说明</summary>
+            <span>按日保存 SKU 与仓库维度的动销快照，支持历史查看、趋势对比、时区口径筛选和 CSV 导出。</span>
+          </details>
           <div className="source-row">
             <span className={`status-pill ${snapshot ? "good" : "warning"}`}>{snapshot ? "历史快照已生成" : "暂无动销快照"}</span>
             <span>{snapshot?.capturedAt ? new Date(snapshot.capturedAt).toLocaleString("zh-CN") : "可先生成今日动销快照"}</span>
@@ -12097,7 +12158,14 @@ function MovementAnalysisPage({
         </div>
       </section>
 
-      {canCompare ? <section className="panel movement-comparison-panel">
+      <section className="metric-strip movement-metrics">
+        <Metric title="快照行" value={formatNumber(totals?.rowCount || 0)} note={`SKU ${formatNumber(totals?.skuCount || 0)} / 仓库 ${formatNumber(totals?.warehouseCount || 0)}`} icon={List} tone="blue" />
+        <Metric title="30天销量" value={formatNumber(totals?.sales30 || 0)} note={`7天 ${formatNumber(totals?.sales7 || 0)} / 90天 ${formatNumber(totals?.sales90 || 0)}`} icon={BarChart3} tone="orange" />
+        <Metric title="库存" value={formatNumber(totals?.availableQty || 0)} note={`总库存 ${formatNumber(totals?.totalQty || 0)}`} icon={Boxes} tone="green" />
+        <Metric title="风险SKU" value={formatNumber((totals?.stockout || 0) + (totals?.replenish || 0) + (totals?.slow || 0) + (totals?.stagnant || 0))} note={`缺货 ${formatNumber(totals?.stockout || 0)} / 滞销 ${formatNumber(totals?.stagnant || 0)}`} icon={AlertTriangle} tone="red" />
+      </section>
+
+      {canCompare ? <section className="panel movement-comparison-panel" id="movement-compare" tabIndex={-1}>
         <div className="panel-heading">
           <div>
             <p className="eyebrow">Period Comparison</p>
@@ -12263,14 +12331,7 @@ function MovementAnalysisPage({
         </section>
       )}
 
-      <section className="metric-strip movement-metrics">
-        <Metric title="快照行" value={formatNumber(totals?.rowCount || 0)} note={`SKU ${formatNumber(totals?.skuCount || 0)} / 仓库 ${formatNumber(totals?.warehouseCount || 0)}`} icon={List} tone="blue" />
-        <Metric title="30天销量" value={formatNumber(totals?.sales30 || 0)} note={`7天 ${formatNumber(totals?.sales7 || 0)} / 90天 ${formatNumber(totals?.sales90 || 0)}`} icon={BarChart3} tone="orange" />
-        <Metric title="库存" value={formatNumber(totals?.availableQty || 0)} note={`总库存 ${formatNumber(totals?.totalQty || 0)}`} icon={Boxes} tone="green" />
-        <Metric title="风险SKU" value={formatNumber((totals?.stockout || 0) + (totals?.replenish || 0) + (totals?.slow || 0) + (totals?.stagnant || 0))} note={`缺货 ${formatNumber(totals?.stockout || 0)} / 滞销 ${formatNumber(totals?.stagnant || 0)}`} icon={AlertTriangle} tone="red" />
-      </section>
-
-      <section className="panel movement-trend-panel">
+      <section className="panel movement-trend-panel" id="movement-trend" tabIndex={-1}>
         <div className="panel-heading">
           <div>
             <p className="eyebrow">Trend</p>
@@ -12297,7 +12358,7 @@ function MovementAnalysisPage({
         </div>
       </section>
 
-      <section className="panel movement-table-panel">
+      <section className="panel movement-table-panel" id="movement-rows" tabIndex={-1}>
         <div className="panel-heading">
           <div>
             <p className="eyebrow">Daily Snapshot Rows</p>
