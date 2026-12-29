@@ -16,12 +16,29 @@ with sync_playwright() as pw:
         page.locator(".lp-banner").wait_for()
         page.wait_for_function("!document.querySelector('.lp [aria-label=刷新待办]:disabled')")
         page.wait_for_timeout(350)
+        for label in ("更新日志", "意见反馈"):
+            assert page.locator(f'.topbar-actions button[aria-label="{label}"]').count()==1,(role,label)
         page.screenshot(path="lp-"+role+".png")
         print(role,page.locator(".lp-layout").inner_text()[:100],flush=True)
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+2")
         assert "读取失败" not in page.locator(".lp").inner_text()
         expected_forms = {"admin":2,"direct":2,"onlyAfter":1,"onlyTicket":1}.get(role,0)
         assert page.locator(".lp-forms a").count()==expected_forms
+        if role in ["admin","direct","distributor","sales"]:
+            assert page.locator(".search-box:visible, .lp form:visible").count()==1
+        if role=="admin":
+            section=page.locator(".sidebar-nav-section").filter(has_text="库存与仓库")
+            section.locator(".nav-section-toggle").click()
+            assert section.get_by_text("库存风险",exact=True).is_visible()
+            assert not section.get_by_text("库存快照",exact=True).is_visible()
+            section.locator(".lp-more").click()
+            section.get_by_text("库存快照",exact=True).wait_for()
+            section.locator(".lp-more").click()
+            page.locator("#lp-tasks summary").click()
+            page.locator("#lp-tasks .lp-task").first.wait_for()
+            page.get_by_label("角色推荐").select_option("商品")
+            page.locator(".lp-grid a[href='#product-launch']").wait_for()
+            page.get_by_label("角色推荐").select_option("管理")
         if role in ["onlyAfter","onlyTicket","direct"]:
             for title,selector in [("提交售后单",".after-sales-form-flow"),("提交仓库工单",".wt-form-grid")]:
                 if (title=="提交售后单" and role=="onlyTicket") or (title=="提交仓库工单" and role=="onlyAfter"):
@@ -53,6 +70,16 @@ with sync_playwright() as pw:
         if width<600: page.locator(".lp-trigger").click()
         else: page.keyboard.press("Control+k")
         field=page.get_by_label("功能关键词")
+        if role=="admin":
+            assert page.locator(".lp-list > div").count()==8
+            page.locator(".lp-result-title button").click()
+            assert page.locator(".lp-list > div").count()>8
+            for key,title in [("动销监控","库存风险"),("店铺 关联","店铺管理"),("提交 仓库","提交仓库工单"),("ｍｃｐ","MCP 与 API"),("库存快照","库存快照")]:
+                field.fill(key)
+                assert title in page.locator(".lp-list > div").first.inner_text(),key
+        if role in ["onlyAfter","onlyTicket"]:
+            field.fill("提交")
+            assert page.locator(".lp-list > div").count()==1
         field.fill("日报")
         if role in ["sales","admin"]:
             page.locator(".lp-list").get_by_text("店铺日报",exact=False).wait_for()
@@ -68,6 +95,8 @@ with sync_playwright() as pw:
             page.locator(".pt-counts").wait_for()
             page.locator(".lp-home-link").click()
             page.locator(".lp .marked").first.wait_for()
+            assert page.locator(".lp a:not(#lp-tasks a)[href='#users?tab=partners']").count()==1
+            assert page.locator(".lp-grid a").first.get_attribute("href")=="#users?tab=partners"
         if role=="warehouse":
             field.fill("收货")
             assert "物流与收货" in page.locator(".lp-list").inner_text()

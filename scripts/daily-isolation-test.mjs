@@ -199,6 +199,8 @@ try {
       name: key === north ? "North" : "South",
       order: key === north ? "ORDER-0" : "ORDER-1",
       incomplete: full.rows[0].dataStatus === "incomplete",
+      dailyValues: Object.fromEntries(["reviewCostCny", "productCostCny", "operationFeeCny", "platformFeeCny", "profitCny", "profitMargin"].map(k => [k, full.rows[0][k] ?? null])),
+      orderValues: { productCostCny: drill.orders[0].productCostCny ?? null, packagingFeeCny: drill.orders[0].packagingFeeCny ?? null },
       cost,
       profit,
     });
@@ -246,7 +248,7 @@ try {
   }
   assert.equal(versions.size, 5);
   if (process.argv.includes("--csv")) {
-    const browser = spawn("python3", ["scripts/daily-isolation-csv.py"], {
+    const browser = spawn(process.platform === "win32" ? "python" : "python3", ["scripts/daily-isolation-csv.py"], {
       stdio: ["pipe", "inherit", "inherit"],
     });
     const done = new Promise((res, rej) => {

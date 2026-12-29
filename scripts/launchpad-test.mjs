@@ -51,7 +51,19 @@ try {
   assert.deepEqual((await call(tokens.warehouse, counts + "requests?mode=workbench-counts")).items, []);
   assert.equal((await call(tokens.warehouse, "/api/after-sales?mode=workbench-counts")).tickets, undefined);
   await call(tokens.distributor, counts + "shipments?mode=workbench-counts", "GET", undefined, 403);
-  const ui = spawnSync(process.platform === "win32" ? "python" : "python3", ["scripts/launchpad-ui.py"], {
+  const suite = ["catalog", "logistics", "supply", "analysis", "reports"].find(name => process.argv.includes("--" + name));
+  const script = suite === "reports" ? "report" : suite || "launchpad";
+  if (suite === "logistics") {
+    tokens.costReader = (await account("costreader", ["stockup_cost_report_view"])).token;
+    for (const path of ["reports/monthly-cost?month=2026-12", "reports/monthly-cost-periods?lifecycle=active"]) {
+      await call(tokens.costReader, counts + path);
+      for (const name of ["sales", "warehouse", "distributor"]) await call(tokens[name], counts + path, "GET", undefined, 403);
+    }
+    for (const action of ["archive", "activate", "delete", "restore"]) {
+      await call(tokens.costReader, counts + "reports/monthly-cost-periods/2026-12/" + action, "POST", {}, 403);
+    }
+  }
+  const ui = spawnSync(process.platform === "win32" ? "python" : "python3", [`scripts/${script}-ui.py`], {
     input: JSON.stringify({ baseUrl, tokens, password }),
     stdio: ["pipe", "inherit", "inherit"],
   });

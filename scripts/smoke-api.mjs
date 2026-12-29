@@ -511,6 +511,12 @@ async function main() {
   if (listedAfterSalesDrafts.drafts?.length !== 1 || listedAfterSalesDrafts.drafts[0].secondaryReason !== "仓库发错货，客户差评不退货") {
     throw new Error("After-sales draft list did not preserve the selected resolution.");
   }
+  // Submitted tickets require a photo. Keep the video-only draft to cover the separate draft rules.
+  const evidencePhoto = await expectJson("/api/after-sales/uploads", {
+    method: "POST",
+    headers: { ...authHeaders, "Content-Type": "application/json" },
+    body: JSON.stringify({ kind: "evidence", fileName: "test.png", dataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" }),
+  });
   const afterSales = await expectJson("/api/after-sales", {
     method: "POST",
     headers: { ...authHeaders, "Content-Type": "application/json" },
@@ -526,7 +532,7 @@ async function main() {
       secondaryReason: "补发且留错品",
       secondaryReasonCode: "reship_keep_wrong_item",
       needsReissue: true,
-      evidenceIds: [evidenceVideoUpload.upload.id],
+      evidenceIds: [evidencePhoto.upload.id, evidenceVideoUpload.upload.id],
       operatorRemark: "smoke",
       additionalLiabilityCny: 0,
       customerRecoveryCny: 0,
@@ -538,6 +544,9 @@ async function main() {
   }
   if (!afterSales.ticket?.evidence?.some((item) => item.id === evidenceVideoUpload.upload.id && item.mimeType === "video/mp4")) {
     throw new Error("After-sales evidence video was not linked to the created ticket.");
+  }
+  if (!afterSales.ticket.evidence.some((item) => item.id === evidencePhoto.upload.id && item.mimeType === "image/png")) {
+    throw new Error("Required after-sales evidence photo was not linked to the created ticket.");
   }
   const draftsAfterSubmit = await expectJson("/api/after-sales/drafts", { headers: authHeaders });
   if (draftsAfterSubmit.drafts?.length) throw new Error("Submitted after-sales draft was not removed from the draft box.");
