@@ -2635,6 +2635,51 @@ export type PerformanceContributionRow = {
   date?: string;
 };
 
+export type ObservationGrade = "A"|"B"|"C"|"D";
+export type ShopObservation = {
+  mode:"observe"; version:string; at:number;
+  daily:{date:string; samples:number; resolved:number; conflicts:number}[];
+  items:{title:string; key:string; source:string; grade:ObservationGrade; risk:number; count:number;
+    first?:number; last?:number; reasons:string[]; evidence:{name:string;points:number}[]}[];
+};
+export const readShopObservation=(signal:AbortSignal)=>requestJson<ShopObservation>("/api/shop-observation",{signal});
+
+export type RepairAction = "confirm" | "undo" | "restore";
+export type RepairTarget = { id:string; kind:"erp"|"purple"|"rename"|"history"; subject:string; target:string; key:string };
+export type RepairList = {
+  proposals: (RepairTarget & { scope:string; level:"高"|"中"|"线索"; reasons:string[] })[];
+  history: (RepairTarget & { batch:string; action:RepairAction; next?:"undo"|"restore"; actor:string; at:string })[];
+};
+export const applyRepairs = (action:RepairAction, ids:string[]) =>
+  requestJson<{count:number}>("/api/shop-repairs",{method:"POST",body:JSON.stringify({action,ids})});
+
+export type ShopIssue = {
+  env?: string;
+  id: string; version: string; type: "missing" | "duplicate" | "stale" | "migration";
+  title: string; reason: string; details: string[]; keys: string[];
+  review?: {done: boolean; actor: string; at: string; note: string};
+};
+export type ShopReview = {action: "review" | "reopen"; note: string; items: {id: string; version: string}[]};
+export type ShopTask={id:string;title:string;key:string;issues:ShopIssue[];suggestions:RepairList["proposals"]};
+export function shopGovernance(offset: number, q: string, signal?: AbortSignal, command?: ShopReview,workspace="tasks") {
+  return requestJson<{tasks?:ShopTask[]; reversible?:RepairList["history"]; events: {id: string; at: string; actor: string; action: string;
+    subject: string; before: string; after: string; note: string}[]; total: number}>(
+    "/api/shop-governance?" + new URLSearchParams({offset: String(offset), q, workspace}),
+    {signal, ...(command && {method: "POST", body: JSON.stringify(command)})});
+}
+
+export type ShopIdentity = {
+  id: string; code: string; key: string; name: string; names: string[]; sources: string[];
+  project: string; owner: string; country: string; platform: string;
+  status: "history" | "restricted" | "manual" | "auto" | "pending" | "excluded" | "stale";
+  erpId?: string; erpName?: string; manualId?: string;
+  collector?: {count: number; verifiedAt: string; platformId: boolean};
+};
+
+export function fetchShopIdentities(signal: AbortSignal) {
+  return requestJson<{rows: ShopIdentity[]; showHistory: boolean; external: boolean}>("/api/shop-identities", {signal});
+}
+
 export type ShopDirectoryProfile = {
   key: string;
   rawName: string;
@@ -9023,3 +9068,14 @@ export const homeCounts = {
   requests: () => requestJson<{ counts: { exceptions: number; pendingAcceptance: number } }>("/api/stockup/collaboration/requests?mode=workbench-counts"),
   afterSales: () => requestJson<{ summary: { pendingWarehouse: number } }>("/api/after-sales?mode=workbench-counts"),
 };
+
+export type SimulationPolicy={site:string;group:string;scenario:string;percent:number;limit:number;allow:string;exclude:string};
+export type ShopSimulation={
+ mode:"simulation";revision:number;canManage:boolean;paused:boolean;policy:SimulationPolicy;
+ baseline:number;total:number;used:number;observed:number;blocked:number;pending:number;invalid:number;
+ stops:{level:string;target:string;reason:string}[];
+ rows:{id:string;title:string;key:string;storeId:string;site:string;group:string;scenario:string;last:number;count:number;version:string;bucket:number;reason:string;ready:boolean;eligible:boolean}[];
+ runs:{ref:string;at:number;title?:string;failed?:boolean;rolled:boolean;before?:{store:string;node:string};after?:{key:string};version?:string}[];
+ audit:{rev:number;at:number;actor:string;message:string}[];
+};
+export const shopSimulation=(command?:Record<string,unknown>,signal?:AbortSignal)=>requestJson<ShopSimulation>("/api/shop-simulation",command?{method:"POST",body:JSON.stringify(command),signal}:{signal});

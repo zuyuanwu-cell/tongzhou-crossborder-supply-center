@@ -51,6 +51,7 @@ const aliases: Record<string, string> = {
   "#quick-nav": "外链 导航 网址",
   "#products": "商品 SKU 货号",
   "#warehouses": "WMS 仓库授权",
+  "#shop-center": "店铺中心 关联治理 身份核验 智能关联 安全控制中心 待处理 操作记录",
   "#shop-management": "店铺归属 项目组 店铺分配 店铺关联 店铺绑定 新店 店铺改名 紫鸟 妙手 店铺匹配",
   "#shop-daily": "销售日报 昨日销售 日报",
   "#users?tab=partners": "分销商 合作方 到期 冻结 仓库账号",

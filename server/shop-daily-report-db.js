@@ -216,6 +216,25 @@ export async function initShopDailyReportStore(dbPath) {
       setMeta("shopeeIdFeeRuleInitialized", "1");
     });
     persist();
+    }
+
+  // 仅对照旧 Key 和名称，不读取金额、成本或订单号。
+  let identityCache;
+  function listIdentityKeys() {
+    if (identityCache?.revision !== revision) {
+      const rows = all(db, `
+        SELECT shop_key AS key, shop_name AS name, country, platform, '日报' AS source, MAX(metric_date) AS latest
+        FROM shop_daily_metrics GROUP BY shop_key, shop_name, country, platform
+        UNION ALL
+        SELECT shop_key, shop_name, country, platform, '分渠道日报', MAX(metric_date)
+        FROM shop_daily_channel_metrics GROUP BY shop_key, shop_name, country, platform
+        UNION ALL
+        SELECT shop_key, shop_name, '', '', '测评订单', MAX(order_date)
+        FROM shop_review_orders GROUP BY shop_key, shop_name
+        ORDER BY latest DESC, key, name`);
+      identityCache = { revision, rows };
+    }
+    return identityCache.rows;
   }
 
   function listMetrics({ dateFrom = "", dateTo = "" } = {}) {
@@ -573,6 +592,7 @@ export async function initShopDailyReportStore(dbPath) {
     get revision() { return revision; },
     getFeeRules,
     setFeeRules,
+    listIdentityKeys,
     listMetrics,
     tikTokPins,
     tikTokAssignments: () => JSON.parse(getMeta("tiktokCollectorAssignmentsV1") || '{"owners":{},"history":[]}'),

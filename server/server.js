@@ -144,6 +144,13 @@ import { loadShopeeBindings } from "./shopee-bindings.js";
 import { createTikTokRouting } from "./tiktok-routing.js";
 import { createCollectorHandover } from "./collector-handover.js";
 import { createWalletStore, walletPermissions, walletPlan, walletRequest, validateSample } from "./shopee-wallet.js";
+import { createShopLinks, matchesUploadScope } from "./shop-links.js";
+import { shopInbox } from "./shop-inbox.js";
+import { createShopSafety } from "./shop-safety.js";
+import { createShopObserver } from "./shop-observation.js";
+import { repairPlan } from "./shop-repair.js";
+import { createShopGovernance } from "./shop-governance.js";
+import { createShopRegistry } from "./shop-identity.js";
 import { initShopDailyReportStore } from "./shop-daily-report-db.js";
 import { projectShopDailyRow, projectShopDailyTikTok, projectShopReviewOrder, shopDailyPermissions } from "./shop-daily-access.js";
 import { createShopDailyIngestIdempotency } from "./shop-daily-ingest-idempotency.js";
@@ -425,7 +432,9 @@ let cachedOrdersSync = loadJsonCache(orderCachePath) || { syncedAt: "", orders: 
 const arrayContentVersionCache = new WeakMap();
 let lastSavedOrderContentVersion = "";
 let cachedOrderSyncJobs = loadJsonCache(orderSyncJobsCachePath) || { updatedAt: "", jobs: [] };
-let cachedOrderAnalysisSettings = normalizeOrderAnalysisSettings(loadJsonCache(orderAnalysisSettingsPath));
+let shopSettingsSnapshot = loadJsonCache(orderAnalysisSettingsPath);
+let shopRepairs = shopSettingsSnapshot?.shopRepairs || {};
+let cachedOrderAnalysisSettings = normalizeOrderAnalysisSettings(shopSettingsSnapshot);
 const shopRegister = loadJsonCache(resolve(cacheDir,"shop-register.json"));
 let committedShopSettings = cachedOrderAnalysisSettings;
 let cachedOverseasInventoryReconciliation = loadJsonCache(overseasInventoryReconciliationCachePath) || { updatedAt: "", orders: [], warehouseStates: {}, claims: {} };
@@ -496,6 +505,11 @@ const inventoryLedgerStore = await initInventoryLedgerStore(inventoryLedgerDbPat
 const monthlyValuationStore = await initMonthlyValuationStore(resolve(cacheDir, "monthly-inventory-value.sqlite"));
 const monthlyValuationReport = createMonthlyValuationReport(monthlyValuationStore);
 const performanceAnalyticsStore = await initPerformanceAnalyticsStore(performanceAnalyticsDbPath);
+const shopLinks = createShopLinks(resolve(cacheDir, "shop-collector-links.json"));
+const shopGovernance = createShopGovernance(resolve(cacheDir, "shop-governance.json"));
+const shopSafety = createShopSafety(resolve(cacheDir, "shop-simulation.sqlite"));
+const shopObserver = createShopObserver(resolve(cacheDir, "shop-observation.json"));
+const shopRegistry = createShopRegistry(resolve(cacheDir, "shop-identities.json"));
 const shopDailyReportStore = await initShopDailyReportStore(shopDailyReportDbPath);
 const tikTokReviews = createTikTokReviewStore(storageUrl("daily", shopDailyReportDbPath));
 const tikTokRouting = createTikTokRouting({
@@ -1406,6 +1420,36 @@ function normalizeOrderAnalysisSettings(input = {}) {
   return normalizeShopDirectorySettings(input);
 }
 
+// Keep the private journal out of business API responses. Publish one complete snapshot per batch.
+function persistShopSettings(settings, repairs, changes = null) {
+  let snapshot = settings;
+  if (changes) {
+    const raw = loadJsonCache(orderAnalysisSettingsPath);
+    if ((existsSync(orderAnalysisSettingsPath) && !raw) || JSON.stringify(raw) !== JSON.stringify(shopSettingsSnapshot)) {
+      throw Object.assign(new Error("店铺设置文件已变化，本批未保存。请重新核对。"), { statusCode: 409 });
+    }
+    const bindings = { ...raw?.shopMiaoshouBindings };
+    for (const change of changes) {
+      if (change.kind !== "erp") continue;
+      if (change.action === "undo") delete bindings[change.key];
+      else bindings[change.key] = change.value;
+    }
+    snapshot = { ...raw, updatedAt: settings.updatedAt, shopMiaoshouBindings: bindings };
+  }
+  const payload = { ...snapshot, ...(Object.keys(repairs).length && { shopRepairs: repairs }) };
+  const temp = orderAnalysisSettingsPath + "." + randomBytes(8).toString("hex") + ".tmp";
+  mkdirSync(cacheDir, { recursive: true });
+  try {
+    writeFileSync(temp, JSON.stringify(payload, null, 2), { mode: 0o600, flag: "wx" });
+    renameSync(temp, orderAnalysisSettingsPath);
+  } catch (error) {
+    rmSync(temp, { force: true });
+    throw error;
+  }
+  shopSettingsSnapshot = JSON.parse(JSON.stringify(payload));
+  committedShopSettings = cachedOrderAnalysisSettings = settings;
+  shopRepairs = repairs;
+}
 function saveOrderAnalysisSettings(settings = cachedOrderAnalysisSettings, actor = "") {
   const next = normalizeOrderAnalysisSettings({ ...settings, updatedAt: new Date(Math.max(Date.now(),(Date.parse(committedShopSettings.updatedAt)||0)+1)).toISOString() });
   let original;
@@ -1413,17 +1457,12 @@ function saveOrderAnalysisSettings(settings = cachedOrderAnalysisSettings, actor
     original ||= shopDirectoryForOrders(cachedOrdersSync.orders || []).byKey;
     return original.get(key)?.inferredProjectGroup;
   }, actor);
-  mkdirSync(cacheDir, { recursive: true });
-  const temporaryPath = orderAnalysisSettingsPath + "." + randomBytes(8).toString("hex") + ".tmp";
   try {
-    writeFileSync(temporaryPath, JSON.stringify(next, null, 2), { encoding: "utf8", mode: 0o600, flag: "wx" });
-    renameSync(temporaryPath, orderAnalysisSettingsPath);
+    persistShopSettings(next, shopRepairs);
   } catch (error) {
     cachedOrderAnalysisSettings = committedShopSettings;
-    rmSync(temporaryPath, { force: true });
     throw error;
   }
-  committedShopSettings = cachedOrderAnalysisSettings = next;
   clearPerformanceAnalyticsResponseCache();
 }
 
@@ -7315,14 +7354,14 @@ function shopDailyActor(auth) {
   return auth?.user?.displayName || auth?.user?.username || auth?.user?.id || "";
 }
 
-async function prepareDailyScope(auth) {
+async function prepareDailyScope(auth, waitForFresh = false) {
   const user = auth?.user || directAuth.user;
   const scopes = normalizeDataScopes(user.dataScopes);
   const exchangeRates = performanceAnalyticsStore.listExchangeRates();
   const performanceSettings = performanceAnalyticsStore.getPerformanceSettings();
   const packagingFeeRules = normalizePackagingFeeRules(performanceSettings.packagingFeeRules);
   const miaoshouShopState = miaoshouAutomation.publicPayload({ taskLimit: 1, eventLimit: 1 });
-  const materialization = await performanceMaterialization(exchangeRates, packagingFeeRules, miaoshouShopState, performanceSettings);
+  const materialization = await performanceMaterialization(exchangeRates, packagingFeeRules, miaoshouShopState, performanceSettings, { waitForFresh });
   const canManageAll = hasPermission(auth, "performance_manage");
   const shopScope = resolveAccountShopScope({ user, directory: materialization.shopDirectory, canManageAll });
   const scopesWithShops = {
@@ -7644,7 +7683,9 @@ async function calculateDailySnapshot(params, auth, t, permissions, range, prepa
 
 
 async function importShopDailyMetrics({ rows = [], source = "import", dryRun = false, auth = directAuth, errors: parseErrors = [], skipped = 0, columns = [], preserveAdRebate = false, pinIdentities, collectorInput } = {}) {
-  const context = await shopDailyContext(auth, { scopeOnly: true });
+  const collectorNode = collectorInput?.node;
+  const collectorProofs = collectorNode && collectorInput.raw.some(r => r?.shopProbe) ? collectorInput.raw : null;
+  const context = await shopDailyContext(auth, { scopeOnly: true }, collectorProofs ? await prepareDailyScope(auth, true) : undefined);
   if (pinIdentities) {
     const directory = new Map(context.shops.map(shop => [shop.key, shop]));
     for (const row of rows) {
@@ -7698,8 +7739,44 @@ async function importShopDailyMetrics({ rows = [], source = "import", dryRun = f
       visibleRows.some(row => shopeeBindings.byKey.has(row.shopKey))) {
     throw Object.assign(Error("该店已交由主电脑采集，整批未写入。"), { code: "STORE_MAPPING_REQUIRED" });
   }
+  const links = new Map(), uploads = new Map();
+  if (collectorProofs) {
+    const erp = miaoshouAutomation.publicPayload({ taskLimit: 1, eventLimit: 1 }).shops || [];
+    const seen = new Map();
+    const answers = new Map();
+    for (const row of visibleRows) {
+      for (const line of row.lines || []) {
+        const input = collectorProofs[line - 1];
+        const probe = input?.shopProbe;
+        if (!probe) continue;
+        const signature = JSON.stringify(probe);
+        if (!answers.has(signature)) answers.set(signature, shopLinks.resolve(probe, context.shops, erp, shopRepairs));
+        const { link, provisional } = answers.get(signature);
+        if (!link || !matchesUploadScope(link, input) || link.key !== row.shopKey || input.shopKey !== row.shopKey ||
+            probe.storeId !== input.evidence?.storeId || probe.site !== input.evidence?.site) {
+          throw Object.assign(new Error("采集店铺身份已变化，已停止写入，请重新核对店铺。"), { statusCode: 409, code: "STORE_MAPPING_REQUIRED" });
+        }
+        for (const [kind, id, value] of [["store", link.storeId, link.key], ["page", link.pageId, link.key],
+          ["key", link.key, link.pageId], ["erp", link.erpId, link.key]]) {
+          if (!id) continue;
+          const token = JSON.stringify([link.scope, kind, id]);
+          if (seen.has(token) && seen.get(token) !== value) throw Object.assign(new Error("同批采集身份冲突，已停止写入。"), { statusCode: 409, code: "STORE_MAPPING_REQUIRED" });
+          seen.set(token, value);
+        }
+        uploads.set(signature, link);
+        if (!provisional) links.set(signature, link);
+      }
+    }
+  }
   pinIdentities?.();
   const result = shopDailyReportStore.upsertMetrics(visibleRows, { source, updatedBy: shopDailyActor(auth) || source, preserveAdRebate, tikTokProofs });
+  if (result.written && uploads.size) {
+    try {
+      if (links.size) shopLinks.remember([...links.values()]);
+      if (collectorNode) shopGovernance.upload(collectorNode, [...uploads.values()]);
+    }
+    catch { console.error("[shop-links] 日报已写入，采集身份对照保存失败"); }
+  }
   // resolved：每行最终写入的店铺（采集证据按它归档）；调用方用完后不返回给客户端。
   return { ...preview, written: result.written, resolved: visibleRows.map((row) => ({ shopKey: row.shopKey, shopName: row.shopName, date: row.date, lines: row.lines || [] })) };
 }
@@ -16276,6 +16353,111 @@ async function handleRequest(req, res) {
       return;
     }
 
+    const simulating = url.pathname === "/api/shop-simulation";
+    const observingShops = simulating || url.pathname === "/api/shop-observation";
+    if (observingShops || url.pathname === "/api/shop-governance" || url.pathname === "/api/shop-repairs") {
+      if (observingShops && !simulating && req.method !== "GET") return sendJson(res, 405, { ok: false, message: "仅支持模拟查询。" });
+      res.setHeader("Cache-Control", "no-store");
+      if (!["GET", "POST"].includes(req.method)) return sendJson(res, 405, { ok: false });
+      const allowed = auth => auth.user && !auth.user.externalOrg && hasPermission(auth, "performance_analysis") && hasPermission(auth, "performance_manage")
+        && shopDailyPermissions(auth).view && !Object.values(normalizeDataScopes(auth.user.dataScopes)).some(list => list.length);
+      const denied = () => sendJson(res, 403, { ok: false, message: "需要全范围的内部经营管理与日报查看权限。" });
+      const initial = getAuth(req);
+      if (!allowed(initial)) return denied();
+      const command = req.method === "POST" ? await parseRequestBody(req, 65536) : undefined;
+      const settingsAtStart = cachedOrderAnalysisSettings;
+      const { scopesWithShops, materialization } = await prepareDailyScope(initial, true);
+      const auth = getAuth(req);
+      if (!allowed(auth) || initial.user.id !== auth.user.id || scopesWithShops.shopScopeApplied) return denied();
+      if (settingsAtStart !== cachedOrderAnalysisSettings) return sendJson(res, 409, { ok: false, message: "店铺设置已变化，请刷新。" });
+      const registry = observingShops ? createShopRegistry(resolve(cacheDir, "shop-identities.json"), { persist: false }) : shopRegistry;
+      const { rows } = registry({ shops: materialization.shopDirectory.shops,
+        history: shopDailyReportStore.listIdentityKeys(), settings: cachedOrderAnalysisSettings });
+      const nodes = collectorCenter.listNodes().map(n => collectorCenter.getNode(n.id));
+      const erp = miaoshouAutomation.publicPayload({ taskLimit: 1, eventLimit: 1 }).shops || [];
+      const invalidErp = new Set(erp.filter(s => s.connectionStatus === "invalid").map(s => String(s.shopId)));
+      const actor = auth.user.displayName || auth.user.username;
+      if (observingShops) {
+        const observationInput = {
+          rows, shops: materialization.shopDirectory.shops, nodes, erp, links: shopLinks.evidence(),
+          settings: cachedOrderAnalysisSettings, journal: shopRepairs,
+        };
+        if (simulating) {
+          const canManage = auth.role === "admin";
+          if (req.method === "POST" && !canManage) return denied();
+          if (req.method === "POST" && !command?.action) return sendJson(res, 400, {ok:false, message:"请选择模拟操作。"});
+          const result = shopSafety(shopObserver, observationInput, command, actor);
+          return sendJson(res, 200, {...result, canManage});
+        }
+        return sendJson(res, 200, shopObserver.report(observationInput));
+      }
+      if (url.pathname === "/api/shop-repairs") {
+        const plan = repairPlan({ rows, erp, nodes, links: shopLinks.evidence(), settings: cachedOrderAnalysisSettings, journal: shopRepairs });
+        if (req.method === "GET") return sendJson(res, 200, { ok: true, proposals: plan.proposals, history: plan.history });
+        const { settings, journal, changes } = plan.apply(command, actor);
+        persistShopSettings(settings, journal, changes);
+        refreshPerformanceAnalyticsShopDirectoryCache(shopDirectoryForOrders(cachedOrdersSync.orders || []));
+        clearPerformanceAnalyticsResponseCache();
+        void warmPerformanceAnalyticsMaterialization();
+        appendActionLog(auth, "店铺智能关联", "shop_repair", command.action, { batch: changes[0].batch, count: changes.length });
+        return sendJson(res, 200, { ok: true, count: changes.length });
+      }
+      const { issues, events } = shopGovernance.view({ rows, nodes, invalidErp }, command, actor);
+      if (command) appendActionLog(auth, "店铺关联核对", "shop_governance", command.action, { count: command.items.length });
+      const q = (url.searchParams.get("q") || "").trim().slice(0, 120).toLowerCase();
+      const workspace = url.searchParams.get("workspace");
+      let reversible;
+      if (!command && (workspace === "tasks" || workspace === "history")) {
+        const plan = repairPlan({ rows, erp, nodes, links: shopLinks.evidence(), settings: cachedOrderAnalysisSettings, journal: shopRepairs });
+        if (workspace === "tasks") return sendJson(res, 200, {ok:true, tasks:shopInbox(rows, issues, plan.proposals),events:[],total:0});
+        reversible = plan.history.filter(item => item.next);
+      }
+      const repairLog = (shopRepairs.events || []).map(({ id, at, actor, action, subject, target, key }) => ({
+        id, at, actor, subject: subject + " · " + key, action: { confirm: "确认关联", undo: "撤销关联", restore: "恢复关联" }[action],
+        before: action === "undo" ? target : "未设置", after: action === "undo" ? "未设置" : target, note: "",
+      }));
+      const allEvents = [...events, ...repairLog].sort((a, b) => b.at.localeCompare(a.at));
+      const filtered = q ? allEvents.filter(e => Object.values(e).join(" ").toLowerCase().includes(q)) : allEvents;
+      const offset = Math.max(0, Number.parseInt(url.searchParams.get("offset"), 10) || 0);
+      return sendJson(res, 200, { ok: true, issues: reversible ? undefined : issues, reversible, events: filtered.slice(offset, offset + 20), total: filtered.length });
+    }
+
+    if (url.pathname === "/api/shop-identities") {
+      res.setHeader("Cache-Control", "no-store");
+      if (req.method !== "GET") return sendJson(res, 405, { ok: false, message: "店铺档案仅供查询。" });
+      const auth = getAuth(req);
+      if (!hasPermission(auth, "performance_analysis")) return sendJson(res, 403, { ok: false, message: "无店铺查看权限。" });
+      const accessAtStart = derivedResponseKey("shop-identities", auth);
+      const { scopesWithShops: scopes, materialization } = await prepareDailyScope(auth, true);
+      const directory = materialization.shopDirectory;
+      let visible = publicShopDirectory(directory, auth).shops;
+      const restricted = scopes.skus.length || scopes.countries.length || scopes.warehouseIds.length;
+      if (restricted) {
+        const result = await performanceAnalyticsQueryService.query({
+          dataVersion: materialization.dataVersion, scopes, queryType: "shop-identities",
+          materializedFacts: Array.isArray(materialization.facts) ? materialization.facts : undefined,
+          cachePath: Array.isArray(materialization.facts) ? "" : performanceMaterializationCachePath,
+          partitionDir: !Array.isArray(materialization.facts) && materialization.partitioned ? (materialization.partitionDir || performancePartitionDir) : "",
+        });
+        if (result.dataVersion !== materialization.dataVersion || !Array.isArray(result.visibleShopKeys)) {
+          return sendJson(res, 409, { ok: false, message: "店铺范围已变化，请刷新。" });
+        }
+        const allowed = new Set(result.visibleShopKeys);
+        visible = visible.filter(shop => allowed.has(shop.key));
+      }
+      const current = getAuth(req);
+      if (!current?.user || current.user.id !== auth.user?.id || !hasPermission(current, "performance_analysis")
+          || accessAtStart !== derivedResponseKey("shop-identities", current)) {
+        return sendJson(res, 403, { ok: false, message: "店铺访问权限已变化，请重新查询。" });
+      }
+      const external = Boolean(auth.user?.externalOrg);
+      const history = !external && !restricted && !scopes.shopScopeApplied && hasPermission(auth, "performance_manage")
+        && shopDailyPermissions(auth).view ? shopDailyReportStore.listIdentityKeys() : null;
+      const archive = shopRegistry({ shops: visible, history, external, settings: history ? cachedOrderAnalysisSettings : {} });
+      if (history) for (const row of archive.rows) row.collector = shopLinks.summary(row.key);
+      return sendJson(res, 200, archive);
+    }
+
     if (url.pathname === "/api/shop-daily-report" && req.method === "GET") {
       const auth = getAuth(req);
       if (!shopDailyPermissions(auth).view) {
@@ -16453,6 +16635,20 @@ async function handleRequest(req, res) {
             sendJson(res,error.walletStatus || 503,{ok:false,message:error.walletStatus?error.message:"余额记录暂未保存"});
           }
           return;
+        }
+        if (url.pathname === "/api/collector/agent/resolve-shop" && req.method === "POST") {
+          const probe = await parseRequestBody(req, 8192);
+          const { materialization } = await prepareDailyScope(directAuth, true);
+          if (!collectorNodeFromRequest(req)) return sendJson(res, 401, { ok: false, message: "节点已停用" });
+          const erp = miaoshouAutomation.publicPayload({ taskLimit: 1, eventLimit: 1 }).shops || [];
+          const result = shopLinks.resolve(probe, materialization.shopDirectory.shops, erp, shopRepairs);
+          const { reason, shopKey, shopName } = result;
+          try {
+            shopObserver.capture(node.id, probe, result, materialization.shopDirectory.shops, erp);
+          } catch {
+            console.error("[shop-observation] 模拟样本记录失败，保留原核验结果");
+          }
+          return sendJson(res, 200, { ok: true, reason, shopKey, shopName });
         }
         if (url.pathname === "/api/collector/agent/heartbeat" && req.method === "POST") {
           const body = await parseRequestBody(req, 512 * 1024);
@@ -17616,10 +17812,18 @@ async function handleRequest(req, res) {
       }
       cachedOrderAnalysisSettings = normalizeOrderAnalysisSettings(cachedOrderAnalysisSettings);
       const bindings = { ...(cachedOrderAnalysisSettings.shopMiaoshouBindings || {}) };
+      const describe = entry => entry ? entry.miaoshouShopId || "明确不关联" : "自动匹配";
+      const before = describe(bindings[shopKey]);
       if (clear) delete bindings[shopKey];
       else bindings[shopKey] = { miaoshouShopId, updatedAt: new Date().toISOString(), updatedBy: auth.user?.displayName || auth.user?.username || "管理员" };
-      cachedOrderAnalysisSettings = { ...cachedOrderAnalysisSettings, shopMiaoshouBindings: bindings };
-      saveOrderAnalysisSettings();
+      const managed = { ...shopRepairs.managed };
+      delete managed[shopKey];
+      const manual = { ...shopRepairs.manual, [shopKey]: randomBytes(12).toString("hex") };
+      persistShopSettings({ ...cachedOrderAnalysisSettings, updatedAt: new Date().toISOString(), shopMiaoshouBindings: bindings },
+        { ...shopRepairs, manual, managed });
+      try {
+        shopGovernance.record(auth.user.displayName || auth.user.username, "妙手绑定变更", shopKey, before, describe(bindings[shopKey]));
+      } catch { console.error("[shop-governance] 妙手绑定已保存，治理记录写入失败"); }
       appendActionLog(auth, clear ? "恢复店铺妙手自动匹配" : miaoshouShopId ? "绑定店铺妙手 ID" : "设置店铺不关联妙手", "shop_directory", shopKey, { miaoshouShopId });
       const updatedDirectory = shopDirectoryForOrders(cachedOrdersSync.orders || []);
       clearPerformanceAnalyticsResponseCache();

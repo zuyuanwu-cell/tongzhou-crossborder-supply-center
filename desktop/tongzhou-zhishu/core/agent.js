@@ -114,6 +114,7 @@ class NodeAgent {
         shopName: target.shopName || "",
         shopKey: target.shopKey || "",
         matched: (!this.managed || store.targets.length === 1) && (!target.auto || Boolean(target.matched)),
+        recovered: Boolean(target.recovered),
         lastStatus: store.last?.status || "",
         lastMessage: store.last?.message || "",
         failureCategory: store.last?.failureCategory || "",
@@ -175,8 +176,10 @@ class NodeAgent {
     if (!this.enabled()) return null;
     const client = this.clientFactory();
     let response;
+    let status;
     try {
-      response = await client.agent("heartbeat", this.status());
+      status = this.status();
+      response = await client.agent("heartbeat", status);
       this.lastHeartbeat = new Date().toISOString();
       this.lastError = "";
     } catch (error) {
@@ -190,6 +193,7 @@ class NodeAgent {
     }
     this.onManaged?.(this.managed);
     this.applyWindowRecovery(response.node);
+    void this.collector.refreshMissingMappings?.(client, status.stores);
     this.applySchedule(response.schedule);
     this.applyQuality(response.quality);
     this.applyMiaoshou(response.miaoshou);

@@ -117,7 +117,7 @@ function EditorPanel({editor,data,close,refresh}:{editor:Editor;data:Center;clos
 }
 export default function ShopManagement(){
   const [data,setData]=useState<Center>(),[error,setError]=useState(""),[busy,setBusy]=useState(false);
-  const [tab,setTab]=useState(0),[q,setQ]=useState(""),[group,setGroup]=useState(""),[src,setSrc]=useState(""),[page,setPage]=useState(0);
+  const [tab,setTab]=useState(0),[q,setQ]=useState(()=>new URLSearchParams(location.hash.split("?")[1]).get("shop")||""),[group,setGroup]=useState(""),[src,setSrc]=useState(""),[page,setPage]=useState(0);
   const [edit,setEdit]=useState<Editor>(),[order,setOrder]=useState(""),[trace,setTrace]=useState<Trace[]>();
   async function load(sync=false){
     setError("");setBusy(true);
@@ -144,7 +144,7 @@ export default function ShopManagement(){
   if(!data)return <main className="shop-center"><Notice text={error||"正在载入店铺档案…"}/>{error&&<button onClick={()=>void load().catch(()=>{})}>重试</button>}</main>;
   const {records,grants,history,reviews,directory}=data;
   const index=new Map(records.map(x=>[x.key,x]));
-  const byShop=(s:Shop)=>includes(q,s.code,s.rawName,s.displayName,s.standard,s.miaoshouAlias,s.country,s.platform,s.ownerName,s.projectGroup,s.miaoshouShopId,s.identity,
+  const byShop=(s:Shop)=>includes(q,s.key,s.code,s.rawName,s.displayName,s.standard,s.miaoshouAlias,s.country,s.platform,s.ownerName,s.projectGroup,s.miaoshouShopId,s.identity,
     ...history.filter(h=>h.key===s.key).map(h=>h.oldAlias));
   const shops=records.filter(s=>byShop(s)&&(!src||s.platform===src)&&
     (tab===3?!!s.issues.length:tab===5?!!s.standard&&(!group||s.sync===group):

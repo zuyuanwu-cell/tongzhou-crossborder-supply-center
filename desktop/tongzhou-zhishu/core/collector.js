@@ -255,6 +255,38 @@ function validateBackfillScope(dates, plan) {
   throw error;
 }
 
+// 精确核验保留标点，不能把 A-1 和 A1 当成同一家店。
+function inspectMapping(shops, storeName, site, identity, platformId) {
+  const norm = value => String(value || "").normalize("NFKC").trim().toLowerCase().replace(/\s+/g, " ");
+  const platform = value => ({ "tiktok shop": "tiktok", tiktokshop: "tiktok", "虾皮": "shopee" })[norm(value)] || norm(value);
+  const expected = siteInfo(site)?.code;
+  if (!expected || !["shopee", "tiktok"].includes(platform(platformId))) return { reason: "scope_missing" };
+  if (identity?.region && siteInfo(identity.region)?.code !== expected) return { reason: "scope_conflict" };
+  if (!shops?.length) return { reason: "empty_directory" };
+  const names = new Set([storeName, identity?.username, identity?.shopName,
+    ...(Array.isArray(identity?.shopNames) ? identity.shopNames : [])].map(norm).filter(Boolean));
+  const matches = new Map();
+  let outside = false;
+  for (const shop of shops) {
+    if (![shop.shopName, shop.rawName, shop.alias, shop.miaoshouShopName, shop.miaoshouAlias].some(n => names.has(norm(n)))) continue;
+    const code = siteInfo(shop.countryCode || shop.country)?.code;
+    const provider = platform(shop.platform);
+    if ((code && code !== expected) || (provider && provider !== platform(platformId))) {
+      outside = true;
+      continue;
+    }
+    if (!code || !provider || !String(shop.shopKey || "").trim()) return { reason: "scope_missing" };
+    matches.set(shop.shopKey, shop);
+  }
+  if (matches.size > 1) return { reason: "ambiguous" };
+  if (!matches.size) return { reason: outside ? "other_scope" : "no_match" };
+  return { reason: "unique", shop: matches.values().next().value };
+}
+
+function mappingSource(config) {
+  return crypto.createHash("sha256").update(JSON.stringify([config.zhongtai, config.node?.id])).digest("hex");
+}
+
 class Collector {
   constructor({ cli, store, log = () => {}, zhongtaiFactory, waits = {}, imageEncoder = null, random = Math.random }) {
     this.cli = cli;
@@ -294,6 +326,7 @@ class Collector {
     this.log = log;
     this.zhongtaiFactory = zhongtaiFactory;
     this.discoveries = new Map();
+    this.liveLinks = new Map();
     this.running = null;
     this.windowLease = null;
     this.windowBlock = null;
@@ -305,6 +338,7 @@ class Collector {
     this.shopeeNextReportGapMs = 0;
     this.random = typeof random === "function" ? random : Math.random;
     this.uploadFlushPromise = null;
+    this.nextDirectoryCheck = 0;
   }
 
   config() {
@@ -1417,6 +1451,68 @@ class Collector {
     this.cancelRequested = true;
   }
 
+  // 心跳完成后再检查名单，不阻塞心跳，不写入 targets 或覆盖已有名单。
+  async refreshMissingMappings(client, stores) {
+    const now = Date.now();
+    if (this.running || this.refreshingDirectory || now < this.nextDirectoryCheck ||
+        !stores.some(item => item.enabled && (item.recovered || (!item.matched && !item.shopKey))) ||
+        typeof client.listShops !== "function") return;
+    this.refreshingDirectory = true;
+    this.nextDirectoryCheck = now + 20 * 60_000;
+    const source = mappingSource(this.config());
+    try {
+      const shops = await client.listShops();
+      if (!Array.isArray(shops) || !shops.length || shops.some(shop => !shop?.shopKey)) return;
+      if (source !== mappingSource(this.config())) return;
+      this.recoveryDirectory = { shops, source, until: now + 60 * 60_000 };
+    } catch {
+      this.log("warn", "刷新中台店铺名单失败，保留已有映射，稍后自动重试。");
+    } finally {
+      this.refreshingDirectory = false;
+    }
+  }
+
+  // Only use the current seller page for automatic uploads. The overview cache never authorizes a write.
+  async resolveLiveShop(store, target, identity, platform) {
+    const config = this.config();
+    if (!target.auto || !config.node?.id || !this.zhongtaiFactory) return;
+    if (platform === "shopee" && config.zhongtaiShops?.some(shop => shop.bindingRequired)) return;
+    const source = mappingSource(config);
+    const client = this.zhongtaiFactory();
+    if (!client?.agent) return;
+    const probe = {
+      storeId: store.storeId, storeName: store.storeName, platform, site: target.country,
+      region: identity?.region || "", shopId: platform === "shopee" ? identity?.shopId || "" : "",
+      names: [...new Set([identity?.shopName, ...(identity?.shopNames || [])].filter(Boolean))],
+    };
+    let answer;
+    try {
+      answer = await client.agent("resolve-shop", probe);
+    } catch (error) {
+      if (error.status === 404) return; // Older server.
+      throw error;
+    }
+    if (source !== mappingSource(this.config())) throw new Error("采集节点配置已变更，请重试。");
+    const valid = answer?.ok && answer.shopKey && answer.shopName;
+    this.liveLinks.set(store.storeId, {
+      source, platform, site: target.country, label: store.storeName, until: Date.now() + 3600000,
+      shop: valid ? { shopKey: answer.shopKey, shopName: answer.shopName } : null,
+    });
+    if (!valid) {
+      const reasons = {
+        scope: "平台或国家不一致", identity: "页面身份不完整", changed_id: "平台店铺 ID 发生变化",
+        inactive: "档案或妙手绑定已失效", ambiguous_erp: "同名妙手店铺不止一家", missing: "中台目录暂无对应店铺",
+        conflict: "多个店铺同时匹配", erp_conflict: "妙手绑定冲突", label_conflict: "紫鸟名称指向其他店铺",
+        unconfirmed: "当前页面无法印证原关联",
+      };
+      const error = new Error("缺少唯一店铺映射，已停止自动上传：" + (reasons[answer?.reason] || "无法核实店铺身份"));
+      error.code = "STORE_MAPPING_REQUIRED";
+      error.retryable = false;
+      throw error;
+    }
+    Object.assign(target, { shopKey: answer.shopKey, shopName: answer.shopName, recovered: false, shopProbe: probe });
+  }
+
   /** 中台店铺自动匹配：名称（忽略大小写/空格/符号）一致且站点一致。 */
   matchZhongtaiShop(storeName, site, identity = null, platformId = "", storeId = "") {
     if (platformId === "shopee") {
@@ -1432,6 +1528,9 @@ class Collector {
         .some(value => String(value || "").normalize("NFKC").trim().toLowerCase() === name));
       return exact.length === 1 ? exact[0] : null;
     }
+    const config = this.config();
+    const local = inspectMapping(config.zhongtaiShops, storeName, site, identity, platformId);
+    if (["ambiguous", "scope_missing", "scope_conflict"].includes(local.reason)) return null;
     const candidates = [
       ...(Array.isArray(identity?.shopNames) ? identity.shopNames : []),
       identity?.username,
@@ -1440,9 +1539,18 @@ class Collector {
     ].filter(Boolean);
     for (const name of candidates) {
       const found = this.matchZhongtaiShopName(name, site, platformId);
-      if (found) return found;
+      if (found) return local.shop && found.shopKey !== local.shop.shopKey ? null : found;
     }
-    return null;
+    if (local.shop) return local.shop;
+    const fresh = this.recoveryDirectory;
+    if (!fresh || fresh.until <= Date.now() || fresh.source !== mappingSource(config)) return null;
+    const exact = inspectMapping(fresh.shops, storeName, site, identity, platformId);
+    if (!exact.shop) return null;
+    if (identity?.shopName || identity?.username || identity?.shopNames?.length) {
+      const fromPage = inspectMapping(fresh.shops, "", site, identity, platformId);
+      if (fromPage.shop?.shopKey !== exact.shop.shopKey) return null;
+    }
+    return { ...exact.shop, recovered: true };
   }
 
   verifyShopeeIdentity(store, targets, identity) {
@@ -1500,6 +1608,7 @@ class Collector {
     const lastByStore = new Map();
     const history = this.store.history().sort((left, right) => String(right.finishedAt || right.startedAt).localeCompare(String(left.finishedAt || left.startedAt)));
     for (const run of history) {
+      if (run.mode && run.mode !== 'upload') continue;
       for (const item of run.stores || []) {
         if (!lastByStore.has(item.storeId) && item.failureCategory !== "deferred" && (this.managed || item.failureCategory !== "preopened") && item.status !== "cancelled") lastByStore.set(item.storeId, item);
       }
@@ -1512,7 +1621,10 @@ class Collector {
       const { site } = platform.storeSite(store);
       const locked = platform.id === "shopee" && (config.zhongtaiShops || []).some(shop => shop.bindingRequired);
       const manual = locked ? [] : (settings.targets || []).filter((target) => target.enabled !== false && (target.shopName || target.shopKey));
-      const matched = manual.length ? null : this.matchZhongtaiShop(store.storeName, site, settings.identity, platform.id, store.storeId);
+      const live = this.liveLinks.get(store.storeId);
+      const usable = !locked && live && live.until > Date.now() && live.source === mappingSource(config) &&
+        live.platform === platform.id && live.site === site && live.label === store.storeName;
+      const matched = manual.length ? null : usable ? live.shop : this.matchZhongtaiShop(store.storeName, site, settings.identity, platform.id, store.storeId);
       return {
         locked,
         storeId: store.storeId,
@@ -1524,10 +1636,10 @@ class Collector {
         endpointCount: Array.isArray(template?.endpoints) ? template.endpoints.length : 0,
         officialReport: platform.id === "shopee" && template?.builtin === true,
         enabled: settings.enabled !== false,
-        targets: manual.length ? manual : [{ shopName: matched?.shopName || store.storeName, shopKey: matched?.shopKey || "", country: site, auto: true, matched: Boolean(matched) }],
+        targets: manual.length ? manual : [{ shopName: matched?.shopName || store.storeName, shopKey: matched?.shopKey || "", country: site, auto: true, recovered: Boolean(matched?.recovered), matched: Boolean(matched) }],
         last: this.managed && config.isolatedWindows?.[store.storeId]
           ? { status: "skipped", failureCategory: "preopened", message: "已隔离此店窗口，请在使用完毕后关闭，系统将复查。" }
-          : lastByStore.get(store.storeId) || null,
+          : lastByStore.get(store.storeId)?.storeName === store.storeName ? lastByStore.get(store.storeId) : null,
       };
     }).filter(Boolean);
   }
@@ -1567,7 +1679,7 @@ class Collector {
           continue;
         }
         const matched = this.matchZhongtaiShop(store.storeName, site, settings.identity, platform.id, store.storeId);
-        targets = [{ id: `auto-${store.storeId}`, shopName: matched?.shopName || store.storeName, shopKey: matched?.shopKey || "", country: site, auto: true }];
+        targets = [{ id: `auto-${store.storeId}`, shopName: matched?.shopName || store.storeName, shopKey: matched?.shopKey || "", country: site, auto: true, recovered: Boolean(matched?.recovered) }];
       }
       targets = targets.map((target, index) => ({ ...target, id: target.id || `t${index}`, country: target.country || site }));
       if (requireShopeeMapping && platform.id === "shopee" && targets.some((target) => target.auto && !target.shopKey)) {
@@ -1696,9 +1808,12 @@ class Collector {
           for (const target of targets) {
             if (!target.auto || target.shopKey) continue;
             const matched = this.matchZhongtaiShop(store.storeName, target.country, pageIdentity, platform.id, store.storeId);
-            if (matched) Object.assign(target, { shopKey: matched.shopKey, shopName: matched.shopName });
+            if (matched) Object.assign(target, { shopKey: matched.shopKey, shopName: matched.shopName, recovered: Boolean(matched.recovered) });
           }
         }
+      }
+      if (mode === "upload" && platform.id === "tiktok") {
+        for (const target of targets) await this.resolveLiveShop(store, target, pageIdentity, platform.id);
       }
       if (mode === "upload" && platform.id === "tiktok" && targets.some((target) => target.auto && !target.shopKey)) {
         const error = new Error(`无法把紫鸟 TikTok 店铺“${pageIdentity?.shopName || store.storeName}”唯一对应到妙手店铺，请检查妙手店铺名称、平台和国家。`);
@@ -1743,7 +1858,19 @@ class Collector {
         for (const target of targets) {
           if (!target.auto || target.shopKey) continue;
           const matched = this.matchZhongtaiShop(store.storeName, target.country, identity, platform.id, store.storeId);
-          if (matched) Object.assign(target, { shopKey: matched.shopKey, shopName: matched.shopName });
+          if (matched) Object.assign(target, { shopKey: matched.shopKey, shopName: matched.shopName, recovered: Boolean(matched.recovered) });
+        }
+      }
+      // 新恢复的映射在正式上传前用本次页面身份复核，冲突时不写入。
+      if (mode === "upload") {
+        if (platform.id === "shopee") {
+          for (const target of targets) await this.resolveLiveShop(store, target, identity, platform.id, store.storeId);
+        }
+        for (const target of targets.filter(item => item.auto && item.recovered)) {
+          const check = this.matchZhongtaiShop(store.storeName, target.country, identity || store.identity, platform.id, store.storeId);
+          if (check?.shopKey !== target.shopKey) {
+            target.shopKey = "";
+          }
         }
       }
       if (mode === "upload" && targets.some((target) => target.auto && !target.shopKey)) {
@@ -1892,6 +2019,7 @@ class Collector {
           rows.push({
             date,
             shopKey: target.shopKey || undefined,
+            shopProbe: target.shopProbe,
             shopName: target.shopName,
             country: info?.name || target.country,
             platform: platform.name,
@@ -2400,6 +2528,7 @@ class Collector {
 
 module.exports = {
   Collector,
+  inspectMapping,
   defaultDates,
   requestedDates,
   validateBackfillScope,

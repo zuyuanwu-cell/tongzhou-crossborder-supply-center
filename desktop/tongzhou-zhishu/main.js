@@ -306,6 +306,9 @@ async function startCollect({ storeIds = null, dates = null, mode = "upload", re
     if (mode === "upload" && readToken()) {
       await refreshZhongtaiShops().catch(error => log("warn", "读取中台店铺失败，沿用上次名单，上传时由中台再次校验：" + error.message));
     }
+    if (trigger === "schedule" && mode === "upload" && !storeIds && store.get().node?.id) {
+      await collector.refreshStores({ attempts: 1 }).catch(() => log("warn", "自动发现紫鸟店铺失败，本轮沿用已有名单。"));
+    }
     const result = await collector.collect({
       storeIds,
       dates,

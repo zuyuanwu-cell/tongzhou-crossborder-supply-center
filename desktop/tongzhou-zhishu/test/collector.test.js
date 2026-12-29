@@ -1579,3 +1579,80 @@ test("节点代理：下次定时时间", () => {
   assert.equal(tomorrow.getDate(), 10);
   assert.equal(nextRunAt({ enabled: false, times: ["09:30"] }, now), "");
 });
+
+test("店铺映射：仅恢复同站点同平台唯一精确别名，保留手工配置和逐店最近状态", async () => {
+  const { inspectMapping } = require("../core/collector");
+  const shop = { shopKey: "id-a", shopName: "Shop A", alias: "A-01", countryCode: "ID", platform: "Shopee" };
+  const other = { ...shop, shopKey: "id-b", shopName: "Shop B", alias: "B-02" };
+  const check = (shops, identity) => inspectMapping(shops, "Ａ-01", "ID", identity, "shopee");
+  assert.equal(check([shop, { ...shop }]).shop.shopKey, "id-a");
+  assert.equal(check([{ ...shop, countryCode: "MY" }]).reason, "other_scope");
+  assert.equal(check([{ ...shop, platform: "TikTok Shop" }]).reason, "other_scope");
+  assert.equal(check([{ ...shop, countryCode: "" }]).reason, "scope_missing");
+  assert.equal(check([shop], { region: "VN" }).reason, "scope_conflict");
+  assert.equal(check([{ ...shop, alias: "A01" }]).reason, "no_match");
+  assert.equal(check([shop, { ...other, alias: "A-01" }]).reason, "ambiguous");
+  assert.equal(check([shop, other], { shopName: "Shop B" }).reason, "ambiguous");
+
+  const store = new ConfigStore(tempDir());
+  const a = { storeId: "a", storeName: "A-01", platformName: "Shopee-印尼-本土" };
+  store.update(config => {
+    config.storeCache = [a, { ...a, storeId: "b", storeName: "B-02" }];
+    config.stores.b = { targets: [{ shopKey: "manual", shopName: "人工绑定" }] };
+  });
+  store.appendHistory({ id: "before", mode: "upload", stores: [{ ...a, status: "ok" }] });
+  store.appendHistory({ id: "recent", mode: "upload", stores: [{ storeId: "b", status: "failed" }] });
+  const collector = new Collector({ store, cli: {} });
+  assert.equal(collector.storeOverview()[0].last.status, "ok");
+  const pending = [{ enabled: true, matched: false }];
+  let requests = 0;
+  const client = { listShops: async () => { requests++; return [shop, other]; } };
+  await collector.refreshMissingMappings(client, pending);
+  await collector.refreshMissingMappings(client, pending);
+  assert.equal(requests, 1);
+  assert.equal(collector.storeOverview()[0].targets[0].shopKey, "id-a");
+  assert.equal(collector.storeOverview()[1].targets[0].shopKey, "manual");
+  assert.equal(collector.plan().plan[0].targets[0].shopKey, "id-a");
+  assert.equal(collector.matchZhongtaiShop("A-01", "ID", { shopName: "Other" }, "shopee"), null);
+  assert.equal(collector.matchZhongtaiShop("A-01", "ID", { shopName: "Shop B" }, "shopee"), null);
+  assert.equal(collector.matchZhongtaiShop("A-01", "ID", { shopName: "Shop A" }, "shopee").shopKey, "id-a");
+  assert.equal(store.get().stores.a, undefined);
+  assert.deepEqual(store.get().zhongtaiShops, []);
+  store.update(config => { config.zhongtai.baseUrl = "https://other.example"; });
+  assert.equal(collector.storeOverview()[0].targets[0].shopKey, "");
+});
+
+test("自动关联仅使用实时页面，人工目标和旧版中台保留原行为", async () => {
+  const store = new ConfigStore(tempDir());
+  const item = {storeId:"env1",storeName:"改名",platformName:"Shopee-印尼-本土"};
+  store.update(config => {
+    config.node = {id:"pc1"};
+    config.storeCache = [item];
+  });
+  let calls = 0;
+  const client = {agent:async (route,probe)=>{
+    calls++;
+    assert.equal(route,"resolve-shop");
+    assert.equal(probe.href,undefined);
+    assert.equal(probe.userId,undefined);
+    return {ok:true,shopKey:"stable",shopName:"老店"};
+  }};
+  const collector = new Collector({store,cli:{},zhongtaiFactory:()=>client});
+  const manual = {shopKey:"manual",country:"ID"};
+  await collector.resolveLiveShop(item,manual,null,"shopee");
+  assert.equal(calls,0);
+  const auto = {auto:true,shopKey:"stale",country:"ID"};
+  await collector.resolveLiveShop(item,auto,{shopId:"123",shopName:"改名",href:"private",userId:"private"},"shopee");
+  assert.equal(auto.shopKey,"stable");
+  assert.equal(auto.shopProbe.shopId,"123");
+  assert.equal(collector.storeOverview()[0].targets[0].shopKey,"stable");
+  assert.equal(store.get().stores.env1?.targets,undefined);
+  client.agent=async()=>({ok:true,reason:"conflict"});
+  await assert.rejects(collector.resolveLiveShop(item,auto,null,"shopee"),{code:"STORE_MAPPING_REQUIRED"});
+  assert.equal(collector.storeOverview()[0].targets[0].shopKey,"");
+  client.agent=async()=>{throw Object.assign(new Error("old"),{status:404})};
+  const old={auto:true,country:"ID",shopKey:"original"};
+  await collector.resolveLiveShop(item,old,null,"shopee");
+  assert.equal(old.shopKey,"original");
+  assert.equal(old.shopProbe,undefined);
+});

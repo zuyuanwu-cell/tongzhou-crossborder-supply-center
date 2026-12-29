@@ -58,6 +58,12 @@ export const STATUS_LABELS = Object.freeze({
 
 const MANUAL_PATTERNS = Object.freeze([
   {
+    code: "shop_mapping",
+    test: /STORE_MAPPING_REQUIRED|唯一.{0,6}映射|唯一对应到妙手店铺|店铺映射不存在/i,
+    title: "店铺映射待核对",
+    action: "核对同平台、同站点的中台店铺名单和妙手别名。重名或多站点请在同舟智数「店铺」指定目标，确认后再补采。",
+  },
+  {
     code: "ziniao_device",
     test: /未绑定设备|待绑定设备|错误码[:：]?\s*104|launch data/i,
     title: "紫鸟账号未绑定设备",
@@ -568,7 +574,7 @@ export function createCollectorQuality({ dir, primaryNodeId = "", now = () => Da
         state.evidence[cellKey(shop.shopKey, d)] || cells[d].confirmedDay).pop();
       const firstKnown = protectedStore ? [earliestEvidence, sameStore && prev.firstKnown >= cutoff && prev.firstKnown,
         lastDate].filter(Boolean).sort()[0] : "";
-      rows.push({ watched, routed, firstKnown, shopKey: shop.shopKey, shopName: shop.shopName, site: shop.site, owners: shop.owners.map((owner) => ({ nodeId: owner.nodeId, nodeName: owner.nodeName, storeId: owner.storeId, storeName: owner.storeName, online: owner.online, managed: owner.managed === true, running: Boolean(owner.running), lastSeenAt: owner.lastSeenAt || "", lastStatus: owner.lastStatus, lastMessage: owner.lastMessage, failureCategory: owner.failureCategory, nodeFailure: owner.nodeFailure, bridgeDown: owner.bridgeDown, platform: owner.platform })), dates, cells });
+      rows.push({ watched, routed, firstKnown, shopKey: shop.shopKey, shopName: shop.shopName, site: shop.site, owners: shop.owners.map((owner) => ({ nodeId: owner.nodeId, nodeName: owner.nodeName, storeId: owner.storeId, storeName: owner.storeName, online: owner.online, managed: owner.managed === true, running: Boolean(owner.running), lastSeenAt: owner.lastSeenAt || "", lastStatus: owner.lastStatus, lastMessage: owner.lastMessage, failureCategory: owner.failureCategory, nodeFailure: owner.nodeFailure, bridgeDown: owner.bridgeDown, platform: owner.platform, mappingConfirmed: owner.shopKey === shop.shopKey })), dates, cells });
     }
     rows.sort((a, b) => {
       const rank = (row) => Math.min(...Object.values(row.cells).map((cell) => STATUS_ORDER.indexOf(cell.status)));

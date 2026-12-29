@@ -1,4 +1,5 @@
 import ShopManagement from "./ShopManagement";
+import { ShopCenter } from "./ShopCenter";
 import { WelcomeCaptain } from "./captain/WelcomeCaptain";
 import { FeedbackActions } from "./FeedbackActions";
 import { OzonQuality } from "./OzonQuality";
@@ -529,6 +530,7 @@ const navItems = [
   { label: "业务链路", icon: GitBranch, hash: "#business-chain", section: "stockup", childOf: "备货中心", permission: "business_chain_view", adminOnly: true },
   { label: "经营贡献", icon: BarChart3, hash: "#performance", section: "analysis", permission: "performance_analysis" },
   { label: "订单分析", icon: FileText, hash: "#order-analysis", section: "analysis", permission: "order_analysis" },
+  { label: "店铺关联治理", icon: Store, hash: "#shop-center", section: "analysis", permission: "performance_analysis" },
   { label: "店铺管理", icon: Store, hash: "#shop-management", section: "analysis", permission: "performance_analysis" },
   { label: "店铺日报", icon: Store, hash: "#shop-daily", section: "analysis", permission: "shop_daily_view" },
   { label: "TikTok 商品日报", icon: Store, hash: "#tiktok-daily", section: "analysis", permission: "shop_daily_view" },
@@ -2456,6 +2458,8 @@ function App() {
           <ShopDailyReport filters={dailyRoute().filters} />
         ) : activeView === "店铺余额" ? (
           <React.Suspense fallback={<div className="loading-screen">正在读取店铺余额…</div>}><ShopWallet /></React.Suspense>
+        ) : activeView === "店铺关联治理" ? (
+          <ShopCenter key={currentUser.id} />
         ) : activeView === "店铺管理" ? (
           <ShopManagement key={currentUser.id} />
         ) : activeView === "经营贡献" ? (

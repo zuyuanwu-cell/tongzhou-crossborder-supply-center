@@ -76,10 +76,19 @@ export function DataQuality({ canEdit = true }: { canEdit?: boolean }) {
   const [filter, setFilter] = React.useState<"attention" | "all">("all");
   const [matrixQuery, setMatrixQuery] = React.useState("");
   const [manualTitle, setManualTitle] = React.useState<string | null>(null);
-  const groups = React.useMemo(() => {
+  const { groups, mappingCount, otherGroups } = React.useMemo(() => {
+    const mappingTitles = new Set<string>();
+    let mappingCount = 0;
     const counts = new Map<string, number>();
-    for (const item of data?.manual || []) counts.set(item.title, (counts.get(item.title) || 0) + 1);
-    return [...counts].sort((a, b) => b[1] - a[1]);
+    for (const item of data?.manual || []) {
+      counts.set(item.title, (counts.get(item.title) || 0) + 1);
+      if (item.code === "shop_mapping") {
+        mappingCount++;
+        mappingTitles.add(item.title);
+      }
+    }
+    const groups = [...counts].sort((a,b) => b[1] - a[1]);
+    return { groups, mappingCount, otherGroups: groups.filter(([name]) => !mappingTitles.has(name)) };
   }, [data?.manual]);
   React.useEffect(() => {
     if (!data?.manual.length) setManualTitle(null);
@@ -210,7 +219,10 @@ export function DataQuality({ canEdit = true }: { canEdit?: boolean }) {
       {data?.manual.length ? (
         <section className="dq-queue-strip" aria-label="人工处理摘要">
           <Wrench size={15} />
-          {groups.slice(0, 3).map(([title, count]) => (
+          {mappingCount > 0 && (
+            <a className="cc-btn" href="#shop-center?tab=mapping">店铺关联待核对 {mappingCount} 项 · 去店铺关联治理 →</a>
+          )}
+          {otherGroups.slice(0, mappingCount ? 2 : 3).map(([title, count]) => (
             <button key={title} type="button" aria-haspopup="dialog" onClick={() => setManualTitle(title)}>
               <span title={title}>{title}</span><b>{count}</b>
             </button>
