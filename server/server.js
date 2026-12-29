@@ -18607,7 +18607,13 @@ async function handleRequest(req, res) {
         sendJson(res, 200, { ok: true, snapshotId: payload.snapshotId, ...details });
         return;
       }
-      if (query.mode === "page") sendView(req, res, payload, value => movementPage(value, query));
+      if (query.mode === "page") {
+        // The risk worker reuses its result, but live job status and permissions
+        // are projected on every read. Validate the exact authorized page.
+        const page = movementPage(payload, query);
+        viewIds.set(page, createHash("sha256").update(JSON.stringify(page)).digest("hex"));
+        sendView(req, res, page);
+      }
       else sendJson(res, 200, payload);
       return;
     }
