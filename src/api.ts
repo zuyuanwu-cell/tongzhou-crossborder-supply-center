@@ -4750,8 +4750,37 @@ export function fetchDashboardProfitRisk(signal: AbortSignal) {
   return requestJson<DashboardProfitRisk>("/api/dashboard-summary/profit-risk", { signal });
 }
 
-export function fetchDashboardSummary(signal?: AbortSignal) {
-  return requestJson<DashboardSummaryPayload>("/api/dashboard-summary?view=overview", { signal });
+export async function fetchDashboardSummary(signal?: AbortSignal) {
+  const session = authHeaders().Authorization;
+  function checkOwner() {
+    signal?.throwIfAborted();
+    if (authHeaders().Authorization !== session) throw new DOMException("会话已切换", "AbortError");
+  }
+  // An overlapping sync can invalidate a dashboard rollup while it is being computed.
+  // Retry only this read. Every attempt goes through authentication and fresh scope checks.
+  const delays = [850, 2400];
+  for (let attempt = 0; ; attempt++) {
+    checkOwner();
+    try {
+      const data = await requestJson<DashboardSummaryPayload>("/api/dashboard-summary?view=overview", { signal });
+      checkOwner();
+      return data;
+    } catch (error) {
+      checkOwner();
+      if ((error as { status?: number })?.status !== 409 || attempt >= delays.length) throw error;
+      await new Promise<void>((resolve, reject) => {
+        const timer = window.setTimeout(() => {
+          signal?.removeEventListener("abort", cancel);
+          resolve();
+        }, delays[attempt]);
+        function cancel() {
+          window.clearTimeout(timer);
+          reject(new DOMException("读取已取消", "AbortError"));
+        }
+        signal?.addEventListener("abort", cancel, { once: true });
+      });
+    }
+  }
 }
 
 export function fetchBusinessChainSummary() {

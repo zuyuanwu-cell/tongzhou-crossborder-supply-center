@@ -1356,6 +1356,9 @@ function App() {
     // The permission-keyed MovementBoard already loads its first page on mount.
     // Explicit refreshes, completed syncs and the periodic refresh still use the shell.
     if (hashForView(activeView) !== "#movement") loadVisibleViewData();
+    return () => {
+      if (hashForView(activeView) === "#dashboard") dashboardController.current?.abort();
+    };
   }, [authReady, activeView, permissionSignature, dailyTabActive]);
 
   React.useEffect(() => {

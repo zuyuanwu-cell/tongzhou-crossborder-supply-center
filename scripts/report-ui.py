@@ -80,6 +80,16 @@ with sync_playwright() as pw:
     page.keyboard.press("Escape")
     page.locator(".dq-actions summary").click()
     page.locator(".dq-actions li").wait_for()
+    attempts = []
+    response_status = [409, 409]
+    def dashboard(route):
+        assert route.request.method == "GET"
+        attempts.append(route.request.url)
+        if response_status:
+            status = response_status.pop(0)
+            return route.fulfill(status=status, json={"ok":False, "message":f"dashboard fixture {status}"})
+        return route.continue_()
+    page.route(base+"/api/dashboard-summary?view=overview", dashboard)
     page.goto(base+"/?test=market#dashboard")
     markets = page.locator(".dashboard-market-panel")
     markets.locator(".dashboard-market-card").first.wait_for()
@@ -88,6 +98,23 @@ with sync_playwright() as pw:
         assert card.count() == 1, country
         assert card.locator("time").inner_text() and card.locator(".dashboard-market-date").inner_text()
         assert "兑人民币" in card.locator(".dashboard-market-rate").inner_text()
+    assert len(attempts) == 3
     markets.screenshot(path="workbench-market.png")
+    for status, expected in [(409, 3), (403, 1)]:
+        attempts.clear()
+        response_status[:] = [status] * 5
+        page.goto(base+f"/?test=market{status}#dashboard")
+        page.get_by_text(f"dashboard fixture {status}",exact=False).first.wait_for(timeout=10000)
+        page.wait_for_timeout(1150)
+        assert len(attempts) == expected, (status,len(attempts))
+    attempts.clear()
+    response_status[:] = [409] * 3
+    with page.expect_response(lambda r: "/api/dashboard-summary?view=overview" in r.url and r.status == 409):
+        page.goto(base+"/?test=marketleave#dashboard")
+    page.evaluate("location.hash='home'")
+    page.locator(".lp-grid").first.wait_for()
+    page.wait_for_timeout(1300)
+    assert len(attempts) == 1
+    print("Dashboard 409 recovery, bounded retries, 403 and navigation cancellation passed")
     assert not errors,errors
     print("Report layouts passed")
