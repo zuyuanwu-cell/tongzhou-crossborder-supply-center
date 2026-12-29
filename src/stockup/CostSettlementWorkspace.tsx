@@ -1,3 +1,4 @@
+import { includesTerm, QueueFilter } from "./QueueFilter";
 import React, { useEffect, useMemo, useState } from "react";
 import {
   Archive,
@@ -145,11 +146,13 @@ export function CostSettlementWorkspace({ receipts, initialReceiptId = "", canEd
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const visibleReceipts = useMemo(() => receipts.filter((receipt) => {
+  const [query, setQuery] = useState("");
+  const groupedReceipts = useMemo(() => receipts.filter((receipt) => {
     if (view === "pending") return receipt.lifecycleStatus === "active" && receipt.status !== "costed";
     if (view === "settled") return receipt.lifecycleStatus === "active" && receipt.status === "costed";
     return receipt.lifecycleStatus === view;
   }), [receipts, view]);
+  const visibleReceipts = groupedReceipts.filter(item => includesTerm(query, item.receiptNo, item.warehouseName));
 
   async function hydrateReceipt(receiptId: string, requestId?: string) {
     const source = receipts.find((item) => item.id === receiptId);
@@ -189,6 +192,7 @@ export function CostSettlementWorkspace({ receipts, initialReceiptId = "", canEd
     if (!initialReceiptId || selected?.id === initialReceiptId) return;
     const receipt = receipts.find((item) => item.id === initialReceiptId);
     if (!receipt) return;
+    setQuery("");
     setView(receipt.lifecycleStatus === "archived" ? "archived" : receipt.lifecycleStatus === "deleted" ? "deleted" : receipt.status === "costed" ? "settled" : "pending");
     void chooseReceipt(receipt);
   }, [initialReceiptId, receipts]);
@@ -289,14 +293,18 @@ export function CostSettlementWorkspace({ receipts, initialReceiptId = "", canEd
     <div className="sc-cost-layout">
       <section className="sc-panel sc-cost-receipts">
         <div className="sc-panel-head compact">
-          <div><span className="sc-eyebrow">COST QUEUE</span><h3>到仓批次</h3><p>锁定后仍可发起调整版，历史结果不会被覆盖。</p></div>
+          <div><h3>到仓批次</h3><p>锁定后仍可发起调整版，历史结果不会被覆盖。</p></div>
         </div>
         <div className="sc-lifecycle-tabs">
           {([['pending', '待核算'], ['settled', '已结算'], ['archived', '已归档'], ['deleted', '回收站']] as const).map(([id, label]) => {
             const count = receipts.filter((receipt) => id === "pending" ? receipt.lifecycleStatus === "active" && receipt.status !== "costed" : id === "settled" ? receipt.lifecycleStatus === "active" && receipt.status === "costed" : receipt.lifecycleStatus === id).length;
-            return <button className={view === id ? "is-active" : ""} key={id} onClick={() => { setView(id); setSelected(null); setPreview(null); }}>{label}<span>{count}</span></button>;
+            return <button className={view === id ? "is-active" : ""} key={id} onClick={() => { setQuery(""); setView(id); setSelected(null); setPreview(null); }}>{label}<span>{count}</span></button>;
           })}
         </div>
+        <QueueFilter label="到仓批次" hint="批次号或仓库" query={query} setQuery={setQuery}
+          count={visibleReceipts.length} total={groupedReceipts.length} />
+        {selected && !visibleReceipts.some(item => item.id === selected.id) &&
+          <p className="queue-empty">当前仍在查看 {selected.receiptNo}，该批次不在筛选结果中。</p>}
         <div className="sc-cost-receipt-list">
           {visibleReceipts.map((receipt) => (
             <button className={selected?.id === receipt.id ? "is-active" : ""} key={receipt.id} onClick={() => void chooseReceipt(receipt)}>
@@ -305,7 +313,8 @@ export function CostSettlementWorkspace({ receipts, initialReceiptId = "", canEd
               <em>{receipt.lifecycleStatus === "deleted" ? "回收站" : receipt.lifecycleStatus === "archived" ? "已归档" : receipt.status === "costed" ? "已锁定" : receipt.status === "cost_review" ? "待复核" : receipt.status === "cost_adjusting" ? "调整中" : "待核算"}</em>
             </button>
           ))}
-          {!visibleReceipts.length ? <div className="sc-empty-inline"><ReceiptText size={24} /><b>当前分组暂无批次</b><span>到仓、结算或归档后会自动进入对应分组。</span></div> : null}
+          {groupedReceipts.length > 0 && !visibleReceipts.length && <p className="queue-empty">没有匹配的批次，请清除筛选。</p>}
+          {!groupedReceipts.length ? <div className="sc-empty-inline"><ReceiptText size={24} /><b>当前分组暂无批次</b><span>到仓、结算或归档后会自动进入对应分组。</span></div> : null}
         </div>
       </section>
 

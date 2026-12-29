@@ -154,12 +154,19 @@ export function StockupCollaborationCenter({ user, products, warehouses = [], in
   });
   const hasLegacyLogistics = legacyRequests.length > 0 || legacyShipments.length > 0 || legacyReceipts.length > 0;
 
-  const compact = section === "requests" || section === "execution";
+  const pageHeaders: Record<string, [string, string]> = {
+    requests: ["备货单", "提交需求，跟踪受理与到仓进度"],
+    execution: ["供应链执行", "按状态筛选，打开单据查看下一步"],
+    logistics: ["物流与到仓", "创建出运计划，跟踪交货与收货"],
+    costs: ["成本结算", "选择到仓批次，核对费用与分摊"],
+    report: ["月度成本", "按实际到仓月份汇总已锁定批次"],
+  };
+  const compact = pageHeaders[section];
   return <main className={compact ? "stockup-collaboration-page supply-compact" : "stockup-collaboration-page"}>
     <section className="sc-hero">
       {compact ? <div className="supply-context">
-        <h1>{section === "requests" ? "备货单" : "供应链执行"}</h1>
-        <span>{section === "requests" ? "提交需求，跟踪受理与到仓进度" : "按状态筛选，打开单据查看下一步"}</span>
+        <h1>{compact[0]}</h1>
+        <span>{compact[1]}</span>
       </div> : (
       <div><span className="sc-eyebrow"><i /> STOCKUP COLLABORATION</span><h1>备货协同中心</h1><p>从一张简单需求开始，采购、生产、物流、到仓和成本沿同一条航线协作。</p><div className="sc-hero-route"><span>需求</span><i /><span>执行</span><i /><span>发运</span><i /><span>到仓</span><i /><span>成本</span></div></div>
       )}

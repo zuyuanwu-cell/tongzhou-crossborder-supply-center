@@ -1,3 +1,4 @@
+import { includesTerm, QueueFilter } from "../stockup/QueueFilter";
 import React from "react";
 import {
   AlertTriangle,
@@ -151,6 +152,8 @@ function selectedPlacementIssue(placement: ContainerPlacement | undefined, place
 }
 
 export default function ContainerLoadingPage({ currentUser, products }: Props) {
+  const [planQuery, setPlanQuery] = React.useState("");
+  const [planStatus, setPlanStatus] = React.useState("");
   const [bootstrap, setBootstrap] = React.useState<ContainerLoadingBootstrap | null>(null);
   const [plan, setPlan] = React.useState<ContainerLoadingPlan | null>(null);
   const [versions, setVersions] = React.useState<ContainerLoadingVersion[]>([]);
@@ -436,9 +439,16 @@ export default function ContainerLoadingPage({ currentUser, products }: Props) {
 
   if (loading && !bootstrap) return <div className="cl-page cl-loading"><LoaderCircle className="is-spinning" /><span>正在加载智能装柜工作台…</span></div>;
 
+  const plans = bootstrap?.plans || [];
+  const visiblePlans = plans.filter(item =>
+    (!planStatus || item.status === planStatus) &&
+    includesTerm(planQuery, item.planNo, item.name, item.sourceShipmentNo,
+      item.destinationWarehouseName, item.containerType, item.createdByName)
+  );
+
   return <div className="cl-page">
     <section className="cl-hero">
-      <div><p>3D CONTAINER LOADING</p><h2>智能装柜</h2><span>从备货发运数据生成可执行的散箱装柜方案，比较装载量、重心与SKU完整度。</span></div>
+      <div><h2>智能装柜</h2><span>对比装载量、重心与 SKU 完整度</span></div>
       <div className="cl-hero-actions">
         {canManage ? <button type="button" className="cl-button secondary" onClick={() => openComposer("manual")}><PackagePlus size={17} />自由模拟</button> : null}
         {canManage ? <button type="button" className="cl-button primary" onClick={() => openComposer("shipment")}><Truck size={17} />从发运单生成</button> : null}
@@ -482,8 +492,14 @@ export default function ContainerLoadingPage({ currentUser, products }: Props) {
     <div className="cl-layout">
       <aside className="cl-plan-panel">
         <div className="cl-panel-title"><div><History size={17} /><span>装柜方案</span></div><button type="button" onClick={() => void loadBootstrap(false)} title="刷新"><RefreshCw size={15} /></button></div>
+        <QueueFilter label="装柜方案" hint="方案、发运单、仓库或柜型"
+          query={planQuery} setQuery={setPlanQuery} count={visiblePlans.length} total={plans.length}
+          status={{ value: planStatus, set: setPlanStatus, options: Object.fromEntries(
+            Object.entries(statusMeta).map(([id, meta]) => [id, meta.label])
+          ) }} />
         <div className="cl-plan-list">
-          {bootstrap?.plans.map((item: ContainerLoadingPlanSummary) => {
+          {plans.length > 0 && !visiblePlans.length && <p className="queue-empty">没有匹配的方案，请清除筛选。</p>}
+          {visiblePlans.map((item: ContainerLoadingPlanSummary) => {
             const status = statusMeta[item.status] || statusMeta.draft;
             return <button type="button" className={plan?.id === item.id ? "active" : ""} key={item.id} onClick={() => void loadPlan(item.id)}>
               <span className="icon"><Container size={18} /></span><span className="copy"><b>{item.planNo}</b><small>{item.sourceShipmentNo || "自由模拟"} · {item.containerType}</small><em>{item.destinationWarehouseName || item.createdByName}</em></span><span className={`status ${status.tone}`}>{status.label}</span><ChevronRight size={15} />

@@ -240,3 +240,168 @@
     width: 100%;
   }
 }
+
+/* Logistics, loading plans and finance queues */
+.queue-filter, .dispatch-actions, #dispatch-orders {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.queue-filter {
+  padding: 10px;
+  min-width: 0;
+  color: #536b88;
+}
+.queue-filter :is(input,select,button) {
+  border: 1px solid #d2dfef;
+  background: white;
+  border-radius: 8px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 9px;
+  font: inherit;
+  font-size: 13px;
+  color: #143863;
+}
+.queue-filter input { flex: 1 1 175px; }
+.queue-filter small { font-size: 12px; }
+.queue-filter button { cursor: pointer; color: #0857af; }
+.queue-filter button:hover { background: #edf6ff; }
+.queue-empty { margin: 8px 14px; color: #526987; font-size: 13px; }
+#dispatch-orders {
+  padding: 12px 16px;
+  scroll-margin-top: 110px;
+  justify-content: space-between;
+}
+#dispatch-orders h3 { margin: 0; font-size: 17px; color: #0a3978; }
+#dispatch-orders .queue-filter { padding: 0; flex: 0 1 620px; }
+.supply-compact :is(.dispatch-panel,.monthly-panel,.sc-cost-receipts,.sc-cost-main) > .sc-panel-head {
+  padding: 12px 16px;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.supply-compact :is(.dispatch-panel,.monthly-panel,.sc-cost-receipts) > .sc-panel-head h3 {
+  font-size: 17px;
+  margin: 0 0 3px;
+}
+.supply-compact :is(.dispatch-panel,.monthly-panel,.sc-cost-receipts) > .sc-panel-head p { font-size: 12px; }
+.dispatch-panel .sc-dispatch-readiness-metrics,
+.monthly-panel .sc-report-metrics {
+  padding: 12px;
+  gap: 8px;
+}
+.dispatch-panel .sc-dispatch-readiness-metrics article,
+.monthly-panel .sc-report-metrics article {
+  padding: 10px 12px;
+  min-height: 0;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.monthly-panel .sc-report-metrics article { position: relative; }
+.monthly-panel .sc-report-metrics svg { position: absolute; right: 10px; top: 10px; }
+.monthly-panel .sc-report-toolbar { align-items: center; padding: 10px 14px; }
+.monthly-panel .sc-report-toolbar label { flex-direction: row; align-items: center; white-space: nowrap; }
+.monthly-panel .sc-report-toolbar input { min-width: 0; }
+.monthly-panel .sc-report-toolbar button { white-space: nowrap; cursor: pointer; }
+.monthly-panel .sc-report-toolbar .clear-keyword { background: white; color: #145497; padding: 0 8px; }
+.monthly-panel .sc-report-toolbar > div { min-width: 0; overflow: hidden; }
+.monthly-panel .sc-report-table { margin: 0 12px 12px; }
+.monthly-panel .sc-report-table > div { min-width: 980px; overflow-wrap: anywhere; }
+.monthly-panel .sc-report-table > div > span:nth-child(n+3) { text-align: right; font-variant-numeric: tabular-nums; }
+.supply-compact .sc-cost-layout { min-width: 0; align-items: start; }
+.supply-compact .sc-cost-receipts { min-height: 0; }
+.sc-cost-receipts .sc-cost-receipt-list {
+  max-height: 58vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.sc-cost-receipts .sc-lifecycle-tabs { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.cl-page .cl-hero { min-height: 0; padding: 14px 18px; gap: 10px; border-radius: 12px; }
+.cl-page .cl-hero h2 { font-family: inherit; font-size: 21px; }
+.cl-page .cl-hero span { margin-top: 3px; }
+.cl-page .cl-plan-panel { max-height: none; min-width: 0; }
+.cl-plan-panel .queue-filter { gap: 6px; }
+.cl-plan-panel .queue-filter button { padding: 4px; font-size: 12px; }
+.cl-plan-panel .cl-plan-list .copy b { overflow-wrap: anywhere; }
+@media (min-width: 1181px) {
+  .cl-plan-panel .queue-filter input { flex-basis: 100%; }
+  .cl-page .cl-plan-list { max-height: max(290px, calc(100vh - 380px)); }
+}
+@media (max-width: 900px) {
+  .monthly-panel .sc-report-toolbar { flex-direction: column; align-items: stretch; gap: 8px; }
+  .monthly-panel .sc-report-toolbar > div { flex: none; }
+  .monthly-panel .sc-report-toolbar label :is(input,select) { flex: 1; }
+  .monthly-panel .sc-report-lifecycle-tabs { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .dispatch-panel .sc-dispatch-readiness-metrics,
+  .monthly-panel .sc-report-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .sc-cost-receipts .sc-cost-receipt-list { max-height: 32vh; }
+}
+@media (max-width: 600px) {
+  .dispatch-panel .sc-dispatch-readiness-metrics article > span { display: none; }
+  .monthly-panel .sc-report-toolbar button { padding: 0 10px; }
+  .monthly-panel .sc-report-metrics b { font-size: 17px; }
+  #dispatch-orders input { flex-basis: 100%; }
+  .cl-page .cl-layout { grid-template-columns: minmax(0,1fr); }
+}
+
+/* Only the current dispatch cards use this markup. Legacy shipment lanes keep their layout. */
+.dispatch-panel .sc-shipment-card {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) minmax(160px, .65fr);
+  gap: 8px 16px;
+  border: 1px solid #dde6f1;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.dispatch-panel .sc-shipment-card header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.dispatch-panel .sc-shipment-card header > span { color: #125cae; }
+.dispatch-panel .sc-shipment-card header > div { display: grid; gap: 3px; }
+.dispatch-panel .sc-shipment-card small { font-size: 12px; color: #58718d; }
+.dispatch-panel .sc-shipment-card .sc-status { font-style: normal; font-size: 12px; }
+.dispatch-panel .sc-shipment-card .sc-shipment-meta {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0,1fr));
+  grid-row: span 2;
+}
+.dispatch-panel .sc-shipment-meta > span { display: grid; gap: 5px; font-size: 14px; }
+.dispatch-panel .sc-shipment-card > p { margin: 0; font-size: 12px; color: #536c89; }
+.dispatch-panel .sc-shipment-card footer {
+  grid-column: 3;
+  grid-row: 1 / 3;
+  display: grid;
+  gap: 6px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  align-content: center;
+}
+.dispatch-panel .sc-shipment-card footer button { height: auto; min-height: 36px; font-size: 13px; }
+.dispatch-panel .sc-shipment-card footer button.is-primary { background: #0d57a9; color: white; }
+.dispatch-panel .sc-shipment-card footer button.release-reservation { background: white; color: #a53d23; border: 1px solid #f0d5ca; }
+.dispatch-panel .sc-operation-checks { grid-column: 1 / -1; flex-wrap: wrap; }
+.supply-compact .sc-cost-main:has(.sc-empty) { min-height: 0; }
+@media (max-width: 1200px) {
+  .dispatch-panel .sc-shipment-card { grid-template-columns: minmax(0,1fr); gap: 12px; }
+  .dispatch-panel .sc-shipment-card footer { grid-area: auto; display: flex; flex-wrap: wrap; }
+  .dispatch-panel .sc-shipment-card footer button { width: auto; flex: 1 1 155px; }
+}
+@media (max-width: 680px) {
+  .dispatch-panel .sc-shipment-card .sc-shipment-meta { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .monthly-panel .sc-report-table { margin: 0 12px 12px; border: none; display: grid; gap: 10px; }
+  .monthly-panel .sc-report-table > div.head { display: none; }
+  .monthly-panel .sc-report-table > div:not(.head) {
+    min-width: 0;
+    grid-template-columns: repeat(2, minmax(0,1fr));
+    border: 1px solid #dce5f0;
+    border-radius: 10px;
+    align-items: start;
+  }
+  .monthly-panel .sc-report-table > div > span:nth-child(n) { padding: 8px; text-align: left; }
+  .monthly-panel .sc-report-table > div > span:nth-child(n+3)::before {
+    display: block;
+    content: attr(data-label);
+    color: #58718d;
+    font-size: 12px;
+    font-weight: 400;
+  }
+}
