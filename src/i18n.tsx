@@ -501,10 +501,7 @@ const I18nContext = React.createContext<I18nContextValue>({
   t: (source) => source,
 });
 
-let runtimeLocale: UiLocale = "zh-CN";
-
 export function I18nProvider({ locale, children }: { locale: UiLocale; children: React.ReactNode }) {
-  runtimeLocale = locale;
   const value = React.useMemo<I18nContextValue>(() => ({
     locale,
     intlLocale: intlLocale(locale),
@@ -552,7 +549,7 @@ function translateTextNode(node: Text, locale: UiLocale) {
 }
 
 function translateElementAttributes(element: Element, locale: UiLocale) {
-  if (shouldSkipAttributes(element)) return;
+  if (!translatedAttributes.some(name => element.hasAttribute(name)) || shouldSkipAttributes(element)) return;
   let sources = sourceAttributes.get(element);
   let applied = lastAppliedAttributes.get(element);
   if (!sources) {
@@ -601,22 +598,26 @@ function translateTree(root: Node, locale: UiLocale) {
  */
 export function LegacyUiTranslator() {
   const { locale } = useI18n();
+  const previous = React.useRef<UiLocale>("zh-CN");
 
   React.useLayoutEffect(() => {
     document.documentElement.lang = localeOptions.find((item) => item.value === locale)?.htmlLang || "zh-CN";
     document.title = translate(locale, "同舟供应链中台");
     const root = document.getElementById("root");
-    if (root) translateTree(root, locale);
+    // Restore translated nodes once when switching back. New Chinese content needs no observer.
+    if (root && (locale !== "zh-CN" || previous.current !== "zh-CN")) translateTree(root, locale);
+    previous.current = locale;
   }, [locale]);
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
+    if (locale === "zh-CN") return;
     const root = document.getElementById("root");
     if (!root) return undefined;
     const observer = new MutationObserver((records) => {
       for (const record of records) {
-        if (record.type === "characterData") translateTextNode(record.target as Text, runtimeLocale);
-        if (record.type === "attributes") translateElementAttributes(record.target as Element, runtimeLocale);
-        for (const node of record.addedNodes) translateTree(node, runtimeLocale);
+        if (record.type === "characterData") translateTextNode(record.target as Text, locale);
+        if (record.type === "attributes") translateElementAttributes(record.target as Element, locale);
+        for (const node of record.addedNodes) translateTree(node, locale);
       }
     });
     observer.observe(root, {
@@ -628,7 +629,7 @@ export function LegacyUiTranslator() {
       attributeFilter: [...translatedAttributes],
     });
     return () => observer.disconnect();
-  }, []);
+  }, [locale]);
 
   return null;
 }

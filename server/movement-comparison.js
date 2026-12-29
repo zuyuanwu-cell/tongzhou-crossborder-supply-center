@@ -180,29 +180,31 @@ function statusChange(previous, current) {
   return { statusChanged: true, changeType: "changed", changeLabel: "状态变化" };
 }
 
-function dateKeyInTimezone(value, timezone) {
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return "";
+// Each comparison uses one warehouse timezone for all outbound rows.
+function orderCalendar(timezone) {
+  let formatter;
   try {
-    const parts = new Intl.DateTimeFormat("en-CA", {
+    formatter = new Intl.DateTimeFormat("en-CA", {
       timeZone: timezone || "Asia/Shanghai",
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
-    }).formatToParts(parsed);
+    });
+  } catch {
+    // Keep the original UTC fallback for unsupported timezones.
+    formatter = null;
+  }
+  return (order) => {
+    const value = firstText(order?.shippedAt, order?.createdAt);
+    const literal = value.match(/^(\d{4}-\d{2}-\d{2})(?:[ T].*)?$/);
+    if (literal && !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(value)) return literal[1];
+    const parsed = new Date(value);
+    if (Number.isNaN(parsed.getTime())) return "";
+    if (!formatter) return parsed.toISOString().slice(0, 10);
+    const parts = formatter.formatToParts(parsed);
     const part = (type) => parts.find((item) => item.type === type)?.value || "";
     return `${part("year")}-${part("month")}-${part("day")}`;
-  } catch {
-    return parsed.toISOString().slice(0, 10);
-  }
-}
-
-function orderDateKey(order, timezone = "Asia/Shanghai") {
-  const value = firstText(order?.shippedAt, order?.createdAt);
-  const literal = value.match(/^(\d{4}-\d{2}-\d{2})(?:[ T].*)?$/);
-  const hasExplicitOffset = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value);
-  if (literal && !hasExplicitOffset) return literal[1];
-  return dateKeyInTimezone(value, timezone);
+  };
 }
 
 function buildOrderAliasIndex(rows) {
@@ -221,6 +223,7 @@ function buildOrderAliasIndex(rows) {
 }
 
 function aggregateOutbound(orders, rows, fromExclusive, toInclusive, warehouseId = "", timezone = "Asia/Shanghai") {
+  const orderDateKey = orderCalendar(timezone);
   const aliasIndex = buildOrderAliasIndex(rows);
   const quantityByRow = new Map();
   let matchedOrderRows = 0;
@@ -228,7 +231,7 @@ function aggregateOutbound(orders, rows, fromExclusive, toInclusive, warehouseId
   let unmatchedOutboundQty = 0;
   for (const order of orders || []) {
     if (warehouseId && order.warehouseId !== warehouseId) continue;
-    const day = orderDateKey(order, timezone);
+    const day = orderDateKey(order);
     if (!day || day <= fromExclusive || day > toInclusive) continue;
     const aliasKey = `${firstText(order.warehouseId, order.warehouseName)}::${normalizeSku(order.sku)}`;
     const rowKey = aliasIndex.get(aliasKey);

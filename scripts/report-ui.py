@@ -13,7 +13,23 @@ with sync_playwright() as pw:
     page.on("pageerror",lambda e:errors.append(str(e)))
     page.route("**/*",lambda r:r.continue_() if r.request.url.startswith(base+"/") else r.abort())
     page.add_init_script("if (location.origin === " + json.dumps(base) + " && !localStorage.getItem('tongzhou_auth_token')) localStorage.setItem('tongzhou_auth_token'," + json.dumps(fixture["tokens"]["admin"]) + ")")
-    page.goto(base+"/?test=reports#performance")
+    # Daily navigation must work without a preceding contribution request.
+    calls=[]
+    page.on("request",lambda req:calls.append(req.url.split("?")[0]))
+    with page.expect_response(lambda r:r.url.split("?")[0]==base+"/api/shop-daily-report") as daily:
+        page.goto(base+"/?test=reports#performance?tab=daily")
+    assert daily.value.ok
+    assert base+"/api/performance-analytics" not in calls
+    tabs=page.locator(".performance-tabs")
+    language=page.locator(".language-switcher select")
+    for code,label in [("en","Store daily report"),("id","Laporan harian toko"),("zh-CN","店铺日报")]:
+        language.select_option(code)
+        tabs.get_by_text(label,exact=True).wait_for()
+    with page.expect_response(lambda r:r.url.split("?")[0]==base+"/api/performance-analytics") as contribution:
+        tabs.get_by_text("产品贡献",exact=False).click()
+    assert contribution.value.ok
+    assert calls.count(base+"/api/performance-analytics")==1
+    assert page.locator("#performance-dimensions select").count()==0
     page.locator(".report-toggle").click()
     assert page.locator("#performance-dimensions select:visible").count()==6
     page.locator(".report-toggle").click()
