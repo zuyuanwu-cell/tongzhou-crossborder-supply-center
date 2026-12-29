@@ -1476,7 +1476,8 @@ class Collector {
   async resolveLiveShop(store, target, identity, platform) {
     const config = this.config();
     if (!target.auto || !config.node?.id || !this.zhongtaiFactory) return;
-    if (platform === "shopee" && config.zhongtaiShops?.some(shop => shop.bindingRequired)) return;
+    if (platform === "shopee" && (config.zhongtaiShops?.some(shop => shop.bindingRequired) ||
+        this.recoveryDirectory?.shops?.some(shop => shop.bindingRequired))) return;
     const source = mappingSource(config);
     const client = this.zhongtaiFactory();
     if (!client?.agent) return;
@@ -1522,11 +1523,27 @@ class Collector {
         const pinned = scoped.filter(shop => storeId && shop.ziniaoStoreId === String(storeId));
         return pinned.length === 1 ? pinned[0] : null;
       }
-      // Legacy directories have no stable IDs. Never guess from usernames or substrings.
-      const name = String(identity?.shopName || storeName || "").normalize("NFKC").trim().toLowerCase();
-      const exact = scoped.filter(shop => name && [shop.shopName, shop.miaoshouShopName, shop.miaoshouAlias, shop.rawName]
-        .some(value => String(value || "").normalize("NFKC").trim().toLowerCase() === name));
-      return exact.length === 1 ? exact[0] : null;
+      // Legacy directories may use an exact alias. Never infer a binding from a login or substring.
+      const page = identity && { ...identity, username: "" };
+      const local = inspectMapping(shops, storeName, site, page, platformId);
+      if (local.shop) {
+        if (page?.shopName || page?.shopNames?.length) {
+          if (inspectMapping(shops, "", site, page, platformId).shop?.shopKey !== local.shop.shopKey) return null;
+        }
+        return local.shop;
+      }
+      if (!["empty_directory", "no_match"].includes(local.reason)) return null;
+      const fresh = this.recoveryDirectory;
+      if (!fresh || fresh.until <= Date.now() || fresh.source !== mappingSource(this.config())) return null;
+      if (fresh.shops.some(shop => shop.bindingRequired)) {
+        return null; // A newly enforced binding requires a complete directory refresh.
+      }
+      const exact = inspectMapping(fresh.shops, storeName, site, page, platformId);
+      if (!exact.shop) return null;
+      if (page?.shopName || page?.shopNames?.length) {
+        if (inspectMapping(fresh.shops, "", site, page, platformId).shop?.shopKey !== exact.shop.shopKey) return null;
+      }
+      return { ...exact.shop, recovered: true };
     }
     const config = this.config();
     const local = inspectMapping(config.zhongtaiShops, storeName, site, identity, platformId);

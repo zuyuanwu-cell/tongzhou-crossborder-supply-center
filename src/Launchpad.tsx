@@ -169,6 +169,8 @@ function matchScore(i: Entry, needle: string, translate: (s: string) => string) 
   const group = normalize(i.group + " " + translate(i.group));
   const tokens = needle.split(/\s+/);
   if (names.includes(needle)) return 0;
+  // Keep the established lookup for editing a shop association ahead of its audit workspace.
+  if (i.hash === "#shop-management" && tokens.join("") === "店铺关联") return 0;
   if (names.some((n) => n.includes(needle))) return 1;
   if (tokens.every((token) => names.some((n) => n.includes(token)))) return 2;
   if (tokens.every((token) => terms.some((term) => term.includes(token)))) return 3;
