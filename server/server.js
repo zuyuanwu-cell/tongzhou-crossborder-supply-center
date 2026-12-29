@@ -33,7 +33,7 @@ import { WAREHOUSE_CONNECTIONS, WMS_PROVIDERS } from "./warehouse-config.js";
 import { canReview, createReviewStore, reviewTeam } from "./review-tasks.js";
 import { attachReview, reviewPage, reviewIndex } from "./movement-review.js";
 import { movementPage, movementExport } from "../shared/movement-page.js";
-import { runMovementQuery } from "./movement-query.js";
+import { runMovementQuery, runComparisonQuery } from "./movement-query.js";
 import { buildMovementDiagnostics, buildMovementPayload } from "./movement-analytics.js";
 import { buildMovementSnapshotRows, movementSnapshotTotals } from "./movement-snapshot.js";
 import { excludeMovementWarehouses, isExcludedWarehouseRecord, projectMovementPayload, resolveExcludedWarehouseIdentifiers, scopeMovementSources } from "./movement-access.js";
@@ -5285,6 +5285,7 @@ function upsertMovementSnapshot(date = dateKeyInTimezone(new Date(), movementHis
     rows,
   };
   movementHistoryStore.upsertSnapshot(snapshot);
+  invalidateDerivedResponses();
   return snapshot;
 }
 
@@ -5354,6 +5355,9 @@ function movementHistoryTrendPoint(summary, inventoryVisible) {
 function movementHistoryPayload(params = {}, auth = directAuth) {
   const user = auth?.user || directAuth.user;
   const timezone = safeTimezone(params.timezone, movementHistoryTimezone);
+  const cacheKey = JSON.stringify([derivedResponseKey("movement-history", auth), params, canManage(auth)]);
+  const cached = cachedDerivedResponse(cacheKey);
+  if (cached) return cached;
   const baseDates = movementHistoryDateOptions(timezone);
   const scopedDateSummaries = movementHistoryStore.summarizeSnapshots(
     { timezone },
@@ -5373,10 +5377,13 @@ function movementHistoryPayload(params = {}, auth = directAuth) {
   const filteredSnapshot = selectedSnapshot ? { ...selectedSnapshot, totals: movementSnapshotTotals(rows), rows } : null;
   const trendFrom = params.from || dates[dates.length - 1]?.date || "";
   const trendTo = params.to || dates[0]?.date || "";
-  const trendSummaries = movementHistoryStore.summarizeSnapshots(
-    { from: trendFrom, to: trendTo, timezone },
-    movementHistorySummaryFilters(params, user),
-  );
+  // The unfiltered trend already has the authorized per-day summaries.
+  const trendSummaries = !params.sku && !params.warehouseId
+    ? scopedDateSummaries
+    : movementHistoryStore.summarizeSnapshots(
+        { from: trendFrom, to: trendTo, timezone },
+        movementHistorySummaryFilters(params, user),
+      );
   const trendSummaryByDate = new Map(trendSummaries.map((item) => [item.date, item]));
   const inventoryVisible = hasPermission(user, "movement_inventory");
   const trend = baseDates
@@ -5391,7 +5398,7 @@ function movementHistoryPayload(params = {}, auth = directAuth) {
       .filter((row) => row.warehouseId)
       .map((row) => [row.warehouseId, { warehouseId: row.warehouseId, warehouseName: row.warehouseName, country: row.country }]),
   ).values()).sort((a, b) => a.warehouseName.localeCompare(b.warehouseName, "zh-CN"));
-  return {
+  const history = {
     ok: true,
     updatedAt: movementHistoryStore.getMetadata().updatedAt || "",
     lastSnapshotAt: movementHistoryStore.getMetadata().lastSnapshotAt || "",
@@ -5407,6 +5414,7 @@ function movementHistoryPayload(params = {}, auth = directAuth) {
     trend,
     warehouseOptions,
   };
+  return rows.length > 5000 ? history : cacheDerivedResponse(cacheKey, history);
 }
 
 function movementOrderCoverageDaysByWarehouse() {
@@ -5420,6 +5428,10 @@ function movementOrderCoverageDaysByWarehouse() {
   return coverage;
 }
 
+const comparisonPending = new Map();
+const comparisonReads = { hits: 0, builds: 0, joined: 0 };
+let comparisonQueue = Promise.resolve();
+
 function movementComparisonPayload(params = {}, auth = directAuth) {
   const user = auth?.user || directAuth.user;
   const timezone = safeTimezone(params.timezone, movementHistoryTimezone);
@@ -5432,35 +5444,59 @@ function movementComparisonPayload(params = {}, auth = directAuth) {
     compareFrom: params.compareFrom || "",
     compareTo: params.compareTo || "",
   });
-  const snapshots = [ranges.previous, ranges.current]
-    .map((range) => movementHistoryStore.getLatestSnapshot({ from: range.from, to: range.to, timezone }))
-    .filter(Boolean)
-    .map((snapshot) => ({ ...snapshot, rows: filterMovementHistoryRows(snapshot.rows || [], {}, user) }));
-  const scopes = normalizeDataScopes(user.dataScopes);
-  const orders = inventoryLedgerStore.listOrders({
-    warehouseIds: scopes.warehouseIds,
-    from: ranges.previous.from,
-    to: ranges.current.to,
-  }).filter((order) => {
-    if (scopes.warehouseIds.length && !scopes.warehouseIds.includes(String(order.warehouseId || ""))) return false;
-    return isWithinDataScope(order, scopes);
-  });
-  const latestJob = latestOrderSyncJob();
-  const orderSyncInProgress = Boolean(latestJob && ["queued", "running"].includes(latestJob.status));
-  return {
-    timezone,
-    ...buildMovementComparison({
-      snapshots,
-      orders,
-      ranges,
-      warehouseId: params.warehouseId || "",
-      sku: params.sku || "",
+  const warehouseId = params.warehouseId || "";
+  const sku = params.sku || "";
+  const revision = derivedResponseKey("movement-comparison", auth);
+  const syncVersion = cachedOrderSyncJobs.updatedAt;
+  const key = JSON.stringify([revision, syncVersion, timezone, ranges, warehouseId, sku]);
+  const cached = cachedDerivedResponse(key);
+  if (cached) {
+    comparisonReads.hits++;
+    return cached;
+  }
+  if (comparisonPending.has(key)) {
+    comparisonReads.joined++;
+    return comparisonPending.get(key);
+  }
+  // Keep at most one cold comparison worker active. Recheck the input revision
+  // during streaming so a sync cannot mix two ledger versions.
+  const check = () => {
+    if (revision !== derivedResponseKey("movement-comparison", auth)) throw new Error("数据已更新，请重新读取动销对比。");
+  };
+  const task = comparisonQueue.then(async () => {
+    check();
+    comparisonReads.builds++;
+    const snapshots = [ranges.previous, ranges.current]
+      .map(range => movementHistoryStore.getLatestSnapshot({ from: range.from, to: range.to, timezone }))
+      .filter(Boolean)
+      .map(snapshot => ({ ...snapshot, rows: filterMovementHistoryRows(snapshot.rows || [], {}, user) }));
+    const scopes = normalizeDataScopes(user.dataScopes);
+    const latestJob = latestOrderSyncJob();
+    const input = {
+      snapshots, ranges, warehouseId, sku, timezone,
       ordersSyncedAt: cachedOrdersSync.syncedAt || "",
       orderCoverageDaysByWarehouse: movementOrderCoverageDaysByWarehouse(),
-      orderSyncInProgress,
-      timezone,
-    }),
-  };
+      orderSyncInProgress: Boolean(latestJob && ["queued", "running"].includes(latestJob.status)),
+    };
+    function* batches() {
+      for (const batch of inventoryLedgerStore.comparisonBatches({
+        warehouseIds: scopes.warehouseIds, from: ranges.previous.from, to: ranges.current.to,
+      })) {
+        yield batch;
+        check();
+      }
+    }
+    const result = snapshots.length === 2
+      ? await runComparisonQuery({ input, scopes }, batches())
+      : buildMovementComparison(input);
+    check();
+    const response = { timezone, ...result };
+    if (result.rows.length > 5000 || syncVersion !== cachedOrderSyncJobs.updatedAt) return response;
+    return cacheDerivedResponse(key, response);
+  }).finally(() => comparisonPending.delete(key));
+  comparisonPending.set(key, task);
+  comparisonQueue = task.then(() => {}, () => {});
+  return task;
 }
 
 function movementHistoryCsv(snapshots, params = {}) {
@@ -6526,34 +6562,37 @@ async function buildShopDailyReportResponse(params = {}, auth = directAuth, timi
   const prepared = await prepareDailyScope(auth);
   const { materialization, scopesWithShops } = prepared;
   const revision = shopDailyReportStore.revision;
-  const reportVersion = createHash("sha256").update(JSON.stringify([
+  // Same authorized shop-day calculation, distinct actor-bound export tokens.
+  const inputs = [
     dailyEpoch, revision, materialization.dataVersion, materialization.targetDataVersion, !!materialization.stale,
-    auth.user?.id, permissions, scopesWithShops, range, params.shopKey, params.projectGroup,
+    permissions, scopesWithShops, range, params.shopKey, params.projectGroup,
     params.country, params.platform, params.salesChannel,
-  ])).digest("hex");
+  ];
+  const snapshotKey = createHash("sha256").update(JSON.stringify(inputs)).digest("hex");
+  const reportVersion = createHash("sha256").update(JSON.stringify([auth.user?.id, inputs])).digest("hex");
   const now = Date.now();
   for (const [key, entry] of dailySnapshots) {
     if (now - entry.at > dailySnapshotTtlMs) dailySnapshots.delete(key);
   }
-  const cached = dailySnapshots.get(reportVersion);
+  const cached = dailySnapshots.get(snapshotKey);
   let snapshot = cached?.value;
   if (snapshot) {
     dailyReads.hits++;
-    dailySnapshots.delete(reportVersion);
-    dailySnapshots.set(reportVersion, cached);
+    dailySnapshots.delete(snapshotKey);
+    dailySnapshots.set(snapshotKey, cached);
   } else {
-    let pending = dailyPending.get(reportVersion);
+    let pending = dailyPending.get(snapshotKey);
     if (pending) dailyReads.joined++;
     if (!pending) {
       dailyReads.builds++;
       pending = calculateDailySnapshot(params, auth, t, permissions, range, prepared)
-        .finally(() => dailyPending.delete(reportVersion));
-      dailyPending.set(reportVersion, pending);
+        .finally(() => dailyPending.delete(snapshotKey));
+      dailyPending.set(snapshotKey, pending);
     }
     snapshot = await pending;
     if (revision !== shopDailyReportStore.revision) throw new Error("日报数据已更新，请刷新后重试。");
     if (snapshot.rows.length <= dailySnapshotRowLimit) {
-      dailySnapshots.set(reportVersion, { at: Date.now(), value: snapshot });
+      dailySnapshots.set(snapshotKey, { at: Date.now(), value: snapshot });
       let size = 0;
       for (const entry of dailySnapshots.values()) size += entry.value.rows.length;
       while (dailySnapshots.size > dailySnapshotLimit || size > dailySnapshotRowLimit) {
@@ -6584,7 +6623,7 @@ async function buildShopDailyReportResponse(params = {}, auth = directAuth, timi
     return { ok: true, reportVersion, total, page, pageSize, rows: selected };
   }
   const rowsIncluded = String(params.rows ?? "1") !== "0";
-  return { ...summary, reportVersion, rowsIncluded, rows: rowsIncluded ? rows.map(row => projectShopDailyRow(formatDailyRow(row), permissions)) : [] };
+  return { ...summary, scopeVersion: dailyScopeVersion(auth, permissions, prepared), reportVersion, rowsIncluded, rows: rowsIncluded ? rows.map(row => projectShopDailyRow(formatDailyRow(row), permissions)) : [] };
 }
 
 function indexDailyRows(rows, field) {
@@ -6632,7 +6671,6 @@ async function calculateDailySnapshot(params, auth, t, permissions, range, prepa
     dataVersion: context.materialization.dataVersion,
     materializationStale: Boolean(context.materialization.stale),
     permissions,
-    scopeVersion: dailyScopeVersion(auth, permissions, prepared),
     filters: report.filters,
     totals: projectShopDailyRow(report.totals, permissions),
     incompleteTotals: projectShopDailyRow(report.incompleteTotals, permissions),
@@ -6917,7 +6955,7 @@ async function buildPerformanceAnalyticsResponse(params = {}, auth = directAuth)
     filters,
     user: user.id || user.username || auth.role || "anonymous",
     role: auth.role || user.role || "",
-    permissions: ["performance_revenue", "performance_cost", "performance_profit"]
+    permissions: ["performance_revenue", "performance_cost", "performance_profit", "performance_manage"]
       .map((permission) => [permission, hasPermission(auth, permission)]),
     scopes: scopesWithShops,
   });
@@ -9996,6 +10034,8 @@ const server = http.createServer(async (req, res) => {
         ok: true,
         scheduler: syncScheduler.status(),
         dailyReads: { ...dailyReads, pending: dailyPending.size },
+        analyticsReads: performanceAnalyticsQueryService.stats(),
+        comparisonReads: { ...comparisonReads, pending: comparisonPending.size },
         diskFreeGb: disk ? Math.round(disk.bavail * disk.bsize / 1073741824 * 10) / 10 : null,
         cpuSeconds: Math.round((process.cpuUsage().user + process.cpuUsage().system) / 1e6),
         node: process.version,
@@ -14135,7 +14175,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       try {
-        sendJson(res, 200, movementComparisonPayload({
+        sendJson(res, 200, await movementComparisonPayload({
           period: url.searchParams.get("period") || "month",
           anchorDate: url.searchParams.get("anchorDate") || "",
           from: url.searchParams.get("from") || "",

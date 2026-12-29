@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { serialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 
 export function createPerformanceAnalyticsQueryService() {
@@ -8,6 +10,8 @@ export function createPerformanceAnalyticsQueryService() {
   function rejectPending(target, error) {
     for (const pending of target.pending.values()) pending.reject(error);
     target.pending.clear();
+    target.refreshing?.reject(error);
+    target.refreshing = null;
   }
 
   function createTarget(input) {
@@ -102,12 +106,13 @@ export function createPerformanceAnalyticsQueryService() {
     return entry.promise;
   }
 
-  async function ensure(input) {
+  async function ensure(input, epoch) {
     if (active?.dataVersion === input.dataVersion) return active;
     if (active?.partitioned && input.partitionDir && !initializing) {
       try {
         return await refresh(active, input);
-      } catch {
+      } catch (error) {
+        if (generation !== epoch) throw error;
         // 刷新失败时退回重新创建线程。
       }
     }
@@ -120,6 +125,7 @@ export function createPerformanceAnalyticsQueryService() {
     initializing = target;
     try {
       await target.ready;
+      if (generation !== epoch) throw new Error("经营贡献筛选服务已关闭");
       const previous = active;
       active = target;
       initializing = null;
@@ -132,13 +138,14 @@ export function createPerformanceAnalyticsQueryService() {
     }
   }
 
+  // Only the worker computation is shared. Projection, actor-specific options and
+  // exports remain outside this service. Never retain finished results here.
+  const inFlight = new Map();
+  let queue = Promise.resolve();
+  let generation = 0;
+  let joined = 0;
   async function query(input) {
-    const target = await ensure(input);
-    const id = ++sequence;
-    const result = new Promise((resolve, reject) => target.pending.set(id, { resolve, reject }));
-    target.worker.postMessage({
-      type: "query",
-      id,
+    const message = {
       filters: input.filters || {},
       scopes: input.scopes || {},
       limits: input.limits || {},
@@ -146,19 +153,51 @@ export function createPerformanceAnalyticsQueryService() {
       onlyRussia: input.onlyRussia !== false,
       scope: input.scope || "",
       params: input.params || {},
+    };
+    const key = createHash("sha256").update(serialize([input.dataVersion, message])).digest("hex");
+    const pending = inFlight.get(key);
+    if (pending) {
+      joined++;
+      return structuredClone(await pending);
+    }
+
+    // One synchronous worker. Serialize version transitions with queries so a
+    // partition refresh cannot replace the facts of an outstanding request.
+    const epoch = generation;
+    const task = queue.then(async () => {
+      if (generation !== epoch) throw new Error("经营贡献筛选服务已关闭");
+      const target = await ensure(input, epoch);
+      if (generation !== epoch) throw new Error("经营贡献筛选服务已关闭");
+      const id = ++sequence;
+      return new Promise((resolve, reject) => {
+        target.worker.postMessage({ type: "query", id, ...message });
+        target.pending.set(id, { resolve, reject });
+      });
+    }).finally(() => {
+      if (inFlight.get(key) === task) inFlight.delete(key);
     });
-    return result;
+    inFlight.set(key, task);
+    queue = task.then(() => {}, () => {});
+    return task;
+  }
+
+  function stats() {
+    return { dispatched: sequence, joined, pending: inFlight.size };
   }
 
   async function close() {
+    generation++;
+    inFlight.clear();
     const targets = [...new Set([active, initializing].filter(Boolean))];
     active = null;
     initializing = null;
     await Promise.all(targets.map(async (target) => {
-      rejectPending(target, new Error("经营贡献筛选服务已关闭"));
+      const error = new Error("经营贡献筛选服务已关闭");
+      target.rejectReady(error);
+      rejectPending(target, error);
       await target.worker.terminate();
     }));
   }
 
-  return { query, close };
+  return { query, close, stats };
 }
