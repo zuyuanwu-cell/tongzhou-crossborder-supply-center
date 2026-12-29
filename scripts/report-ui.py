@@ -1,0 +1,62 @@
+import json,sys,shutil,re
+from datetime import datetime,timezone
+from playwright.sync_api import sync_playwright
+fixture=json.load(sys.stdin)
+base=fixture["baseUrl"]
+assert re.fullmatch(r"http://127\.0\.0\.1:\d+",base)
+with sync_playwright() as pw:
+    browser=pw.chromium.launch(executable_path=shutil.which("chromium"))
+    page=browser.new_page(viewport={"width":1440,"height":930},timezone_id="Asia/Shanghai")
+    page.clock.set_fixed_time(datetime(2026,12,29,3,tzinfo=timezone.utc))
+    page.set_default_timeout(8000)
+    errors=[]
+    page.on("pageerror",lambda e:errors.append(str(e)))
+    page.route("**/*",lambda r:r.continue_() if r.request.url.startswith(base+"/") else r.abort())
+    page.goto(base)
+    page.evaluate("token=>localStorage.setItem('tongzhou_auth_token',token)",fixture["tokens"]["admin"])
+    page.goto(base+"/?test=reports#performance")
+    page.locator(".report-toggle").click()
+    assert page.locator("#performance-dimensions select:visible").count()==6
+    page.locator(".report-toggle").click()
+    page.locator(".report-leaders summary").click()
+    page.locator(".performance-trend-card").wait_for()
+    page.locator(".report-leaders summary").click()
+    page.wait_for_timeout(600)
+    page.locator(".performance-tabs").get_by_text("店铺日报").click()
+    trigger=page.locator(".dr-trigger")
+    trigger.wait_for()
+    page.wait_for_timeout(600)
+    assert "昨天" in trigger.inner_text()
+    trigger.click()
+    dlg=page.locator(".dr dialog")
+    dlg.get_by_role("button",name="今天",exact=True).click()
+    assert dlg.get_by_label("2026年12月30日").is_disabled()
+    dlg.get_by_text("近7天").click()
+    assert dlg.get_by_label("开始日期").input_value()=="2026-12-23"
+    dlg.get_by_label("上个月").click()
+    dlg.get_by_label("2026年11月29日").click()
+    dlg.get_by_label("2026年12月5日").click()
+    dlg.get_by_text("应用").click()
+    assert "11月29日" in trigger.inner_text() and "12月5日" in trigger.inner_text()
+    page.locator(".dr-prior").click()
+    assert "11月22日" in trigger.inner_text()
+    page.set_viewport_size({"width":390,"height":844})
+    trigger.click()
+    assert dlg.locator(".dr-month:visible").count()==1
+    page.keyboard.press("Escape")
+    assert "11月22日" in trigger.inner_text()
+    page.set_viewport_size({"width":1440,"height":930})
+    rows=[dict(shopName="示例店铺"+str(i),shopKey=str(i),site="ID",owners=[dict(online=True,nodeName="节点"+str(i),storeName="示例")],dates=["2026-12-28"],cells={"2026-12-28":dict(status="missing" if i==1 else "verified",issues=[])}) for i in range(5)]
+    manual=[dict(code="example",title="待确认",shopName="示例"+str(i),dates=[],action="检查") for i in range(60)]
+    page.route("**/api/collector/quality*",lambda r:r.fulfill(json=dict(ok=True,settings=dict(windowDays=7,autoBackfill=True),stats=dict(yesterday=dict(verified=4,missing=1)),rows=rows,manual=manual,actions=[dict(type="backfill_failed",at="2026-12-28",note="演示")])))
+    page.goto(base+"/?test=reports#collectors")
+    page.locator(".dq-shop").first.wait_for()
+    page.get_by_label("筛选核验表").fill("节点1")
+    assert page.locator(".dq-shop").count()==1
+    page.locator(".dq-queue-card").click()
+    assert page.locator(".dq-queue li").count()==60
+    page.keyboard.press("Escape")
+    page.locator(".dq-actions summary").click()
+    page.locator(".dq-actions li").wait_for()
+    assert not errors,errors
+    print("Report layouts passed")

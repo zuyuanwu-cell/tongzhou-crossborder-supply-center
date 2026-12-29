@@ -1,0 +1,258 @@
+.shop-daily .shop-daily-filter-row.date-row {
+  display: block;
+}
+.dr {
+  --accent: #007f80;
+  display: flex;
+  align-items: center;
+  gap: 6px 14px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: #20344a;
+}
+.dr button {
+  font: inherit;
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  padding: 6px;
+  border-radius: 6px;
+}
+.dr button:focus-visible {
+  outline: 2px solid #1266b5;
+  outline-offset: -2px;
+}
+.dr .dr-trigger {
+  gap: 8px;
+  border: 1px solid #b1cdde;
+  background: white;
+  padding: 8px 11px;
+  flex-wrap: wrap;
+}
+.dr-trigger b,
+.dr-trigger svg {
+  color: var(--accent);
+}
+.dr .dr-prior {
+  color: #556981;
+  font-size: 12px;
+  text-align: left;
+}
+.dr dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  border: none;
+  padding: 0;
+  border-radius: 14px;
+  width: min(848px, 96vw);
+  max-width: none;
+  max-height: 92dvh;
+  color: #20344a;
+  background: #fff;
+  box-shadow: 0 24px 80px #132b4940;
+}
+.dr dialog::backdrop {
+  background: #132c4c55;
+}
+.dr-body {
+  display: grid;
+  grid-template-columns: 138px minmax(0, 1fr);
+}
+.dr-body aside {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  padding: 18px 12px;
+  border-right: 1px solid #dfe6ed;
+  background: #f8fafc;
+}
+.dr-body aside button,
+.dr-footer button {
+  border: 1px solid #d9e1e9;
+  min-height: 34px;
+  background: white;
+}
+.dr button:hover:not(:disabled),
+.dr-body aside button[aria-pressed="true"] {
+  background: #e6f7f5;
+  color: #006965;
+  border-color: var(--accent);
+}
+.dr-inputs,
+.dr-footer,
+.dr-inputs label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.dr-inputs,
+.dr-footer {
+  padding: 16px;
+  border-bottom: 1px solid #e0e7ed;
+}
+.dr-inputs b {
+  color: var(--accent);
+}
+.dr-inputs input {
+  min-width: 0;
+  width: 145px;
+  border: 1px solid #cdd9e4;
+  border-radius: 6px;
+  padding: 6px;
+  color: inherit;
+  background: white;
+  font: inherit;
+}
+.dr-calendar {
+  display: grid;
+  position: relative;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 14px;
+  gap: 20px;
+}
+.dr-nav {
+  position: absolute;
+  display: flex;
+  inset: 14px 14px auto;
+  pointer-events: none;
+}
+.dr-nav button {
+  pointer-events: auto;
+  width: 32px;
+  height: 32px;
+}
+.dr-nav button:nth-child(3) {
+  margin-left: auto;
+}
+.dr-month {
+  text-align: center;
+}
+.dr-month strong {
+  line-height: 32px;
+  font-size: 16px;
+}
+.dr-days {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  align-items: center;
+  row-gap: 3px;
+  margin-top: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.dr-days span {
+  color: #b7c2cc;
+}
+.dr-days span:nth-child(-n + 7) {
+  color: #687991;
+  line-height: 32px;
+}
+.dr-days button {
+  position: relative;
+  height: 35px;
+  border-radius: 0;
+  font-size: 14px;
+}
+.dr-days button[aria-pressed="true"] {
+  color: #056765;
+  background: #def5f3;
+}
+.dr-days .dr-edge[aria-pressed="true"],
+.dr-footer .dr-apply {
+  background: var(--accent);
+  color: white;
+  border-radius: 6px;
+}
+.dr-days [aria-current="date"]::after {
+  content: "";
+  position: absolute;
+  bottom: 3px;
+  width: 4px;
+  height: 4px;
+  background: currentColor;
+  border-radius: 50%;
+}
+.dr button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.dr-footer {
+  border-top: 1px solid #e0e7ed;
+  border-bottom: none;
+  justify-content: flex-end;
+}
+.dr-footer span {
+  margin-right: auto;
+  color: #5a7085;
+  font-size: 12px;
+}
+.dr-footer button {
+  padding: 6px 18px;
+}
+@media (max-width: 780px) {
+  .dr dialog {
+    width: min(440px, 96vw);
+  }
+  .dr-body,
+  .dr-calendar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .dr-body aside {
+    display: flex;
+    overflow: auto;
+    padding: 10px;
+  }
+  .dr-body aside button {
+    flex: none;
+    padding: 6px 12px;
+  }
+  .dr-month:last-child,
+  .dr-inputs b {
+    display: none;
+  }
+  .dr-inputs {
+    padding: 10px;
+    gap: 4px;
+  }
+  .dr-inputs label {
+    display: grid;
+    gap: 4px;
+    width: 48%;
+  }
+  .dr-inputs input {
+    width: 100%;
+    box-sizing: border-box;
+  }
+  .dr-footer {
+    padding: 10px;
+    position: sticky;
+    bottom: 0;
+    background: white;
+  }
+}
+.dr-field {
+  display: grid;
+  position: relative;
+  min-width: 0;
+}
+.dr-field input:not(:focus) {
+  color: transparent;
+}
+.dr-field span {
+  position: absolute;
+  inset: 0 25px 0 7px;
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.dr-field input:focus + span {
+  display: none;
+}

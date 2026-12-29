@@ -284,6 +284,7 @@ import "./theme-refresh.css";
 import "./movement-review.css";
 import { OutboundTrend } from "./OutboundTrend";
 import "./workspace-polish.css";
+import "./report-layout.css";
 import "../collaboration/shared/ui-tokens.css";
 import "../collaboration/shared/operational-ui.css";
 
@@ -10416,6 +10417,8 @@ function PerformanceAnalysisPage({
   const [projectGroup, setProjectGroup] = React.useState(payload?.filters.projectGroup || "");
   const [brand, setBrand] = React.useState(payload?.filters.brand || "");
   const [keyword, setKeyword] = React.useState(payload?.filters.keyword || "");
+  const [showDimensions, setShowDimensions] = React.useState(false);
+  const dimensionValues = [country, warehouseId, platform, shopName, projectGroup, brand].filter(Boolean);
   const [before, setBefore] = React.useState<PerformanceAnalyticsPayload | null>(null);
   const [rateDate, setRateDate] = React.useState("");
   const [rateDrafts, setRateDrafts] = React.useState<Record<string, string>>({});
@@ -10939,19 +10942,33 @@ function PerformanceAnalysisPage({
 
   return (
     <main className="performance-page">
+        <div className="performance-tabs">
+          {canReadRevenue && permissions.revenue ? <button className={tab === "daily" ? "active" : ""} type="button" onClick={() => openTab("daily")}><Store size={15} />店铺日报</button> : null}
+          <button className={tab === "products" ? "active" : ""} type="button" onClick={() => openTab("products")}>产品贡献 <span>{formatNumber(payload?.resultCounts?.products ?? payload?.products.length ?? 0)}</span></button>
+          <button className={tab === "brands" ? "active" : ""} type="button" onClick={() => openTab("brands")}>品牌贡献 <span>{formatNumber(payload?.resultCounts?.brands ?? payload?.brands.length ?? 0)}</span></button>
+          <button className={tab === "quality" ? "active" : ""} type="button" onClick={() => openTab("quality")}>数据校对中心 <span>{formatNumber(qualityIssueTypeCount)} 项</span></button>
+          {permissions.revenue ? <button className={tab === "sources" ? "active" : ""} type="button" onClick={() => openTab("sources")}><DatabaseZap size={15} />交易对账 <span>{formatPercentValue(transactionSource?.reconciliation.orderMatchRate)}</span></button> : null}
+          {permissions.cost ? <button className={tab === "costs" ? "active" : ""} type="button" onClick={() => openTab("costs")}><Settings size={15} />成本维护 <span>{formatNumber((payload?.packagingFeeRules.length || 0) + (payload?.metadata.enabledSupplementalCostCount || 0))}</span></button> : null}
+          <button className={tab === "shops" ? "active" : ""} type="button" onClick={() => openTab("shops")}>店铺归属 <span>{formatNumber(payload?.shopDirectory.shops.length || 0)}</span></button>
+        </div>
+
       {tab !== "daily" && <>
       <section className="performance-hero">
         <div>
-          <p className="eyebrow">Portfolio Performance</p>
-          <h2>货盘经营贡献</h2>
-          <p>默认查看近 90 天 WMS 已出库订单；外币按汇率折算人民币，销售成本包含对应国家直营成本和订单打包费。</p>
+          <div className="report-caption">
+            <h2>货盘经营贡献</h2>
+            <details className="report-note">
+              <summary>统计口径与版本</summary>
+              <p>默认查看近 90 天 WMS 已出库订单；外币按汇率折算人民币，销售成本包含对应国家直营成本和订单打包费。</p>
+              {payload?.queryDurationMs !== undefined ? <span>筛选 {formatNumber(payload.queryDurationMs)} ms · 版本 {payload.dataVersion || "—"}</span> : null}
+            </details>
+          </div>
           <div className="source-row">
             <span className={`status-pill ${officialData && !loading && !payload?.materializationStale ? "good" : "warning"}`}>{loading ? "正在读取汇总" : payload?.materializationStale ? "更新中" : orderJobRunning ? "WMS 订单同步中" : officialData ? "正式数据" : payload?.syncedAt ? "暂估数据" : "等待订单同步"}</span>
             <span>{loading ? "正在读取订单事实与国家成本，请稍候" : orderJobRunning ? "同步完成后会自动刷新分析" : payload?.syncedAt ? `数据截至 ${formatDateTime(payload.syncedAt)}` : "同步订单后开始分析"}</span>
             <span>{formatNumber(payload?.metadata.rowCount || 0)} 条订单行</span>
             {permissions.revenue && transactionSource ? <span>收入：{transactionSource.effective === "miaoshou" ? "妙手净销售额" : transactionSource.effective === "mixed" ? `按店铺切换 · ${transactionSource.reconciliation.effectiveShopCount || 0} 家用妙手` : transactionSource.requested === "shadow" ? "WMS 正式 · 妙手影子" : "WMS"}</span> : null}
             {payload?.materializationStale ? <span className="status-pill warning" role="status">{refreshStage || "后台更新中"} · 当前展示上一版快照</span> : null}
-            {payload?.queryDurationMs !== undefined ? <span>筛选 {formatNumber(payload.queryDurationMs)} ms · 版本 {payload.dataVersion || "—"}</span> : null}
           </div>
         </div>
         <div className="performance-hero-actions">
@@ -10959,6 +10976,26 @@ function PerformanceAnalysisPage({
           {canSync ? <button className="sync-button" type="button" onClick={() => onSyncOrders()} disabled={syncing || orderJobRunning}><DatabaseZap size={16} className={syncing || orderJobRunning ? "spinning" : ""} />{syncing || orderJobRunning ? "订单同步中" : "同步订单"}</button> : null}
         </div>
       </section>
+
+      <form className="performance-filter" onSubmit={submitFilters}>
+        <label><span>开始日期</span><input type="date" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} /></label>
+        <label><span>结束日期</span><input type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} /></label>
+        <label className="performance-search"><span>搜索</span><input value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="SKU、产品、品牌、订单" /></label>
+        <button className="ghost-button report-toggle" type="button" aria-controls="performance-dimensions"
+          aria-expanded={showDimensions} onClick={() => setShowDimensions(value => !value)}>
+          {showDimensions ? "收起筛选" : "更多筛选"}{dimensionValues.length ? `（${dimensionValues.length}）` : ""}<ChevronDown size={14} />
+        </button>
+        <div className="performance-filter-actions"><button className="ghost-button" type="button" onClick={resetFilters} disabled={busy}>重置</button><button className="sync-button" type="submit" disabled={busy}>{busy ? "计算中" : "应用筛选"}</button></div>
+        <div id="performance-dimensions" hidden={!showDimensions}>
+        <label><span>国家</span><select value={country} onChange={(event) => setCountry(event.target.value)}><option value="">全部国家</option>{payload?.options.countries.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
+        <label><span>仓库</span><select value={warehouseId} onChange={(event) => setWarehouseId(event.target.value)}><option value="">全部仓库</option>{payload?.options.warehouses.map((item) => <option key={item.warehouseId} value={item.warehouseId}>{item.warehouseName}</option>)}</select></label>
+        <label><span>平台</span><select value={platform} onChange={(event) => setPlatform(event.target.value)}><option value="">全部平台</option>{payload?.options.platforms.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
+        <label><span>店铺</span><select value={shopName} onChange={(event) => setShopName(event.target.value)}><option value="">全部店铺</option>{payload?.options.shops.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
+        <label><span>项目组</span><select value={projectGroup} onChange={(event) => setProjectGroup(event.target.value)}><option value="">全部项目组</option>{payload?.options.projectGroups.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
+        <label><span>品牌</span><select value={brand} onChange={(event) => setBrand(event.target.value)}><option value="">全部品牌</option>{payload?.options.brands.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
+        </div>
+        {!showDimensions && dimensionValues.length > 0 && <small className="report-selection">筛选条件 · {dimensionValues.join(" / ")}</small>}
+      </form>
 
       <section className={`performance-health ${officialData && (!permissions.revenue || revenueComplete) && (!permissions.cost || costComplete) && (!permissions.profit || profitComplete) ? "good" : "warning"}`}>
         <div>
@@ -11014,19 +11051,8 @@ function PerformanceAnalysisPage({
         </section>
       ) : null}
 
-      <form className="performance-filter" onSubmit={submitFilters}>
-        <label><span>开始日期</span><input type="date" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} /></label>
-        <label><span>结束日期</span><input type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} /></label>
-        <label><span>国家</span><select value={country} onChange={(event) => setCountry(event.target.value)}><option value="">全部国家</option>{payload?.options.countries.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
-        <label><span>仓库</span><select value={warehouseId} onChange={(event) => setWarehouseId(event.target.value)}><option value="">全部仓库</option>{payload?.options.warehouses.map((item) => <option key={item.warehouseId} value={item.warehouseId}>{item.warehouseName}</option>)}</select></label>
-        <label><span>平台</span><select value={platform} onChange={(event) => setPlatform(event.target.value)}><option value="">全部平台</option>{payload?.options.platforms.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
-        <label><span>店铺</span><select value={shopName} onChange={(event) => setShopName(event.target.value)}><option value="">全部店铺</option>{payload?.options.shops.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
-        <label><span>项目组</span><select value={projectGroup} onChange={(event) => setProjectGroup(event.target.value)}><option value="">全部项目组</option>{payload?.options.projectGroups.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
-        <label><span>品牌</span><select value={brand} onChange={(event) => setBrand(event.target.value)}><option value="">全部品牌</option>{payload?.options.brands.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
-        <label className="performance-search"><span>搜索</span><input value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="SKU、产品、品牌、订单" /></label>
-        <div className="performance-filter-actions"><button className="ghost-button" type="button" onClick={resetFilters} disabled={busy}>重置</button><button className="sync-button" type="submit" disabled={busy}>{busy ? "计算中" : "应用筛选"}</button></div>
-      </form>
-
+      <details className="report-leaders">
+        <summary>贡献最高的产品与品牌 · 最近 30 天趋势</summary>
       <section className="performance-leaders">
         <article>
           <p className="eyebrow">Top Product</p>
@@ -11051,18 +11077,9 @@ function PerformanceAnalysisPage({
         </article>
       </section>
 
+      </details>
       </>}
       <section className="performance-workspace">
-        <div className="performance-tabs">
-          {canReadRevenue && permissions.revenue ? <button className={tab === "daily" ? "active" : ""} type="button" onClick={() => openTab("daily")}><Store size={15} />店铺日报</button> : null}
-          <button className={tab === "products" ? "active" : ""} type="button" onClick={() => openTab("products")}>产品贡献 <span>{formatNumber(payload?.resultCounts?.products ?? payload?.products.length ?? 0)}</span></button>
-          <button className={tab === "brands" ? "active" : ""} type="button" onClick={() => openTab("brands")}>品牌贡献 <span>{formatNumber(payload?.resultCounts?.brands ?? payload?.brands.length ?? 0)}</span></button>
-          <button className={tab === "quality" ? "active" : ""} type="button" onClick={() => openTab("quality")}>数据校对中心 <span>{formatNumber(qualityIssueTypeCount)} 项</span></button>
-          {permissions.revenue ? <button className={tab === "sources" ? "active" : ""} type="button" onClick={() => openTab("sources")}><DatabaseZap size={15} />交易对账 <span>{formatPercentValue(transactionSource?.reconciliation.orderMatchRate)}</span></button> : null}
-          {permissions.cost ? <button className={tab === "costs" ? "active" : ""} type="button" onClick={() => openTab("costs")}><Settings size={15} />成本维护 <span>{formatNumber((payload?.packagingFeeRules.length || 0) + (payload?.metadata.enabledSupplementalCostCount || 0))}</span></button> : null}
-          <button className={tab === "shops" ? "active" : ""} type="button" onClick={() => openTab("shops")}>店铺归属 <span>{formatNumber(payload?.shopDirectory.shops.length || 0)}</span></button>
-        </div>
-
         {tab === "daily" && !payload ? <p role="status">正在读取店铺日报…</p> : tab === "daily" && canReadRevenue && permissions.revenue ? (
           <ShopDailyReport filters={{
             dateFrom: payload?.filters.dateFrom || defaults.dateFrom,

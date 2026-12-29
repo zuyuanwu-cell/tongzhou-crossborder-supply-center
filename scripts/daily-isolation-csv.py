@@ -34,7 +34,7 @@ with sync_playwright() as driver:
         page.wait_for_timeout(800)
         if "#performance" not in page.url:
             page.goto(base + "/#performance")
-        page.get_by_role("button", name="店铺日报", exact=True).click()
+        page.locator(".performance-tabs").get_by_role("button", name="店铺日报", exact=True).click()
         page.get_by_role("button", name=re.compile("待补数据")).first.wait_for()
         if entry["incomplete"]:
             page.get_by_role("button", name=re.compile("待补数据")).first.click()
