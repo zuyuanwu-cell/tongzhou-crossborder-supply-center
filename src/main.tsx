@@ -1,3 +1,4 @@
+import { CollectorCenter } from "./collector/CollectorCenter";
 import { ReportRows, afterSummary } from "./ReportRows";
 import { clearReportViews, watchReportSession } from "./api";
 import { ShopCenter } from "./ShopCenter";
@@ -264,20 +265,10 @@ import {
   updateAiConfig,
   uploadAiImage,
 } from "./api";
-import { WarehouseCollaborationTasks } from "./WarehouseCollaborationTasks";
-import { OzonOrderCenter } from "./OzonOrderCenter";
 import { makeWorkbook } from "./stockup/cost-settlement-export";
-import { DomesticInventoryCenter } from "./domestic-inventory/DomesticInventoryCenter";
-import { BusinessChainCenter } from "./business-chain/BusinessChainCenter";
-import { CollaborationIdentityAdmin } from "./CollaborationIdentityAdmin";
-import { VerificationCodeCenter } from "./VerificationCodeCenter";
 import { ShopDailyReport } from "./shop-daily/ShopDailyReport";
-import { CollectorCenter } from "./collector/CollectorCenter";
 import { WmsProductPriceSyncDialog } from "./WmsProductPriceSyncDialog";
 import { MiaoshouReconciliationDetails } from "./miaoshou/ReconciliationDetails";
-import { PartnerCollaborationWorkspace } from "./PartnerCollaborationWorkspace";
-import ReviewCenter from "./ReviewCenter";
-import QualificationCoveragePage from "./QualificationCoveragePage";
 import { I18nProvider, LegacyUiTranslator, localeOptions, normalizeUiLocale, translate, useI18n } from "./i18n";
 import { getQualificationExpiryInfo, qualificationExpiryRank, type QualificationExpiryStatus } from "./qualification-expiry";
 import { handoffToHermes } from "./hermes/handoff";
@@ -293,6 +284,15 @@ import "./catalog-tools.css";
 import "../collaboration/shared/ui-tokens.css";
 import "../collaboration/shared/operational-ui.css";
 
+const OzonOrderCenter = React.lazy(() => import("./OzonOrderCenter").then(module => ({ default: module.OzonOrderCenter })));
+const DomesticInventoryCenter = React.lazy(() => import("./domestic-inventory/DomesticInventoryCenter").then(module => ({ default: module.DomesticInventoryCenter })));
+const BusinessChainCenter = React.lazy(() => import("./business-chain/BusinessChainCenter").then(module => ({ default: module.BusinessChainCenter })));
+const WarehouseCollaborationTasks = React.lazy(() => import("./WarehouseCollaborationTasks").then(module => ({ default: module.WarehouseCollaborationTasks })));
+const CollaborationIdentityAdmin = React.lazy(() => import("./CollaborationIdentityAdmin").then(module => ({ default: module.CollaborationIdentityAdmin })));
+const VerificationCodeCenter = React.lazy(() => import("./VerificationCodeCenter").then(module => ({ default: module.VerificationCodeCenter })));
+const PartnerCollaborationWorkspace = React.lazy(() => import("./PartnerCollaborationWorkspace").then(module => ({ default: module.PartnerCollaborationWorkspace })));
+const ReviewCenter = React.lazy(() => import("./ReviewCenter"));
+const QualificationCoveragePage = React.lazy(() => import("./QualificationCoveragePage"));
 const StockupCollaborationCenter = React.lazy(() => import("./stockup/StockupCollaborationCenter").then(module => ({ default: module.StockupCollaborationCenter })));
 const MiaoshouListingWorkspace = React.lazy(() => import("./MiaoshouListingWorkspace").then(module => ({ default: module.MiaoshouListingWorkspace })));
 const TongzhouCanvasAiPanel = React.lazy(() => import("./TongzhouCanvasAiPanel").then(module => ({ default: module.TongzhouCanvasAiPanel })));

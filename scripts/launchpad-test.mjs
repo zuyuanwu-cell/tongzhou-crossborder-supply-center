@@ -51,7 +51,7 @@ try {
   assert.deepEqual((await call(tokens.warehouse, counts + "requests?mode=workbench-counts")).items, []);
   assert.equal((await call(tokens.warehouse, "/api/after-sales?mode=workbench-counts")).tickets, undefined);
   await call(tokens.distributor, counts + "shipments?mode=workbench-counts", "GET", undefined, 403);
-  const suite = ["catalog", "logistics", "supply", "analysis", "reports"].find(name => process.argv.includes("--" + name));
+  const suite = ["catalog", "logistics", "supply", "analysis", "reports", "modules"].find(name => process.argv.includes("--" + name));
   const script = suite === "reports" ? "report" : suite || "launchpad";
   const ui = spawnSync("python3", [`scripts/${script}-ui.py`], {
     input: JSON.stringify({ baseUrl, tokens, password }),

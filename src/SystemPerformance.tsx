@@ -55,6 +55,9 @@ export function SystemPerformance() {
       </div>)}
       <details><summary>接口耗时排名 · 最多 8 项</summary>
         <p>每个接口取最近最多 300 次请求，95% 的响应耗时不超过所列值。请求数和服务端错误数为累计值。</p>
+        {data.reportEncoding && <p>报表响应自服务启动以来已复用 {data.reportEncoding.hits} 次，
+          合并并发请求 {data.reportEncoding.joined} 次，实际编码 {data.reportEncoding.encoded} 次。
+          当前缓存 {data.reportEncoding.entries} 份，占用 {(data.reportEncoding.bytes / 1048576).toFixed(1)} MiB。</p>}
         {data.routes.map(row => <div className="perf-row" key={row.route}>
           <code>{row.route}</code><small>{row.count} 次 · {row.errors} 次错误</small>
           <b className={row.p95Ms >= data.slowThresholdMs ? "perf-slow" : ""}>{duration(row.p95Ms)}</b>

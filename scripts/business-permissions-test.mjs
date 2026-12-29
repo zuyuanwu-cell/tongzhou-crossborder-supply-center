@@ -289,7 +289,11 @@ try {
     assert.deepEqual(result.rows.map(r=>r.sku), ["SKU-0"]);
     assert.equal(result.rows[0].outboundQty, 2);
   }
-  const stats = (await call(admin, "/api/system/performance")).comparisonReads;
+  const diagnostics = await call(admin, "/api/system/performance");
+  assert.ok(diagnostics.reportEncoding.encoded > 0);
+  assert.ok(diagnostics.reportEncoding.hits + diagnostics.reportEncoding.joined > 0);
+  assert.ok(diagnostics.reportEncoding.bytes <= 12 * 1024 * 1024);
+  const stats = diagnostics.comparisonReads;
   assert.equal(stats.builds, 1);
   assert.equal(stats.hits + stats.joined, 7);
   const other = await account("compareother", ["movement_analysis", "movement_inventory"], { skus: ["SKU-1"] });

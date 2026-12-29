@@ -42,7 +42,7 @@ import { initInventoryLedgerStore } from "./inventory-ledger-db.js";
 import { buildInventoryDailyLedger, inventoryMovementsFromDailyLedger } from "./inventory-daily-ledger.js";
 import { buildMovementComparison, resolveMovementComparisonRanges } from "./movement-comparison.js";
 import { addBusinessDays, dateKeyInTimezone as formatDateKeyInTimezone } from "./date-time.js";
-import { configuredCorsOrigin, corsHeaders, encodeJsonResponseAsync } from "./http-response.js";
+import { configuredCorsOrigin, corsHeaders, createViewEncoder, encodeJsonResponseAsync } from "./http-response.js";
 import { createRequestTiming } from "./request-timing.js";
 import { flushAllPersistSchedulers, persistSchedulerStatus, setPersistBlockReporter } from "./sqljs-persist-scheduler.js";
 import { buildStockupPayload } from "./stockup-center.js";
@@ -4053,6 +4053,7 @@ setPersistBlockReporter((name, ms) => requestTiming.recordBlock(name, ms));
 // Validators only identify the exact authorized snapshot, after all route checks.
 // Rebuilding even an identical snapshot deliberately causes a cache miss.
 const viewIds = new WeakMap();
+const viewEncoder = createViewEncoder();
 function sendView(req, res, payload, project = value => value) {
   const snapshot = payload;
   if (!snapshot || typeof snapshot !== "object") return sendJson(res, 200, payload);
@@ -4061,12 +4062,12 @@ function sendView(req, res, payload, project = value => value) {
   const tag = 'W/"' + createHash("sha256").update(JSON.stringify(key)).digest("hex") + '"';
   res.setHeader("Cache-Control", "private, no-store");
   res.setHeader("ETag", tag);
-  if (req.headers["if-none-match"] !== tag) return sendJson(res, 200, project(payload));
+  if (req.headers["if-none-match"] !== tag) return sendJson(res, 200, project(payload), tag);
   res.writeHead(304, corsHeaders(corsAllowedOrigin));
   res.end();
 }
 
-function sendJson(res, status, payload) {
+function sendJson(res, status, payload, viewTag) {
   // 大响应在线程池里压缩，压缩期间其他请求照常处理；同一个响应只发一次。
   if (res.sendJsonPending || res.headersSent) {
     console.warn(`[sendJson] 重复响应已忽略：${status}`);
@@ -4074,7 +4075,8 @@ function sendJson(res, status, payload) {
   }
   res.sendJsonPending = true;
   let syncError = null;
-  encodeJsonResponseAsync(payload, res.requestAcceptEncoding || "", (error, encoded) => {
+  const encode = viewTag ? viewEncoder.encode.bind(null, viewTag) : encodeJsonResponseAsync;
+  encode(payload, res.requestAcceptEncoding || "", (error, encoded) => {
     if (error) {
       // JSON 序列化失败是同步报告的，交给调用方原有的错误处理。
       res.sendJsonPending = false;
@@ -10063,6 +10065,7 @@ const server = http.createServer(async (req, res) => {
         scheduler: syncScheduler.status(),
         dailyReads: { ...dailyReads, pending: dailyPending.size },
         analyticsReads: performanceAnalyticsQueryService.stats(),
+        reportEncoding: viewEncoder.stats(),
         comparisonReads: { ...comparisonReads, pending: comparisonPending.size },
         diskFreeGb: disk ? Math.round(disk.bavail * disk.bsize / 1073741824 * 10) / 10 : null,
         cpuSeconds: Math.round((process.cpuUsage().user + process.cpuUsage().system) / 1e6),

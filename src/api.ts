@@ -8363,6 +8363,7 @@ export type SystemPerformanceSnapshot = {
   scheduler?: Omit<PerformanceScheduler,"tasks"> & {
     tasks: Array<PerformanceScheduler["tasks"][number] & { waiting: boolean; rerunQueued: boolean }>;
   };
+  reportEncoding?: { hits: number; joined: number; encoded: number; bytes: number; entries: number; pending: number };
   dailyReads?: { hits: number; joined: number; builds: number; pending: number };
   diskFreeGb: number | null;
   cpuSeconds: number;
