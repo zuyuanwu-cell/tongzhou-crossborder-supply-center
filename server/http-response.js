@@ -73,3 +73,51 @@ export function corsHeaders(origin = "") {
     Vary: "Origin, Accept-Encoding",
   };
 }
+
+// Only use with sendView's session-, route- and snapshot-bound validator.
+// Keep bytes, never source objects, authentication headers or query strings.
+export function createViewEncoder({ maxBytes = 12 * 1024 * 1024, maxEntries = 64 } = {}) {
+  const recent = new Map();
+  const pending = new Map();
+  let bytes = 0;
+  let hits = 0;
+  let joined = 0;
+  let encoded = 0;
+
+  function encode(tag, payload, acceptEncoding, done) {
+    const key = tag + ":" + pickEncoding(acceptEncoding);
+    const cached = recent.get(key);
+    if (cached) {
+      hits++;
+      recent.delete(key);
+      recent.set(key, cached);
+      return done(null, cached);
+    }
+    const listeners = pending.get(key);
+    if (listeners) {
+      joined++;
+      listeners.push(done);
+      return;
+    }
+    encoded++;
+    const callbacks = [done];
+    pending.set(key, callbacks);
+    encodeJsonResponseAsync(payload, acceptEncoding, (error, result) => {
+      pending.delete(key);
+      if (!error && result.rawBytes >= 1024 && result.body.length <= maxBytes) {
+        recent.set(key, result);
+        bytes += result.body.length;
+        while (bytes > maxBytes || recent.size > maxEntries) {
+          const oldest = recent.keys().next().value;
+          bytes -= recent.get(oldest).body.length;
+          recent.delete(oldest);
+        }
+      }
+      for (const callback of callbacks) callback(error, result);
+    });
+  }
+  return {
+    encode,
+    stats: () => ({ hits, joined, encoded, bytes, entries: recent.size, pending: pending.size }),
+  };
+}

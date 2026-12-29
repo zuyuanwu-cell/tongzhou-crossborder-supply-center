@@ -114,7 +114,7 @@ function movementSortValue(item, key) {
   return 0;
 }
 
-// Only retain the last view of an already permission-projected, immutable snapshot.
+// Bound each immutable snapshot to one warehouse and a few recent filter results.
 // A different snapshot or user scope never reuses the previous page's rows.
 const views = new WeakMap();
 const collator = new Intl.Collator("zh-CN");
@@ -162,15 +162,27 @@ function selectRows(payload, query) {
       });
     view.countries = [...new Set(view.scoped.map((item) => item.country).filter(Boolean))].sort(collator.compare);
     view.warehouse = warehouse;
-    view.key = null;
+    view.matches = new Map();
+    view.references = 0;
+    view.search = null;
   }
   const key = JSON.stringify([country, status, keyword, sortKey, sortDirection]);
-  if (view.key === key) return view;
+  const cached = view.matches.get(key);
+  if (cached) {
+    view.matches.delete(key);
+    view.matches.set(key, cached);
+    return cached;
+  }
+  // Build searchable strings only when requested, once per warehouse selection.
+  if (keyword && !view.search) {
+    view.search = view.scoped.map(item =>
+      [item.sku, item.name, item.brand, item.category, item.country].join(" ").toLowerCase());
+  }
   const direction = sortDirection === "asc" ? 1 : -1;
-  const filtered = view.scoped.filter((item) =>
+  const filtered = view.scoped.filter((item, index) =>
     (country === "全部" || item.country === country) &&
     (status === "全部" || displayStatus(item) === status) &&
-    (!keyword || [item.sku, item.name, item.brand, item.category, item.country].join(" ").toLowerCase().includes(keyword)));
+    (!keyword || view.search[index].includes(keyword)));
   filtered.sort((a, b) => {
     const left = movementSortValue(a, sortKey);
     const right = movementSortValue(b, sortKey);
@@ -179,10 +191,17 @@ function selectRows(payload, query) {
     return order * direction || collator.compare(a.sku, b.sku) ||
       collator.compare(a.country, b.country) || collator.compare(a.id, b.id);
   });
-  view.filtered = filtered;
-  view.risks = filtered.filter(isRisk);
-  view.key = key;
-  return view;
+  const risks = filtered.filter(isRisk);
+  const result = { filtered, risks, countries: view.countries, warehouses: view.warehouses };
+  view.matches.set(key, result);
+  view.references += filtered.length + risks.length;
+  // Always keep the latest selection for pagination, even on oversized snapshots.
+  while (view.matches.size > 1 && (view.matches.size > 6 || view.references > 100_000)) {
+    const [oldest, rows] = view.matches.entries().next().value;
+    view.references -= rows.filtered.length + rows.risks.length;
+    view.matches.delete(oldest);
+  }
+  return result;
 }
 
 export function movementPage(payload, query = {}) {
