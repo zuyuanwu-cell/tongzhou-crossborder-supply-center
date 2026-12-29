@@ -38,7 +38,9 @@ with sync_playwright() as pw:
     page.locator(".performance-trend-card").wait_for()
     page.locator(".report-leaders summary").click()
     page.wait_for_timeout(600)
-    page.locator(".performance-tabs").get_by_text("店铺日报").click()
+    with page.expect_response(lambda r:r.url==daily.value.url) as returning:
+        page.locator(".performance-tabs").get_by_text("店铺日报").click()
+    assert returning.value.status==304, returning.value.status
     trigger=page.locator(".dr-trigger")
     trigger.wait_for()
     page.wait_for_timeout(600)

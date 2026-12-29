@@ -130,3 +130,26 @@ for (const stopEarly of [false, true]) {
 }
 
 console.log("sync scheduler tests passed");
+
+{
+  let time = Date.parse("2026-12-01T00:00:00Z");
+  const runs = [];
+  const scheduler = createSyncScheduler({
+    now: () => new Date(time),
+    deferAutomatic: id => id !== "light",
+  });
+  for (const id of ["manual", "bulk", "light"]) {
+    scheduler.register({ id, run: () => { runs.push(id); } });
+  }
+  await scheduler.tick();
+  await scheduler.waitForIdle();
+  assert.deepEqual(runs, ["light"]);
+  await scheduler.trigger("manual");
+  await scheduler.waitForIdle();
+  assert.deepEqual(runs, ["light", "manual"]);
+  time += 30_000;
+  await scheduler.tick();
+  await scheduler.waitForIdle();
+  assert.deepEqual(runs, ["light", "manual", "bulk"]);
+  console.log("Busy reports defer bulk automation without starving it or delaying manual sync");
+}

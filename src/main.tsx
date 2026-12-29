@@ -1,3 +1,5 @@
+import { ReportRows, afterSummary } from "./ReportRows";
+import { clearReportViews, watchReportSession } from "./api";
 import { ShopCenter } from "./ShopCenter";
 import { AgentConnect } from "./AgentConnect";
 import { Home } from "lucide-react";
@@ -1191,9 +1193,35 @@ function App() {
   const [productSearchKeyword, setProductSearchKeyword] = React.useState("");
   const [confirmRequest, setConfirmRequest] = React.useState<ConfirmRequest | null>(null);
   const internal = canViewInternalCatalog(currentUser);
-  const permissionSignature = [...(currentUser.permissions || [])].sort().join("|");
+  const permissionSignature = JSON.stringify([currentUser.id, currentUser.role, [...(currentUser.permissions || [])].sort(),
+    currentUser.dataScopes, currentUser.externalOrg]);
+  const historyRequest = React.useRef<AbortController | null>(null);
+  const lastOrder = React.useRef<Parameters<typeof fetchOrderAnalysis>[0]>({ scope: "shenniu" });
+  const lastPerformance = React.useRef<Parameters<typeof fetchPerformanceAnalytics>[0]>({});
+  const lastHistory = React.useRef<NonNullable<Parameters<typeof fetchMovementHistory>[0]>>({});
+
+  React.useLayoutEffect(() => {
+    clearReportViews();
+    lastOrder.current = { scope: "shenniu" };
+    lastPerformance.current = {};
+    lastHistory.current = {};
+    setMovementHistoryPayload(null);
+    setOrderAnalysisPayload(null);
+    setPerformanceAnalyticsPayload(null);
+  }, [permissionSignature]);
 
   const dailyRoute = activeView === "经营贡献" && isDailyRoute(currentHash) && hasUserPermission(currentUser, "performance_revenue");
+  // Keep inactive reports only in the conditional cache, never in the next render.
+  React.useLayoutEffect(() => {
+    if (activeView !== "动销分析") setMovementHistoryPayload(null);
+    if (hashForView(activeView) !== "#order-analysis") setOrderAnalysisPayload(null);
+    if (activeView !== "经营贡献") setPerformanceAnalyticsPayload(null);
+  }, [activeView]);
+  React.useLayoutEffect(() => () => {
+    historyRequest.current?.abort();
+    orderRequest.current?.abort();
+    performanceAnalyticsAbortRef.current?.abort();
+  }, [activeView, dailyRoute, permissionSignature]);
   const catalog = payload?.catalog?.length ? payload.catalog : fallbackCatalog;
   const totalInventory = dashboardSummary?.counts.totalInventory ?? catalog.reduce((sum, product) => sum + (product.stockQty || 0), 0);
   const totalOrders = dashboardSummary?.counts.todayOrders ?? 0;
@@ -1210,11 +1238,24 @@ function App() {
 
   React.useEffect(() => {
     void loadCurrentUser();
+    return watchReportSession(() => {
+      setAuthReady(false);
+      setMovementHistoryPayload(null);
+      setOrderAnalysisPayload(null);
+      setPerformanceAnalyticsPayload(null);
+      void loadCurrentUser();
+    });
   }, []);
 
   React.useEffect(() => {
     if (!authReady) return;
-    const refreshPermissions = () => { void loadCurrentUser({ preserveOnError: true }); };
+    let checking = false;
+    const refreshPermissions = async () => {
+      if (checking || document.hidden) return;
+      checking = true;
+      try { await loadCurrentUser({ preserveOnError: true }); }
+      finally { checking = false; }
+    };
     const handleVisibilityChange = () => {
       if (!document.hidden) refreshPermissions();
     };
@@ -1278,10 +1319,21 @@ function App() {
   }, [permissionSignature, activeView, stockupPayload?.outsourcingRefreshing]);
 
   React.useEffect(() => {
-    const timer = window.setInterval(() => {
+    let overdue = false;
+    const resume = () => {
+      if (!overdue || document.hidden) return;
+      overdue = false;
       loadVisibleViewData(true);
+    };
+    const timer = window.setInterval(() => {
+      overdue = true;
+      resume();
     }, AUTO_SYNC_INTERVAL_MS);
-    return () => window.clearInterval(timer);
+    document.addEventListener("visibilitychange", resume);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", resume);
+    };
   }, [permissionSignature, activeView, dailyRoute]);
 
   React.useEffect(() => {
@@ -1408,10 +1460,16 @@ function App() {
 
   async function loadMovementHistory(input: { date?: string; from?: string; to?: string; warehouseId?: string; sku?: string; timezone?: string } = {}) {
     try {
-      const data = await fetchMovementHistory(input);
+      historyRequest.current?.abort();
+      const controller = new AbortController();
+      historyRequest.current = controller;
+      const data = await fetchMovementHistory(input, controller.signal);
+      if (controller.signal.aborted) return;
+      lastHistory.current = input;
       setMovementHistoryPayload(data);
       setModuleLoadError(["#movement-analysis"]);
     } catch (requestError) {
+      if (requestError instanceof DOMException && requestError.name === "AbortError") return;
       setModuleLoadError(["#movement-analysis"], requestError instanceof Error ? requestError.message : "动销趋势读取失败");
     }
   }
@@ -1423,6 +1481,7 @@ function App() {
     try {
       const data = await fetchOrderAnalysis(input, controller.signal);
       if (controller.signal.aborted) return;
+      lastOrder.current = input;
       setOrderAnalysisPayload(data);
       setModuleLoadError(["#order-analysis"]);
     } catch (requestError) {
@@ -1440,7 +1499,8 @@ function App() {
     setPerformanceAnalyticsLoading(true);
     try {
       const data = await fetchPerformanceAnalytics(input, controller.signal);
-      if (performanceAnalyticsRequestRef.current === requestId) {
+      if (!controller.signal.aborted && performanceAnalyticsRequestRef.current === requestId) {
+        lastPerformance.current = input;
         setPerformanceAnalyticsPayload(data);
         setModuleLoadError(["#performance"]);
       }
@@ -1685,10 +1745,10 @@ function App() {
         if (hasUserPermission(currentUser, "inventory_value")) void loadInventoryValue(inventoryValuePayload?.filters || {});
         break;
       case "#movement-analysis":
-        if (hasUserPermission(currentUser, "movement_analysis")) void loadMovementHistory();
+        if (hasUserPermission(currentUser, "movement_analysis")) void loadMovementHistory(lastHistory.current);
         break;
       case "#order-analysis":
-        if (hasUserPermission(currentUser, "order_analysis")) void loadOrderAnalysis({ scope: "shenniu" });
+        if (hasUserPermission(currentUser, "order_analysis")) void loadOrderAnalysis(lastOrder.current);
         break;
       case "#performance":
         // Daily has its own scoped endpoint and does not consume contribution totals.
@@ -1696,7 +1756,7 @@ function App() {
           performanceAnalyticsAbortRef.current?.abort();
           setModuleLoadError(["#performance"]);
         } else if (hasUserPermission(currentUser, "performance_analysis")) {
-          void loadPerformanceAnalytics(performanceAnalyticsPayload?.filters || {});
+          void loadPerformanceAnalytics(lastPerformance.current);
         }
         break;
       case "#stockup":
@@ -2343,7 +2403,7 @@ function App() {
         ) : activeView === "店铺中心" ? (
           <ShopCenter key={currentUser.id} />
         ) : activeView === "经营贡献" ? (
-          <PerformanceAnalysisPage
+          <PerformanceAnalysisPage key={permissionSignature}
             canReadRevenue={hasUserPermission(currentUser,"performance_revenue")}
             canReadCost={hasUserPermission(currentUser,"performance_cost")}
             canReconcile={hasUserPermission(currentUser, "inventory_reconciliation")}
@@ -2402,7 +2462,7 @@ function App() {
         ) : activeView === "复盘中心" ? (
           <ReviewCenter />
         ) : activeView === "订单分析" ? (
-          <OrderAnalysisPage
+          <OrderAnalysisPage key={permissionSignature}
             payload={orderAnalysisPayload}
             onLoadOrderAnalysis={loadOrderAnalysis}
             onUpdateShopAlias={async (shopName, alias) => {
@@ -2467,7 +2527,8 @@ function App() {
             }}
           />
         ) : activeView === "动销分析" ? (
-          <MovementAnalysisPage
+          <MovementAnalysisPage key={permissionSignature}
+            initialFilters={lastHistory.current}
             movementHistoryPayload={movementHistoryPayload}
             onLoadMovementHistory={loadMovementHistory}
             onCaptureMovementHistory={handleCaptureMovementHistory}
@@ -11182,11 +11243,11 @@ function PerformanceAnalysisPage({
             <div className="performance-contribution-row head">
               <span>产品 / 品牌</span><span>销量</span>{permissions.revenue ? <span>人民币销售额</span> : null}<span>贡献</span>{permissions.cost ? <span>{contributionActive ? "同口径经营成本" : "同口径销售成本"}</span> : null}{permissions.profit ? <><span>{contributionActive ? "贡献利润" : "预估毛利"}</span><span>利润率</span></> : null}<span>覆盖</span>
             </div>
-            {(payload?.products || []).slice(0, 100).map((row, index) => {
+            <ReportRows key={"products" + JSON.stringify(payload?.filters)} rows={(payload?.products || []).slice(0, 100)}>{(row, index) => {
               const basis = profitBasis(row, contributionActive);
               return (
               <article className="performance-contribution-row" key={row.key}>
-                <span className="performance-name-cell"><b>{String(index + 1).padStart(2, "0")}</b>{row.imageUrl ? <img src={row.imageUrl} alt={`${row.productName || row.sku || "产品"}缩略图`} /> : <span className="performance-product-placeholder"><Boxes size={17} /></span>}<span><strong>{row.productName}</strong><small>{row.sku} · {row.brand}</small></span></span>
+                <span className="performance-name-cell"><b>{String(index + 1).padStart(2, "0")}</b>{row.imageUrl ? <img loading="lazy" decoding="async" src={row.imageUrl} alt={`${row.productName || row.sku || "产品"}缩略图`} /> : <span className="performance-product-placeholder"><Boxes size={17} /></span>}<span><strong>{row.productName}</strong><small>{row.sku} · {row.brand}</small></span></span>
                 <strong>{formatNumber(row.quantity)}</strong>
                 {permissions.revenue ? <strong>{performanceRowRevenueReady(row) ? formatCny(row.salesCny) : performanceRowRevenuePendingLabel(row)}<small>{(row.amountsByCurrency || []).map((item) => formatOriginalAmount(item.amount, item.currency)).join(" · ")}</small></strong> : null}
                 <span>{performanceRowRevenueReady(row) ? formatPercentValue(row.contributionRate) : performanceRowRevenuePendingLabel(row)}</span>
@@ -11194,19 +11255,19 @@ function PerformanceAnalysisPage({
                 {permissions.profit ? <><strong className={!basis.ready ? "" : Number(basis.value) < 0 ? "negative" : "positive"}>{basis.ready ? formatCny(basis.value) : "待计算"}</strong><span>{basis.ready ? formatPercentValue(basis.margin) : "—"}</span></> : null}
                 <span>{performanceRowRevenueReady(row) ? profitCoverageText(basis.coverage ?? row.revenueCoverageRate) : performanceRowRevenuePendingLabel(row)}</span>
               </article>
-            ); })}
+            ); }}</ReportRows>
           </div>
         ) : tab === "brands" ? (
           <div className="performance-table-wrap">
             <div className="performance-contribution-row brand-row-table head"><span>品牌</span><span>SKU</span><span>销量</span>{permissions.revenue ? <span>人民币销售额</span> : null}<span>贡献</span>{permissions.cost ? <span>{contributionActive ? "同口径经营成本" : "同口径销售成本"}</span> : null}{permissions.profit ? <><span>{contributionActive ? "贡献利润" : "预估毛利"}</span><span>利润率</span></> : null}</div>
-            {(payload?.brands || []).map((row, index) => {
+            <ReportRows key={"brands" + JSON.stringify(payload?.filters)} rows={(payload?.brands || [])}>{(row, index) => {
               const basis = profitBasis(row, contributionActive);
               return (
               <article className="performance-contribution-row brand-row-table" key={row.key}>
                 <span className="performance-brand-cell"><b>{String(index + 1).padStart(2, "0")}</b><span><strong>{row.brand}</strong><small>{formatNumber(row.orderCount)} 单 · {formatNumber(row.warehouseCount)} 仓</small></span></span>
                 <strong>{formatNumber(row.skuCount)}</strong><strong>{formatNumber(row.quantity)}</strong>{permissions.revenue ? <strong>{performanceRowRevenueReady(row) ? formatCny(row.salesCny) : performanceRowRevenuePendingLabel(row)}</strong> : null}<span>{performanceRowRevenueReady(row) ? formatPercentValue(row.contributionRate) : performanceRowRevenuePendingLabel(row)}</span>{permissions.cost ? <span>{basis.ready ? formatCny(basis.cost) : "待同口径"}<small>{Number(row.costCoverageRate || 0) > 0 ? `已识别 ${formatCny(contributionActive ? row.operatingCostCny : row.cogsCny)} · 覆盖 ${formatPercentValue(row.costCoverageRate)}` : ""}</small></span> : null}{permissions.profit ? <><strong className={!basis.ready ? "" : Number(basis.value) < 0 ? "negative" : "positive"}>{basis.ready ? formatCny(basis.value) : "待计算"}</strong><span>{basis.ready ? formatPercentValue(basis.margin) : "—"}</span></> : null}
               </article>
-            ); })}
+            ); }}</ReportRows>
           </div>
         ) : tab === "quality" ? (
           <div className="performance-quality-layout">
@@ -11837,7 +11898,7 @@ function OrderAnalysisPage({
             <span>店铺数</span>
             <span>平台数</span>
           </div>
-          {(payload?.byProduct || []).map((item, index) => (
+          <ReportRows key={"byProduct" + JSON.stringify(payload?.filters)} rows={(payload?.byProduct || [])}>{(item, index) => (
             <article className="order-analysis-row" key={item.key}>
               <span className="order-product-cell">
                 <button
@@ -11847,7 +11908,7 @@ function OrderAnalysisPage({
                   disabled={!item.imageUrl}
                   title={item.imageUrl ? "点击查看大图" : "暂无图片"}
                 >
-                  {item.imageUrl ? <img src={item.imageUrl} alt={`${item.productName || item.sku || "产品"}缩略图`} /> : <PackageCheck size={18} />}
+                  {item.imageUrl ? <img loading="lazy" decoding="async" src={item.imageUrl} alt={`${item.productName || item.sku || "产品"}缩略图`} /> : <PackageCheck size={18} />}
                 </button>
                 <span><strong>{index + 1}. {item.productName}</strong><small>{item.sku}</small></span>
               </span>
@@ -11858,7 +11919,7 @@ function OrderAnalysisPage({
               <span>{formatNumber(item.shopCount)}</span>
               <span>{formatNumber(item.platformCount)}</span>
             </article>
-          ))}
+          )}</ReportRows>
         </div>
       </section>
       {aliasMessage ? <div className="notice good compact-notice" role="status">{aliasMessage}</div> : null}
@@ -11921,6 +11982,7 @@ function formatSignedComparisonQty(value: number | null) {
 }
 
 function MovementAnalysisPage({
+  initialFilters,
   movementHistoryPayload,
   onLoadMovementHistory,
   onCaptureMovementHistory,
@@ -11928,6 +11990,7 @@ function MovementAnalysisPage({
   canExport,
   canCompare,
 }: {
+  initialFilters: NonNullable<Parameters<typeof fetchMovementHistory>[0]>;
   movementHistoryPayload: MovementHistoryPayload | null;
   onLoadMovementHistory: (input?: { date?: string; from?: string; to?: string; warehouseId?: string; sku?: string; timezone?: string }) => Promise<void>;
   onCaptureMovementHistory: (input?: { date?: string; from?: string; to?: string; warehouseId?: string; sku?: string; timezone?: string }) => Promise<MovementHistoryPayload>;
@@ -11936,12 +11999,12 @@ function MovementAnalysisPage({
   canCompare: boolean;
 }) {
   const [busy, setBusy] = React.useState(false);
-  const [date, setDate] = React.useState("");
-  const [from, setFrom] = React.useState("");
-  const [to, setTo] = React.useState("");
-  const [warehouseId, setWarehouseId] = React.useState("");
-  const [sku, setSku] = React.useState("");
-  const [timezone, setTimezone] = React.useState("Asia/Shanghai");
+  const [date, setDate] = React.useState(initialFilters.date || "");
+  const [from, setFrom] = React.useState(initialFilters.from || "");
+  const [to, setTo] = React.useState(initialFilters.to || "");
+  const [warehouseId, setWarehouseId] = React.useState(initialFilters.warehouseId || "");
+  const [sku, setSku] = React.useState(initialFilters.sku || "");
+  const [timezone, setTimezone] = React.useState(initialFilters.timezone || "Asia/Shanghai");
   const [pageSize, setPageSize] = React.useState(50);
   const [page, setPage] = React.useState(1);
   const [comparisonBusy, setComparisonBusy] = React.useState(false);
@@ -11957,6 +12020,8 @@ function MovementAnalysisPage({
   const [historyExportMessage, setHistoryExportMessage] = React.useState("");
   const [comparisonPage, setComparisonPage] = React.useState(1);
   const comparisonAutoLoaded = React.useRef(false);
+  const comparisonRequest = React.useRef<AbortController | null>(null);
+  React.useEffect(() => () => comparisonRequest.current?.abort(), []);
   const snapshot = movementHistoryPayload?.snapshot || null;
   const rows = snapshot?.rows || [];
   const totals = snapshot?.totals;
@@ -12023,6 +12088,10 @@ function MovementAnalysisPage({
       setComparisonMessage("自定义周期需要选择开始日期和结束日期。");
       return;
     }
+    comparisonAutoLoaded.current = true;
+    comparisonRequest.current?.abort();
+    const controller = new AbortController();
+    comparisonRequest.current = controller;
     setComparisonBusy(true);
     setComparisonMessage("");
     try {
@@ -12034,26 +12103,29 @@ function MovementAnalysisPage({
         warehouseId: overrides.warehouseId ?? comparisonWarehouseId,
         sku: overrides.sku ?? comparisonSku,
         timezone: overrides.timezone || timezone,
-      });
+      }, controller.signal);
+      if (controller.signal.aborted) return;
       setComparisonPayload(result);
       setComparisonPage(1);
       setComparisonMessage(result.baselineAvailable
         ? `已对比 ${result.ranges.current.label} 与 ${result.ranges.previous.label}`
         : "当前区间有快照，但没有找到上期基准快照。");
     } catch (error) {
+      if (controller.signal.aborted) return;
       setComparisonMessage(error instanceof Error ? error.message : "动销与库存对比加载失败");
     } finally {
-      setComparisonBusy(false);
+      if (!controller.signal.aborted) setComparisonBusy(false);
     }
   }
 
   React.useEffect(() => {
     const anchorDate = movementHistoryPayload?.selectedDate || "";
-    if (!anchorDate || comparisonAutoLoaded.current) return;
-    comparisonAutoLoaded.current = true;
+    if (!canCompare || !anchorDate || comparisonAutoLoaded.current) return;
     setComparisonAnchorDate(anchorDate);
-    void loadComparison({ anchorDate, period: "month", timezone: movementHistoryPayload?.timezone || timezone });
-  }, [movementHistoryPayload?.selectedDate]);
+    return afterSummary(() => {
+      if (!comparisonAutoLoaded.current) void loadComparison({ anchorDate, period: "month", timezone: movementHistoryPayload?.timezone || timezone });
+    });
+  }, [canCompare, movementHistoryPayload?.selectedDate]);
 
   async function applyFilters(next = currentFilters) {
     setBusy(true);

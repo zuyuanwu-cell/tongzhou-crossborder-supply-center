@@ -53,6 +53,13 @@ try {
     ),
   );
   assert.equal(service.stats().dispatched - start, 4);
+  const beforeRefresh = service.query(input);
+  const refresh = service.invalidate();
+  const afterRefresh = service.query({ ...input, materializedFacts: [] });
+  assert.deepEqual((await beforeRefresh).visibleShopKeys, ["north"]);
+  await refresh;
+  assert.deepEqual((await afterRefresh).visibleShopKeys, []);
+  console.log("Directory refresh drains readers and isolates subsequent queries");
   const versions = await Promise.all(
     ["two", "three"].map((dataVersion, i) =>
       service.query({ ...input, dataVersion, materializedFacts: facts.slice(0, 2 + i * 2) }),
