@@ -287,6 +287,7 @@ import "./workspace-polish.css";
 import "./report-layout.css";
 import "./analysis-layout.css";
 import "./stockup/supply-layout.css";
+import "./catalog-tools.css";
 import "../collaboration/shared/ui-tokens.css";
 import "../collaboration/shared/operational-ui.css";
 
@@ -823,6 +824,7 @@ function includesFuzzy(product: CatalogProduct, keyword: string) {
   const haystack = [
     product.skuNo,
     product.sku,
+    product.barcode,
     product.name,
     product.nameEn,
     product.country,
@@ -13712,16 +13714,22 @@ function productDetailRoute() {
   const params = new URLSearchParams(query);
   const requestedTab = params.get("tab");
   const tab: ProductDetailTab = ["base", "qualifications", "assets", "listing"].includes(String(requestedTab)) ? requestedTab as ProductDetailTab : "base";
-  return { route, sku: String(params.get("sku") || "").trim(), tab };
+  return { route, sku: String(params.get("sku") || "").trim(), variant: params.get("variant"), tab };
 }
 
-function productDetailHash(sku: string, tab: ProductDetailTab) {
-  const params = new URLSearchParams({ sku, tab });
+function variantKey(product: CatalogProduct) {
+  return JSON.stringify([product.id, product.country, product.channel, product.countrySku || ""]);
+}
+
+function productDetailHash(product: CatalogProduct, tab: ProductDetailTab) {
+  const params = new URLSearchParams({ sku: product.sku || product.countrySku || product.id, tab, variant: variantKey(product) });
   return `#products?${params.toString()}`;
 }
 
 function ProductDetailModal({
   product,
+  variants,
+  onVariant,
   productBase,
   qualifications,
   assets,
@@ -13733,6 +13741,8 @@ function ProductDetailModal({
   onTabChange,
 }: {
   product: CatalogProduct;
+  variants: CatalogProduct[];
+  onVariant: (item: CatalogProduct) => void;
   productBase: ProductBase[];
   qualifications: QualificationRecord[];
   assets: AssetRecord[];
@@ -13761,6 +13771,7 @@ function ProductDetailModal({
       ? (packageLengthCm * packageWidthCm * packageHeightCm) / 1_000_000
       : 0,
   );
+  const [missingOnly, setMissingOnly] = React.useState(false);
   const detailRows = [
     ["产品流水号", base?.skuNo || product.skuNo],
     ["SKU", product.sku],
@@ -13782,6 +13793,7 @@ function ProductDetailModal({
     ["毛重", productGrossWeightText(product, base)],
     ["箱规", productCartonSpecText(product, base)],
   ];
+  const missingRows = detailRows.filter(([, value]) => textOrDash(value) === "未配置");
   const productImageUrl = base?.imageUrl || product.imageUrl;
   const qualificationImageUrl = base?.qualificationImageUrl || product.qualificationImageUrl;
   const attachmentLinks = [
@@ -13858,10 +13870,20 @@ function ProductDetailModal({
       <section ref={dialogRef} className="product-detail-modal" role="dialog" aria-modal="true" aria-busy={detailsLoading} aria-labelledby={`${dialogId}-title`} tabIndex={-1} onKeyDown={handleDialogKeyDown}>
         <div className="modal-head">
           <div>
-            <p className="eyebrow">Linked Product Assets</p>
+            <p className="eyebrow">商品资料</p>
             <h2 id={`${dialogId}-title`}>{product.name}</h2>
-            <span>{product.sku}</span>
+            <span>{[product.sku, product.country, product.countrySku].filter(Boolean).join(" · ")}</span>
           </div>
+          {variants.length > 1 && activeTab !== "listing" && <label className="variant-picker">切换版本
+            <select aria-label="切换商品版本" value={variantKey(product)} onChange={event => {
+              const next = variants.find(item => variantKey(item) === event.target.value);
+              if (next) onVariant(next);
+            }}>
+              {variants.map(item => <option key={variantKey(item)} value={variantKey(item)}>
+                {[item.country, item.channel, item.countrySku || item.skuNo].filter(Boolean).join(" · ")}
+              </option>)}
+            </select>
+          </label>}
           <button ref={closeButtonRef} className="icon-button" type="button" onClick={onClose} aria-label="关闭弹窗">
             <X size={18} />
           </button>
@@ -13957,8 +13979,15 @@ function ProductDetailModal({
                 </button>
               </OverflowMenu>
             </div>
+            <div className="catalog-field-tools">
+              <strong>基础字段 {detailRows.length - missingRows.length} / {detailRows.length}</strong>
+              <button type="button" aria-pressed={missingOnly} onClick={() => setMissingOnly(!missingOnly)}>
+                {missingOnly ? "显示全部" : `只看未配置（${missingRows.length}）`}
+              </button>
+            </div>
+            {missingOnly && !missingRows.length && <p role="status">当前基础字段均已配置</p>}
             <dl className="product-info-grid">
-              {detailRows.map(([label, value]) => (
+              {(missingOnly ? missingRows : detailRows).map(([label, value]) => (
                 <div key={label}>
                   <dt>{label}</dt>
                   <dd>{textOrDash(value)}</dd>
@@ -14833,6 +14862,14 @@ function ProductLibrary({
     item,
     eligibleFamilies.filter((family) => family.variants.some((variant) => variant.country === item)).length,
   ])), [countries, eligibleFamilies]);
+  const exactMatches = React.useMemo(() => {
+    const term = keyword.trim().toLowerCase();
+    if (!term) return [];
+    return filteredFamilies.flatMap(family => family.variants.filter(item =>
+      (country === "全部" || item.country === country) &&
+      [item.sku, item.skuNo, item.countrySku, item.barcode].some(value => String(value || "").trim().toLowerCase() === term)
+    ));
+  }, [keyword, country, filteredFamilies]);
   const visibleFamilies = filteredFamilies.slice(0, visibleProductCount);
   const visibleVariantCount = filteredFamilies.reduce((sum, family) => (
     sum + (country === "全部" ? family.variants.length : family.variants.filter((variant) => variant.country === country).length)
@@ -14874,7 +14911,10 @@ function ProductLibrary({
       }
       setDetailTab(requested.tab);
       const normalizedSku = requested.sku.toLocaleLowerCase();
-      const match = products.find((product) => [product.sku, product.countrySku, product.id].some((value) => String(value || "").toLocaleLowerCase() === normalizedSku));
+      const match = products.find((product) =>
+        (!requested.variant || variantKey(product) === requested.variant) &&
+        [product.sku, product.countrySku, product.id].some(value => String(value || "").trim().toLowerCase() === normalizedSku)
+      );
       if (match) {
         setDetailProduct(match);
         setDetailLookupError("");
@@ -14895,13 +14935,13 @@ function ProductLibrary({
     setDetailLookupError("");
     setDetailTab("base");
     detailOpenedFromListRef.current = true;
-    window.location.hash = productDetailHash(product.sku, "base");
+    window.location.hash = productDetailHash(product, "base");
   }
 
   function changeProductDetailTab(tab: ProductDetailTab) {
     if (!detailProduct) return;
     setDetailTab(tab);
-    window.history.replaceState({}, "", productDetailHash(detailProduct.sku, tab));
+    window.history.replaceState({}, "", productDetailHash(detailProduct, tab));
     window.dispatchEvent(new HashChangeEvent("hashchange"));
   }
 
@@ -14982,7 +15022,7 @@ function ProductLibrary({
                 setKeywordInput(event.target.value);
                 setKeyword(event.target.value);
               }}
-              placeholder="搜索商品名称或 SKU"
+              aria-label="搜索商品" placeholder="名称、SKU 或条码"
             />
           </label>
           <label className="catalog-reference-select">
@@ -15046,6 +15086,14 @@ function ProductLibrary({
         </div>
       </section>
 
+      {exactMatches.length > 0 && <div className="catalog-matches" aria-label="精确匹配的商品版本">
+        <strong>精确匹配 {exactMatches.length}</strong>
+        {exactMatches.map(item => <button type="button" key={variantKey(item)} onClick={() => openProductDetails(item)}>
+          {[item.country, item.channel, item.countrySku || item.sku].filter(Boolean).join(" · ")} · 查看资料
+        </button>)}
+      </div>}
+      {!loading && payload && !filteredFamilies.length && activeFilterCount > 0 &&
+        <p role="status" className="catalog-no-results">未找到匹配商品，请检查 SKU、品牌或国家，或点击「清除筛选」。</p>}
       {!showPrices && partnerCtaVisible ? (
         <section className="partner-access-banner">
           <div>
@@ -15127,7 +15175,13 @@ function ProductLibrary({
       ) : null}
       {detailProduct ? (
         <ProductDetailModal
+          key={variantKey(detailProduct)}
           product={detailProduct}
+          variants={productFamilies.find(family => family.key === catalogProductFamilyKey(detailProduct))?.variants || []}
+          onVariant={item => {
+            window.history.replaceState({}, "", productDetailHash(item, detailTab));
+            window.dispatchEvent(new HashChangeEvent("hashchange"));
+          }}
           productBase={productBase}
           qualifications={getRelatedQualifications(detailProduct, qualificationPayload)}
           assets={getRelatedAssets(detailProduct, findProductBase(detailProduct, productBase), assetPayload)}

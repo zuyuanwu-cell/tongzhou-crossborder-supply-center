@@ -157,6 +157,7 @@ export function StockupCollaborationCenter({ user, products, warehouses = [], in
   const pageHeaders: Record<string, [string, string]> = {
     requests: ["备货单", "提交需求，跟踪受理与到仓进度"],
     execution: ["供应链执行", "按状态筛选，打开单据查看下一步"],
+    coding: ["新品编码", "直接新建产品，或将临时商品转为正式 SKU"],
     logistics: ["物流与到仓", "创建出运计划，跟踪交货与收货"],
     costs: ["成本结算", "选择到仓批次，核对费用与分摊"],
     report: ["月度成本", "按实际到仓月份汇总已锁定批次"],
