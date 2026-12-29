@@ -286,6 +286,7 @@ import { OutboundTrend } from "./OutboundTrend";
 import "./workspace-polish.css";
 import "./report-layout.css";
 import "./analysis-layout.css";
+import "./stockup/supply-layout.css";
 import "../collaboration/shared/ui-tokens.css";
 import "../collaboration/shared/operational-ui.css";
 
@@ -5224,9 +5225,15 @@ function StockupCenter({
       {isRecommendationPage ? (
         <section className="stockup-command-bar">
           <div>
-            <p className="eyebrow">Replenishment Planning</p>
             <h2>备货建议</h2>
-            <p>根据库存、销量、在途和委外在产数量生成建议；采纳后送入正式备货需求与供应执行流程。</p>
+            <div className="supply-jumps">
+              <AnalysisJump target="supply-checks">建议清单</AnalysisJump>
+              {acceptedRecommendations.length > 0 && <AnalysisJump target="supply-accepted">待送入流程 {acceptedRecommendations.length}</AnalysisJump>}
+              {activePlans.length > 0 && <AnalysisJump target="supply-active">计划跟踪 {activePlans.length}</AnalysisJump>}
+              {arrivedPlans.length > 0 && <AnalysisJump target="supply-arrived">到仓复盘 {arrivedPlans.length}</AnalysisJump>}
+              {abandonedRecommendations.length > 0 && <AnalysisJump target="supply-dismissed">已放弃 {abandonedRecommendations.length}</AnalysisJump>}
+              <AnalysisJump target="supply-wms">WMS 明细 {inboundOrders.length}</AnalysisJump>
+            </div>
           </div>
           <div className="stockup-command-actions">
             <span className="status-pill good">建议 SKU {formatNumber(stockupPayload?.counts.recommendations ?? 0)}</span>
@@ -5278,7 +5285,7 @@ function StockupCenter({
       </section>
       </>}
       {isRecommendationPage && acceptedRecommendations.length ? (
-        <section className="panel stockup-panel accepted-stockup-panel">
+        <section className="panel stockup-panel accepted-stockup-panel" id="supply-accepted" tabIndex={-1}>
           <div className="panel-heading">
             <div>
               <p className="eyebrow">Accepted Tasks</p>
@@ -5367,7 +5374,7 @@ function StockupCenter({
       ) : null}
 
       {isRecommendationPage && activePlans.length ? (
-        <section className="panel stockup-panel stockup-plan-panel active-plan-panel">
+        <section className="panel stockup-panel stockup-plan-panel active-plan-panel" id="supply-active" tabIndex={-1}>
           <div className="panel-heading">
             <div>
               <p className="eyebrow">Plan Tracking</p>
@@ -5427,7 +5434,7 @@ function StockupCenter({
       ) : null}
 
       {isRecommendationPage && arrivedPlans.length ? (
-        <section className="panel stockup-panel stockup-plan-panel arrived-review-panel">
+        <section className="panel stockup-panel stockup-plan-panel arrived-review-panel" id="supply-arrived" tabIndex={-1}>
           <div className="panel-heading">
             <div>
               <p className="eyebrow">Arrival Review</p>
@@ -5481,7 +5488,7 @@ function StockupCenter({
       ) : null}
 
       {isRecommendationPage && abandonedRecommendations.length ? (
-        <section className="panel stockup-panel dismissed-queue-panel">
+        <section className="panel stockup-panel dismissed-queue-panel" id="supply-dismissed" tabIndex={-1}>
           <div className="panel-heading">
             <div>
               <p className="eyebrow">Dismissed Queue</p>
@@ -5513,7 +5520,7 @@ function StockupCenter({
         </>}
       />}
 
-      {isRecommendationPage ? <section className="panel stockup-panel stockup-wms-panel">
+      {isRecommendationPage ? <section className="panel stockup-panel stockup-wms-panel" id="supply-wms" tabIndex={-1}>
         <div className="panel-heading">
           <div>
             <p className="eyebrow">WMS Inbound Orders</p>
@@ -5787,6 +5794,16 @@ function StockupExecutionCenter({ workflowPayload, onRefreshWorkflow, syncing, c
   );
 }
 
+function isProductionOverdue(order: OutsourcingOrder) {
+  const deadline = validTime(order.factoryExpectedFinishedAt || order.expectedFinishedAt);
+  return deadline > 0 && deadline < Date.now();
+}
+
+function needsProductionFollowUp(order: OutsourcingOrder) {
+  const lastActivity = validTime(order.lastFollowedAt || order.updatedAt || order.createdAt);
+  return lastActivity > 0 && Date.now() - lastActivity >= 7 * 86400000;
+}
+
 function ProductionCenter({ stockupPayload, onRefresh, syncing, canRefresh = false }: {
   stockupPayload: StockupPayload | null;
   onRefresh: () => Promise<void>;
@@ -5799,14 +5816,8 @@ function ProductionCenter({ stockupPayload, onRefresh, syncing, canRefresh = fal
   const items = activeTab === "tongzhou" ? tongzhouItems : domesticItems;
   const orders = items.flatMap((item) => item.orders);
   const inProductionQty = items.reduce((sum, item) => sum + item.inProductionQty, 0);
-  const overdueOrders = orders.filter((order) => {
-    const deadline = validTime(order.factoryExpectedFinishedAt || order.expectedFinishedAt);
-    return deadline > 0 && deadline < Date.now();
-  }).length;
-  const followUpDue = orders.filter((order) => {
-    const lastActivity = validTime(order.lastFollowedAt || order.updatedAt || order.createdAt);
-    return lastActivity > 0 && Date.now() - lastActivity >= 7 * 86400000;
-  }).length;
+  const overdueOrders = orders.filter(isProductionOverdue).length;
+  const followUpDue = orders.filter(needsProductionFollowUp).length;
   const materialReadyOrders = orders.filter((order) => order.materialProgress?.status === "ready").length;
   const materialAttentionOrders = orders.filter((order) => order.materialProgress && order.materialProgress.status !== "ready").length;
   const currentLabel = activeTab === "tongzhou" ? "同舟供应链生产单" : "国内定制";
@@ -5815,9 +5826,8 @@ function ProductionCenter({ stockupPayload, onRefresh, syncing, canRefresh = fal
     <main className="movement-page stockup-page stockup-ops-page production-center-page">
       <section className="stockup-command-bar">
         <div>
-          <p className="eyebrow">Production Operations</p>
           <h2>生产中心</h2>
-          <p>聚焦简道云中仍在生产的委外加工单，查看生产时长、交期风险和最新跟进；备货开单与发货操作已移至“备货执行”。</p>
+          <span>跟进在产加工单、物料和交期</span>
         </div>
         <div className="stockup-command-actions">
           <span className="status-pill good"><Factory size={14} />{formatNumber(orders.length)} 张在产单</span>
@@ -5846,7 +5856,7 @@ function ProductionCenter({ stockupPayload, onRefresh, syncing, canRefresh = fal
       </section>
 
       <div id="production-panel" role="tabpanel" aria-labelledby={activeTab === "tongzhou" ? "production-tab-tongzhou" : "production-tab-domestic"}>
-        <OutsourcingProductionQueue items={items} syncedAt={stockupPayload?.outsourcingSyncedAt} loading={!stockupPayload} title={currentLabel} scope={activeTab} />
+        <OutsourcingProductionQueue key={activeTab} items={items} syncedAt={stockupPayload?.outsourcingSyncedAt} loading={!stockupPayload} title={currentLabel} scope={activeTab} />
       </div>
     </main>
   );
@@ -5859,6 +5869,21 @@ function OutsourcingProductionQueue({ items, syncedAt, loading, title, scope }: 
   title: string;
   scope: "tongzhou" | "domestic";
 }) {
+  const [search, setSearch] = React.useState("");
+  const [attention, setAttention] = React.useState("");
+  const term = search.trim().toLowerCase();
+  const visible = items.filter(item => {
+    const matchProduct = !term || [item.sku, item.name].some(value => value?.toLowerCase().includes(term));
+    if (matchProduct && !attention) return true;
+    return item.orders.some(order => {
+      if (!matchProduct && !order.orderNo?.toLowerCase().includes(term)) return false;
+      if (attention === "late") return isProductionOverdue(order);
+      if (attention === "follow") return needsProductionFollowUp(order);
+      if (attention === "material") return order.materialProgress && order.materialProgress.status !== "ready";
+      return true;
+    });
+  });
+
   const [expandedItems, setExpandedItems] = React.useState<Set<string>>(() => new Set());
 
   function toggleItem(id: string) {
@@ -6017,11 +6042,24 @@ function OutsourcingProductionQueue({ items, syncedAt, loading, title, scope }: 
         </div>
         <div className="production-panel-meta"><span className="status-pill muted">{formatNumber(items.length)} 个 SKU</span><small>{syncedAt ? `更新于 ${formatDateTime(syncedAt)}` : "等待首次同步"}</small></div>
       </div>
+      <div className="supply-filters">
+        <input type="search" aria-label="搜索在产单" placeholder="SKU、产品或加工单号" value={search} onChange={e => setSearch(e.target.value)} />
+        <select aria-label="筛选生产待办" value={attention} onChange={e => setAttention(e.target.value)}>
+          <option value="">全部在产</option>
+          <option value="late">交期逾期</option>
+          <option value="follow">7 天未更新</option>
+          <option value="material">物料待跟进</option>
+        </select>
+        {(attention || search) && <>
+          <span role="status">命中 {visible.length} 个 SKU · 数量保留该 SKU 全部在产单</span>
+          <button type="button" onClick={() => { setSearch(""); setAttention(""); }}>清除筛选</button>
+        </>}
+      </div>
         <div className="stockup-table">
           <div className="stockup-row stockup-head outsourcing-queue-head">
           <span>SKU / 产品</span><span>在产数量</span><span>加工单</span><span>生产时长</span><span>物料进度</span><span>最近跟进</span><span>交期状态</span><span>跟进轨迹</span>
           </div>
-        {items.length ? items.map((item) => {
+        {visible.length ? visible.map((item) => {
           const timeline = timelineFor(item);
           const expanded = expandedItems.has(item.id);
           const deadline = productionDeadline(timeline.expectedCompletedAt);
@@ -6047,7 +6085,7 @@ function OutsourcingProductionQueue({ items, syncedAt, loading, title, scope }: 
               </div> : null}
             </article>
           );
-        }) : <div className="stockup-empty">{loading ? "正在读取简道云生产数据…" : scope === "tongzhou" ? "暂无带同舟 SKU 的进行中加工单。" : "暂无生产归属为国内、产品属性为定制的进行中加工单。"}</div>}
+        }) : <div className="stockup-empty">{loading ? "正在读取简道云生产数据…" : items.length ? "当前条件下没有匹配的在产单。" : scope === "tongzhou" ? "暂无带同舟 SKU 的进行中加工单。" : "暂无生产归属为国内、产品属性为定制的进行中加工单。"}</div>}
       </div>
     </section>
   );

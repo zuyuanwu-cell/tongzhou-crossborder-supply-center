@@ -1,3 +1,4 @@
+import { matchesRequest, RequestSearch } from "./RequestSearch";
 import React, { useMemo, useState } from "react";
 import { AlertTriangle, ArrowRight, Boxes, CalendarClock, CheckCircle2, Clock3, FilePenLine, PackageCheck } from "lucide-react";
 import type { StockupRequest, StockupRequestListPayload } from "./types";
@@ -10,6 +11,7 @@ type Props = {
 };
 
 export function MyRequests({ payload, loading, onOpen }: Props) {
+  const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"active" | "attention" | "draft" | "completed" | "all">("active");
   const counts = payload?.counts || { drafts: 0, pendingAcceptance: 0, inProgress: 0, dueSoon: 0, exceptions: 0, completed: 0 };
   const metrics = [
@@ -20,12 +22,13 @@ export function MyRequests({ payload, loading, onOpen }: Props) {
     { label: "异常 / 逾期", value: counts.exceptions, detail: "需要优先处理", icon: AlertTriangle, tone: "red" },
   ];
   const visibleItems = useMemo(() => (payload?.items || []).filter((request) => {
+    if (!matchesRequest(request, query)) return false;
     if (filter === "all") return true;
     if (filter === "draft") return request.status === "draft";
     if (filter === "completed") return request.status === "completed";
     if (filter === "attention") return request.isOverdue || ["needs_changes", "rejected"].includes(request.status);
     return !["draft", "completed", "cancelled", "rejected", "needs_changes"].includes(request.status);
-  }), [filter, payload?.items]);
+  }), [filter, query, payload?.items]);
   const filters = [
     { id: "active" as const, label: "进行中", count: counts.pendingAcceptance + counts.inProgress },
     { id: "attention" as const, label: "需处理", count: counts.exceptions },
@@ -44,9 +47,12 @@ export function MyRequests({ payload, loading, onOpen }: Props) {
       </div>
 
       <section className="sc-panel">
-        <div className="sc-panel-head"><div><span className="sc-eyebrow">MY REQUESTS</span><h3>我的备货需求</h3><p>默认展示进行中的需求，也可快速查看草稿、异常和历史完成单。</p></div><div className="sc-request-filters" role="group" aria-label="备货需求状态筛选">{filters.map((item) => <button type="button" key={item.id} className={filter === item.id ? "is-active" : ""} aria-pressed={filter === item.id} onClick={() => setFilter(item.id)}>{item.label}<span>{item.count}</span></button>)}</div></div>
+        <div className="sc-panel-head"><div><h3>需求清单</h3></div><div className="sc-request-filters" role="group" aria-label="备货需求状态筛选">{filters.map((item) => <button type="button" key={item.id} className={filter === item.id ? "is-active" : ""} aria-pressed={filter === item.id} onClick={() => setFilter(item.id)}>{item.label}<span>{item.count}</span></button>)}</div></div>
+        <RequestSearch query={query} onQuery={setQuery} count={visibleItems.length}
+          loaded={payload?.items.length || 0} total={payload?.total || 0}
+          onReset={filter === "all" ? undefined : () => setFilter("all")} />
         {loading && !payload ? <div className="sc-loading"><span />正在读取备货进度…</div> : null}
-        {!loading && !visibleItems.length ? <div className="sc-empty"><Boxes size={34} /><h4>{payload?.items.length ? "当前筛选下没有需求" : "还没有备货需求"}</h4><p>{payload?.items.length ? "可切换上方状态查看其他需求。" : "点击右上角“新建需求”，一次可以提交多个产品。"}</p></div> : null}
+        {!loading && !visibleItems.length ? <div className="sc-empty"><Boxes size={34} /><h4>{payload?.items.length ? "当前筛选下没有需求" : "还没有备货需求"}</h4><p>{payload?.items.length ? "请切换状态或清除筛选。" : "点击右上角“新建需求”，一次可以提交多个产品。"}</p></div> : null}
         <div className="sc-request-list">
           {visibleItems.map((request) => (
             <button className={`sc-request-card ${request.isOverdue ? "is-overdue" : ""}`} key={request.id} onClick={() => onOpen(request)}>

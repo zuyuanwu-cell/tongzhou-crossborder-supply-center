@@ -270,11 +270,11 @@
   }
 }
 @media (min-width: 1101px) and (max-width: 1550px) {
-  .workspace:has(.analysis-layout) .topbar-actions .search-box {
+  .workspace:has(.analysis-layout, .supply-compact, .stockup-recommendation-page, .production-center-page) .topbar-actions .search-box {
     min-width: 185px;
     width: 16vw;
   }
-  .workspace:has(.analysis-layout) .topbar-context h1 {
+  .workspace:has(.analysis-layout, .supply-compact, .stockup-recommendation-page, .production-center-page) .topbar-context h1 {
     font-size: 22px;
   }
 }
