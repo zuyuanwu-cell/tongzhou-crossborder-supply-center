@@ -39,7 +39,7 @@
   background: linear-gradient(110deg, #122e56, #124779 65%, #0b647c);
   border-radius: 17px;
   color: white;
-  padding: 30px 34px;
+  padding: 20px 26px;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -63,7 +63,7 @@
 .lp-banner h2 {
   font-size: 28px;
   letter-spacing: 0.01em;
-  margin: 9px 0 20px;
+  margin: 5px 0 0;
   color: white;
   overflow-wrap: anywhere;
 }
@@ -71,7 +71,6 @@
   color: #cae4ff;
   letter-spacing: 0.06em;
 }
-.lp-modes,
 .lp-banner label {
   display: flex;
   align-items: center;
@@ -79,7 +78,6 @@
   font-size: 13px;
   flex-wrap: wrap;
 }
-.lp-modes button,
 .lp-banner select {
   padding: 7px 14px;
   border-radius: 8px;
@@ -87,7 +85,6 @@
   color: #f2f8ff;
   border: 1px solid #ffffff2e;
 }
-.lp-modes button[aria-pressed="true"],
 .lp-banner option {
   background: white;
   color: #14355c;
@@ -338,9 +335,6 @@
   .lp-banner {
     gap: 12px;
   }
-  .lp .lp-modes button {
-    padding: 5px 10px;
-  }
   .lp,
   .lp-layout {
     gap: 12px;
@@ -426,4 +420,72 @@
 }
 .lp-forms a:hover {
   filter: brightness(1.1);
+}
+@media (min-width: 1101px) {
+  .lp .lp-layout form {
+    display: none;
+  }
+}
+.lp h3 {
+  flex-wrap: wrap;
+}
+.lp h3 select {
+  width: auto;
+  padding: 5px;
+  font-size: 13px;
+  border: 1px solid #dce6f0;
+  border-radius: 7px;
+  color: #275680;
+  background: #f6faff;
+}
+.lp summary {
+  cursor: pointer;
+  color: #506882;
+  font-size: 14px;
+  padding: 10px 0;
+}
+.lp-result-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 20px 0;
+  font-size: 13px;
+  color: #566f8c;
+}
+.lp-result-title button,
+.lp .lp-expand {
+  color: #1263ac;
+  font-size: 13px;
+}
+.lp .lp-expand {
+  margin: 12px auto 0;
+  display: block;
+}
+.sidebar .sidebar-nav-items button.lp-more {
+  font-size: 13px;
+  min-height: 32px;
+  opacity: 0.85;
+}
+.lp-more[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+/* Keep the local agent handoff and search usable together on mid-width desktops. */
+.topbar .hermes-handoff-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 10px;
+  border: 1px solid #b9d5e7;
+  border-radius: 10px;
+  color: #155e8e;
+  background: #edf7fc;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+@media (min-width: 1101px) and (max-width: 1550px) {
+  .workspace .topbar:has(.hermes-handoff-button) .topbar-breadcrumb { flex-wrap: wrap; }
+  .workspace .topbar:has(.hermes-handoff-button) .topbar-breadcrumb > * { white-space: nowrap; }
+  .workspace .topbar:has(.hermes-handoff-button) .lp-trigger kbd { display: none; }
 }

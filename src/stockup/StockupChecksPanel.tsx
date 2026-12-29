@@ -84,7 +84,7 @@ export function StockupChecksPanel({ canViewCapital, rows, busy, canManage, deci
     } finally { setBatch(false); }
   }
   let index = -1;
-  return <section className="panel stockup-panel recommendation-queue-panel stock-check">
+  return <section id="supply-checks" tabIndex={-1} className="panel stockup-panel recommendation-queue-panel stock-check">
     <header>
       <h2>建议备货清单 <small>{filtered.length} / {rows.length} 项</small></h2>
       {canViewCapital && <button type="button" aria-expanded={Boolean(opened)} onClick={() => setOpened(!opened)}>
@@ -104,6 +104,7 @@ export function StockupChecksPanel({ canViewCapital, rows, busy, canManage, deci
       <select disabled={batch} aria-label="筛选备货建议" value={status} onChange={e => { setPage(0); setStatus(e.target.value); }}>
         {["全部","缺货","补货预警","待采纳","无需新增"].map(s => <option key={s}>{s}</option>)}
       </select>
+      {(search || status !== "全部") && <button type="button" disabled={batch} onClick={() => { setSearch(""); setStatus("全部"); setPage(0); }}>清除筛选</button>}
       {ready && <label>低利润提示（%） <input className="margin-floor" type="number" min="0" max="100" step="0.1" aria-label="低利润提示" placeholder="选填" value={threshold} onChange={e => setThreshold(e.target.value)} /></label>}
       <button disabled={batch || !current} onClick={() => setPage(current - 1)}>上一页</button>
       <span>{current + 1} / {pages}</span>

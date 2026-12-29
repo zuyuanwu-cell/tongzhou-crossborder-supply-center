@@ -1,6 +1,6 @@
 import React from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, CalendarDays, ChevronLeft, ChevronRight, CircleHelp, ClipboardPaste, Download, ExternalLink, FileUp, ListChecks, Maximize2, Minimize2, PackageSearch, Plus, RefreshCw, Save, Search, Settings, Store, Trash2, X } from "lucide-react";
+import { AlertTriangle, ChevronLeft, ChevronRight, CircleHelp, ClipboardPaste, Download, ExternalLink, FileUp, ListChecks, Maximize2, Minimize2, PackageSearch, Plus, RefreshCw, Save, Search, Settings, Store, Trash2, X } from "lucide-react";
 import {
   deleteShopDailyMetric,
   deleteShopReviewOrder,
@@ -20,7 +20,8 @@ import {
   type ShopDailyShopSummary,
   type ShopFeeRule,
 } from "../api";
-import { matchingShopDailyPreset, shopDailyDateRange, SHOP_DAILY_DATE_PRESETS, type ShopDailyDatePreset } from "./date-ranges";
+import { DailyRange } from "./DailyRange";
+import { shopDailyDateRange } from "./date-ranges";
 import { ShopDailyPending } from "./ShopDailyPending";
 import { countryKey, countryOptions } from "./country-filter";
 import { isTikTokScope, metricExportFields, reportColumns, reportScope, type ReportMetric, type ReportScope } from "./report-columns";
@@ -625,7 +626,6 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
     ...filters,
     ...initialRange,
   }));
-  const [dateDraft, setDateDraft] = React.useState(initialRange);
   const [payload, setPayload] = React.useState<ShopDailyReportPayload | null>(null);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState("");
@@ -812,7 +812,6 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
   }
   const yesterday = shopDailyDateRange("yesterday").dateTo;
   const productDay = reportFilters.dateTo && reportFilters.dateTo < yesterday ? reportFilters.dateTo : yesterday;
-  const activeDatePreset = matchingShopDailyPreset(reportFilters.dateFrom || "", reportFilters.dateTo || "");
   const activePlatformKey = reportFilters.platform ? normalizedPlatformKey(reportFilters.platform) : "all";
   const tiktok = payload?.tiktok;
   const selectedShop = reportFilters.shopKey ? payload?.options.shops.find(shop => shop.value === reportFilters.shopKey) : undefined;
@@ -1018,26 +1017,6 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
     }
   }
 
-  function selectDatePreset(preset: ShopDailyDatePreset) {
-    const range = shopDailyDateRange(preset);
-    setDateDraft(range);
-    setError("");
-    setReportFilters((current) => ({ ...current, ...range }));
-  }
-
-  function applyCustomDateRange() {
-    if (!dateDraft.dateFrom || !dateDraft.dateTo) {
-      setError("请选择完整的开始和结束日期。");
-      return;
-    }
-    if (dateDraft.dateFrom > dateDraft.dateTo) {
-      setError("开始日期不能晚于结束日期。");
-      return;
-    }
-    setError("");
-    setReportFilters((current) => ({ ...current, ...dateDraft }));
-  }
-
   function selectPlatform(value: string) {
     selectDataStatus(isTikTokScope(reportScope(normalizedPlatformKey(value))) ? "verified" : "complete");
     setError("");
@@ -1094,7 +1073,14 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
       <MetricScope.Provider value={scope}>
       <div className="shop-daily-head">
         <div>
+          <div className="report-caption">
+            <h3>店铺日报</h3>
+            <details className="report-note">
+              <summary>数据来源与口径</summary>
           <p>{isTikTok ? "展开店铺可按天核对订单和商品，利润按中台费率规则估算。" : "按店铺和日期核对平台成交、流量和订单成本。汇率与利润按中台费率规则计算。"}</p>
+              <p>一行一个店铺一天。订单、成交额和成本取自中台；流量、推广费和测评通过导入或紫鸟采集写入；汇率与利润公式按「费率规则」统一计算。</p>
+            </details>
+          </div>
         </div>
         <div className="shop-daily-actions">
           {showSalesChannels ? <button className="ghost-button" type="button" onClick={() => openProducts(reportFilters.shopKey, productDay)}>TikTok 商品日报</button> : null}
@@ -1116,27 +1102,11 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
         <>
           <section className="shop-daily-filter-console" aria-label="店铺日报快捷筛选">
             <div className="shop-daily-filter-row date-row">
-              <div className="shop-daily-filter-title">
-                <CalendarDays size={18} />
-                <span><strong>统计周期</strong><small>默认查看昨天的完整日报</small></span>
-              </div>
-              <div className="shop-daily-period-presets" role="group" aria-label="快捷日期范围">
-                {SHOP_DAILY_DATE_PRESETS.map((preset) => (
-                  <button
-                    className={activeDatePreset === preset.value ? "active" : ""}
-                    type="button"
-                    key={preset.value}
-                    aria-pressed={activeDatePreset === preset.value}
-                    onClick={() => selectDatePreset(preset.value)}
-                  >{preset.label}</button>
-                ))}
-              </div>
-              <div className="shop-daily-custom-range">
-                <label><span>开始日期</span><input type="date" value={dateDraft.dateFrom} onChange={(event) => setDateDraft((current) => ({ ...current, dateFrom: event.target.value }))} /></label>
-                <i>至</i>
-                <label><span>结束日期</span><input type="date" value={dateDraft.dateTo} onChange={(event) => setDateDraft((current) => ({ ...current, dateTo: event.target.value }))} /></label>
-                <button className="ghost-button" type="button" onClick={applyCustomDateRange}>查询</button>
-              </div>
+              <DailyRange value={{ dateFrom: reportFilters.dateFrom!, dateTo: reportFilters.dateTo! }}
+                onApply={range => {
+                  setError("");
+                  setReportFilters(current => ({ ...current, ...range }));
+                }} />
             </div>
             <div className="shop-daily-filter-row platform-row">
               <div className="shop-daily-filter-title">
@@ -1233,6 +1203,8 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
                 </div>
               </header>
               {tiktok?.missingModules?.length ? <div className="shop-daily-tiktok-warning"><AlertTriangle size={15} />缺少：{tiktok.missingModules.join("、")}。缺失数据以“—”展示，不按 0 参与判断。</div> : null}
+              <details className="daily-breakdown">
+                <summary>业务大盘、订单来源、内容归因与广告明细</summary>
               <div className="shop-daily-tiktok-grid">
                 {scope === "tokopedia" ? <>
                   {permissions.revenue ? <article><small>平台成交额</small><b>{fmtCny(tiktok?.business.gmvCny)}</b><span>Tokopedia 渠道</span></article> : null}
@@ -1272,6 +1244,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
                 </>}
               </div>
               <footer>{scope === "tokopedia" ? "Tokopedia 单独展示渠道原数。整店成本和测评单请切回全部渠道查看。" : scope === "tiktok-only" ? "仅统计 TikTok 渠道。双渠道店铺的共同成本和测评单请切回全部渠道查看。" : "印尼双渠道合计只计已采订单，流量按 TikTok 统计。广告归因成交不重复加到销售额。"} “—”表示缺数据或不适用。缺少核算依据时利润留空。</footer>
+              </details>
             </section>
           ) : null}
 

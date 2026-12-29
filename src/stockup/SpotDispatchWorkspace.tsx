@@ -1,3 +1,4 @@
+import { includesTerm, QueueFilter } from "./QueueFilter";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Boxes, Check, Download, FileText, LoaderCircle, LockKeyhole, MapPin, PackageCheck, Plus, RefreshCw, Route, Send, Ship, Truck, X } from "lucide-react";
 import {
@@ -227,7 +228,14 @@ export function SpotDispatchWorkspace({ shipments, requests, canShip, canSplit, 
     .filter((lot) => lot.status === "approved" && Number(lot.availableQty ?? lot.quantity) > 0)
     .map((lot) => ({ inspectionLotId: lot.id, quantity: Number(lot.availableQty ?? lot.quantity), selected: false, shipmentCartonCount: Number(lot.cartonCount || 0), shipmentUnitsPerCarton: Number(lot.unitsPerCarton || 0), order, line, lot })))), [workOrders]);
   const locations = forwarders.flatMap((item) => item.locations.filter((location) => location.status === "active").map((location) => ({ ...location, forwarderName: item.name })));
+  const [shipmentQuery, setShipmentQuery] = useState("");
+  const [shipmentStatus, setShipmentStatus] = useState("");
   const activeShipments = shipments.filter((item) => shipmentStates.includes(item.status));
+  const filteredShipments = activeShipments.filter(item =>
+    (!shipmentStatus || item.status === shipmentStatus) &&
+    includesTerm(shipmentQuery, item.shipmentNo, item.trackingNo, item.originWarehouse,
+      item.destinationWarehouseName, item.carrier, item.forwarderSnapshot?.forwarderName)
+  );
   const routeReadyRequests = useMemo(() => requests.filter((request) => Number(request.routePlanVersion || 0) > 0 && (request.allocations || []).some((allocation) => allocation.status === "ready" && Number(allocation.readyQty || 0) > Number(allocation.shippedQty || 0))), [requests]);
   const modalLots = Object.values(choices);
   const selectedLots = useMemo(() => modalLots.filter((item) => item.selected), [modalLots]);
@@ -434,8 +442,15 @@ export function SpotDispatchWorkspace({ shipments, requests, canShip, canSplit, 
     finally { setBusy(""); }
   }
 
-  return <section className="sc-panel" style={{ marginBottom: 20 }}>
-    <div className="sc-panel-head"><div><span className="sc-eyebrow">LOGISTICS & RECEIVING</span><h3>物流与到仓</h3><p>待生成文件 → 待下发仓库 → 待交货代 → 在途中 → 已到仓；交货代时才正式扣减国内库存。</p></div><div style={{ display: "flex", gap: 8 }}><button className="sc-button sc-button-secondary" onClick={() => void load()}><RefreshCw size={16} />刷新批次</button>{canShip ? <button className="sc-button sc-button-primary" onClick={() => beginReservation()}><Plus size={17} />创建出运计划</button> : null}</div></div>
+  return <section className="sc-panel dispatch-panel">
+    <div className="sc-panel-head"><div><h3>出运准备</h3><p>交货代时才正式扣减国内库存。</p></div><div className="dispatch-actions">
+      {activeShipments.length > 0 && (readyGroups.length > 0 || routeReadyRequests.length > 0) &&
+        <button type="button" className="sc-button sc-button-secondary" onClick={() => {
+          const target = document.getElementById("dispatch-orders");
+          target?.focus({ preventScroll: true });
+          target?.scrollIntoView({ block: "start" });
+        }}>查看发运单 {activeShipments.length} ↓</button>}
+      <button className="sc-button sc-button-secondary" onClick={() => void load()}><RefreshCw size={16} />刷新批次</button>{canShip ? <button className="sc-button sc-button-primary" onClick={() => beginReservation()}><Plus size={17} />创建出运计划</button> : null}</div></div>
     {error ? <div className="sc-alert sc-alert-danger"><AlertTriangle size={16} />{error}</div> : null}
     {message ? <div className="sc-warehouse-success"><Check size={16} />{message}<button onClick={() => setMessage("")}><X size={14} /></button></div> : null}
     <div className="sc-dispatch-readiness-metrics">
@@ -449,7 +464,16 @@ export function SpotDispatchWorkspace({ shipments, requests, canShip, canSplit, 
       return <article key={request.id}><span><Route size={20} /></span><div><b>{request.requestNo}</b><small>{request.consolidationWarehouseName} → {request.destinationWarehouseName}</small></div><dl><div><dt>可发分配</dt><dd>{ready.length}</dd></div><div><dt>来源</dt><dd>{new Set(ready.map((item) => item.sourceType)).size}</dd></div><div><dt>已锁定数量</dt><dd>{ready.reduce((sum, item) => sum + Number(item.readyQty) - Number(item.shippedQty), 0).toLocaleString("zh-CN")}</dd></div></dl>{canShip ? <button onClick={() => locations.length ? openRouteReservation(request) : (setPendingRouteRequestId(request.id), setForwarderModal(true))}>创建该需求发运计划</button> : null}</article>;
     })}</div></section> : null}
     {readyGroups.length ? <section className="sc-ready-dispatch-queue"><header><div><b>待创建出运计划</b><span>这些货已在国内库存中，不需要重复入库；选择需求后直接锁库发运。</span></div></header><div>{readyGroups.map((group) => <article key={group.requestId}><span><PackageCheck size={20} /></span><div><b>{group.requestNo}</b><small>{group.warehouseName} → {group.destinationName}</small></div><dl><div><dt>可发 SKU</dt><dd>{group.skuSet.size}</dd></div><div><dt>批次 / 箱数</dt><dd>{group.lotCount} / {group.cartonCount}</dd></div><div><dt>可发数量</dt><dd>{group.quantity.toLocaleString("zh-CN")}</dd></div></dl>{canShip ? <button onClick={() => beginReservation(group.requestId)}>创建该需求出运计划</button> : null}</article>)}</div></section> : null}
-    <div className="sc-shipment-board">{activeShipments.map((shipment) => <article className="sc-shipment-card" key={shipment.id}><header><span><Ship size={18} /></span><div><b>{shipment.shipmentNo}</b><small>{shipment.originWarehouse} → {shipment.destinationWarehouseName}</small></div><i className={`sc-status is-${shipment.status}`}>{stockupRequestStatusLabels[shipment.status] || shipment.status}</i></header><div className="sc-shipment-meta"><span><small>发运箱数</small><b>{shipment.lines?.length || 0} 行 / {shipment.packages} 箱</b></span><span><small>货代确认</small><b>{shipment.carrierPackages || "—"} 箱</b></span><span><small>计费方式</small><b>{shipment.billingMethod === "volume" ? `${shipment.chargeableVolumeM3} CBM` : shipment.billingMethod === "flat" ? "按票" : `${shipment.chargeableWeightKg} kg`}</b></span><span><small>物流单号</small><b>{shipment.trackingNo || "待补"}</b></span></div><p>{String(shipment.forwarderSnapshot?.forwarderName || "货代待确认")} · {String(shipment.forwarderSnapshot?.locationName || "")} {String(shipment.forwarderSnapshot?.address || "")}</p><footer>
+    <div id="dispatch-orders" tabIndex={-1}>
+      <h3>发运单</h3>
+      <QueueFilter label="发运单" hint="发运单号、物流单号、仓库或货代"
+        query={shipmentQuery} setQuery={setShipmentQuery} count={filteredShipments.length} total={activeShipments.length}
+        status={{ value: shipmentStatus, set: setShipmentStatus, options: Object.fromEntries(
+          shipmentStates.map(id => [id, stockupRequestStatusLabels[id] || id])
+        ) }} />
+    </div>
+    {activeShipments.length > 0 && !filteredShipments.length && <p className="queue-empty">没有匹配的发运单，请清除筛选。</p>}
+    <div className="sc-shipment-board">{filteredShipments.map((shipment) => <article className="sc-shipment-card" key={shipment.id}><header><span><Ship size={18} /></span><div><b>{shipment.shipmentNo}</b><small>{shipment.originWarehouse} → {shipment.destinationWarehouseName}</small></div><i className={`sc-status is-${shipment.status}`}>{stockupRequestStatusLabels[shipment.status] || shipment.status}</i></header><div className="sc-shipment-meta"><span><small>发运箱数</small><b>{shipment.lines?.length || 0} 行 / {shipment.packages} 箱</b></span><span><small>货代确认</small><b>{shipment.carrierPackages || "—"} 箱</b></span><span><small>计费方式</small><b>{shipment.billingMethod === "volume" ? `${shipment.chargeableVolumeM3} CBM` : shipment.billingMethod === "flat" ? "按票" : `${shipment.chargeableWeightKg} kg`}</b></span><span><small>物流单号</small><b>{shipment.trackingNo || "待补"}</b></span></div><p>{String(shipment.forwarderSnapshot?.forwarderName || "货代待确认")} · {String(shipment.forwarderSnapshot?.locationName || "")} {String(shipment.forwarderSnapshot?.address || "")}</p><footer>
       {busy === shipment.id ? <LoaderCircle className="spin" size={17} /> : null}
       {canShip && shipment.status === "inventory_reserved" ? <button onClick={() => void createWms(shipment)}><PackageCheck size={15} />预览并创建 WMS 单</button> : null}
       {canShip && shipment.status === "wms_created" && !shipment.documentVersion ? <button onClick={() => void generateDocuments(shipment)}><FileText size={15} />生成装箱单与箱唛</button> : null}
@@ -457,7 +481,7 @@ export function SpotDispatchWorkspace({ shipments, requests, canShip, canSplit, 
       {canShip && shipment.status === "wms_created" && shipment.documentVersion ? <button className="is-primary" onClick={() => void issue(shipment)}><Send size={15} />下发仓库发货任务</button> : null}
       {canShip && shipment.status === "instruction_issued" ? <button className="is-primary" onClick={() => void handover(shipment)}><Truck size={15} />确认交货代并转在途中</button> : null}
       {canReceive && shipment.status === "handed_over" ? <button className="is-primary" onClick={() => void receive(shipment)}><Check size={15} />确认海外仓收货</button> : null}
-      {canShip && ["inventory_reserved", "wms_created", "instruction_issued"].includes(shipment.status) ? <button onClick={() => void cancel(shipment)}><X size={15} />取消并释放库存</button> : null}
+      {canShip && ["inventory_reserved", "wms_created", "instruction_issued"].includes(shipment.status) ? <button className="release-reservation" onClick={() => void cancel(shipment)}><X size={15} />取消并释放库存</button> : null}
       {shipment.status === "overseas_received" ? <span className="sc-status is-overseas_received">已进入收货与成本归集</span> : null}
     </footer>{documents[shipment.id]?.length ? <div className="sc-operation-checks">{documents[shipment.id].map((document) => <button key={document.id} onClick={() => void downloadStockupDispatchDocument(document)}><Download size={14} />下载/打印{document.documentType === "packing_list" ? "A4 装箱单" : "100×100mm 箱唛"} V{document.version}</button>)}</div> : null}</article>)}{!activeShipments.length ? <div className="sc-empty-inline"><LockKeyhole size={25} /><b>尚未生成出运计划</b><span>{readyGroups.length + routeReadyRequests.length ? "上方已有可发运库存，请点击需求右侧按钮继续。" : "履约齐套或验货审核入库后，可直接创建发运计划。"}</span></div> : null}</div>
 

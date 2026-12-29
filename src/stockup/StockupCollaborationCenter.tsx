@@ -154,27 +154,48 @@ export function StockupCollaborationCenter({ user, products, warehouses = [], in
   });
   const hasLegacyLogistics = legacyRequests.length > 0 || legacyShipments.length > 0 || legacyReceipts.length > 0;
 
-  return <main className="stockup-collaboration-page">
+  const pageHeaders: Record<string, [string, string]> = {
+    requests: ["备货单", "提交需求，跟踪受理与到仓进度"],
+    execution: ["供应链执行", "按状态筛选，打开单据查看下一步"],
+    coding: ["新品编码", "直接新建产品，或将临时商品转为正式 SKU"],
+    logistics: ["物流与到仓", "创建出运计划，跟踪交货与收货"],
+    costs: ["成本结算", "选择到仓批次，核对费用与分摊"],
+    report: ["月度成本", "按实际到仓月份汇总已锁定批次"],
+  };
+  const compact = pageHeaders[section];
+  return <main className={compact ? "stockup-collaboration-page supply-compact" : "stockup-collaboration-page"}>
     <section className="sc-hero">
+      {compact ? <div className="supply-context">
+        <h1>{compact[0]}</h1>
+        <span>{compact[1]}</span>
+      </div> : (
       <div><span className="sc-eyebrow"><i /> STOCKUP COLLABORATION</span><h1>备货协同中心</h1><p>从一张简单需求开始，采购、生产、物流、到仓和成本沿同一条航线协作。</p><div className="sc-hero-route"><span>需求</span><i /><span>执行</span><i /><span>发运</span><i /><span>到仓</span><i /><span>成本</span></div></div>
+      )}
       <div className="sc-hero-actions"><button className="sc-notification-button" type="button" aria-label={`进度通知，${unread} 条未读`} title="未读进度通知"><BellRing size={18} /><b>进度通知</b><span>{unread}</span></button><button className="sc-button sc-button-secondary" disabled={loading} onClick={() => void loadAll()}><RefreshCw className={loading ? "spin" : ""} size={17} />刷新</button>{permissions.canCreate ? <button className="sc-button sc-button-primary" onClick={() => setShowCreate(true)}><Plus size={18} />新建需求</button> : null}</div>
-      <div className="sc-hero-mark"><Route size={46} /><span>同舟协同航线</span></div>
+      {!compact && <div className="sc-hero-mark"><Route size={46} /><span>同舟协同航线</span></div>}
     </section>
 
-    <nav className="sc-tabs">{sections.map(({ id, label, detail, icon: Icon }) => <button className={section === id ? "is-active" : ""} key={id} onClick={() => setSection(id)}><Icon size={18} /><span><b>{label}</b><small>{detail}</small></span></button>)}</nav>
+    <nav className="sc-tabs" aria-label="备货协同功能">
+      {sections.map(({ id, label, detail, icon: Icon }) => (
+        <button className={section === id ? "is-active" : ""} key={id} onClick={() => setSection(id)}
+          aria-current={section === id ? "page" : undefined} title={detail}>
+          <Icon size={18} /><span><b>{label}</b>{!compact && <small>{detail}</small>}</span>
+        </button>
+      ))}
+    </nav>
     {error ? <div className="sc-alert sc-alert-danger">{error}</div> : null}
     {notice ? <div className={`sc-alert ${notice.tone === "success" ? "sc-alert-success" : "sc-alert-warning"}`}>{notice.text}</div> : null}
 
     {section === "requests" ? <MyRequests payload={payload} loading={loading} onOpen={(request) => void openDetail(request)} /> : null}
     {section === "procurement" ? <ProcurementWorkspace requests={payload?.items || []} canManage={permissions.canExecute || permissions.canAccept} initialRequestId={procurementHandoff.requestId} handoffToken={procurementHandoff.token} onChanged={() => loadAll(true)} onHandoff={(requestId) => { setWarehouseHandoff((current) => ({ requestId, token: current.token + 1 })); setSection("warehouse"); }} /> : null}
-    {section === "execution" ? <ExecutionQueue requests={payload?.items || []} loading={loading} onOpen={(request) => { if (!request.packingFlow && request.workflowVersion === 2 && ["inventory_ready", "inventory_reserved", "wms_created", "instruction_issued"].includes(request.status)) { if (request.status === "inventory_ready") setShipmentHandoff((current) => ({ requestId: request.id, token: current.token + 1 })); setSection("logistics"); return; } void openDetail(request); }} /> : null}
+    {section === "execution" ? <ExecutionQueue total={payload?.total || 0} requests={payload?.items || []} loading={loading} onOpen={(request) => { if (!request.packingFlow && request.workflowVersion === 2 && ["inventory_ready", "inventory_reserved", "wms_created", "instruction_issued"].includes(request.status)) { if (request.status === "inventory_ready") setShipmentHandoff((current) => ({ requestId: request.id, token: current.token + 1 })); setSection("logistics"); return; } void openDetail(request); }} /> : null}
     {section === "coding" ? <ProductCodingWorkspace /> : null}
     {section === "warehouse" ? <WarehouseOperationsWorkbench requests={payload?.items || []} canManage={permissions.canWarehouseManage} canCost={permissions.canCost} initialRequestId={warehouseHandoff.requestId} handoffToken={warehouseHandoff.token} onChanged={() => loadAll(true)} /> : null}
     {section === "logistics" ? <><SpotDispatchWorkspace requests={payload?.items || []} shipments={shipments.filter((item) => item.workflowVersion === 2)} canShip={permissions.canShip} canSplit={permissions.canSplit} canReceive={permissions.canReceive} initialRequestId={shipmentHandoff.requestId} handoffToken={shipmentHandoff.token} onHandoffConsumed={() => setShipmentHandoff((current) => ({ ...current, requestId: "" }))} onStartCosting={(receiptId) => { setCostReceiptId(receiptId); setSection("costs"); }} onChanged={() => loadAll(true)} />{hasLegacyLogistics ? <details className="sc-legacy-logistics"><summary><span>历史出运记录（旧流程）</span><small>{legacyShipments.length} 个批次，仅用于查询和完成原有单据</small></summary><ShipmentWorkspace requests={legacyRequests} shipments={legacyShipments} receipts={legacyReceipts} warehouses={warehouseOptions} canShip={permissions.canShip} canReceive={permissions.canReceive} loadRequest={loadDetail} onStartCosting={(receiptId) => { setCostReceiptId(receiptId); setSection("costs"); }} onChanged={() => loadAll(true)} /></details> : null}</> : null}
     {section === "costs" ? <CostSettlementWorkspace receipts={receipts} initialReceiptId={costReceiptId} canEdit={permissions.canCost} canLock={permissions.canLock} loadRequest={loadDetail} onChanged={() => loadAll(true)} /> : null}
     {section === "report" ? <MonthlyCostReport canManage={permissions.canLock} /> : null}
 
-    <section className="sc-guidance"><Sparkles size={18} /><div><b>无需再记复杂步骤</b><span>系统根据当前角色和单据状态，只展示下一步要处理的动作。</span></div></section>
+    {!compact && <section className="sc-guidance"><Sparkles size={18} /><div><b>无需再记复杂步骤</b><span>系统根据当前角色和单据状态，只展示下一步要处理的动作。</span></div></section>}
 
     {showCreate ? <RequestCreatePanel products={productOptions} warehouses={warehouseOptions} projectTeams={projectTeams} defaultProjectTeamId={defaultProjectTeamId} onClose={() => setShowCreate(false)} onSave={async (data) => { const result = await createStockupCollaborationRequest(data); setShowCreate(false); await loadAll(true); setSelected((await fetchStockupCollaborationRequest(result.requestId)).request); const notification = result.notification; setNotice(notification ? { tone: notification.status === "sent" ? "success" : "warning", text: notification.message } : null); }} /> : null}
     {selected ? <RequestDetailDrawer request={selected} canAccept={permissions.canAccept} canExecute={permissions.canExecute} canWarehouseManage={permissions.canWarehouseManage} canShip={permissions.canShip} canCost={permissions.canCost} canWorkflowManage={permissions.canWorkflowManage} onClose={() => setSelected(null)} onChanged={reloadSelected} onNavigate={(target) => { if (target === "procurement") setProcurementHandoff((current) => ({ requestId: selected.id, token: current.token + 1 })); setSelected(null); setSection(target); }} /> : null}

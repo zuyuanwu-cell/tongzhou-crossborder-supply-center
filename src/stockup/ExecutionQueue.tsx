@@ -1,3 +1,4 @@
+import { matchesRequest, RequestSearch } from "./RequestSearch";
 import React from "react";
 import { AlertTriangle, ArrowRight, Factory, PackageCheck } from "lucide-react";
 import type { StockupRequest } from "./types";
@@ -25,19 +26,37 @@ function legacyNextAction(request: StockupRequest) {
   return "更新采购 / 生产进度";
 }
 
-export function ExecutionQueue({ requests, loading, onOpen }: { requests: StockupRequest[]; loading: boolean; onOpen: (request: StockupRequest) => void }) {
+export function ExecutionQueue({ requests, total, loading, onOpen }: { total: number; requests: StockupRequest[]; loading: boolean; onOpen: (request: StockupRequest) => void }) {
   const actionable = requests.filter((request) => !["draft", "cancelled", "rejected", "completed", "cost_locked"].includes(request.status));
-  const waiting = actionable.filter(isWaitingForOwner).length;
-  const active = actionable.filter(isActive).length;
-  const ready = actionable.filter((request) => request.packingFlow
-    ? ["review", "draft", "pushing", "needs_manual_check"].includes(request.packingFlow.phase)
-    : ["waiting_shipment", "inventory_ready", "inventory_reserved", "wms_created", "instruction_issued"].includes(request.status)).length;
-  const exceptions = actionable.filter((request) => request.exceptionCount > 0 || request.isOverdue).length;
+  const [query, setQuery] = React.useState("");
+  const [stage, setStage] = React.useState("");
+  const groups = [
+    { title: "待规划", note: "确认逐 SKU 履约来源", test: isWaitingForOwner },
+    { title: "执行中", note: "现货、调拨、采购或生产", test: isActive },
+    { title: "待发运", note: "齐套后交给物流", test: (r: StockupRequest) => r.packingFlow
+      ? ["review", "draft", "pushing", "needs_manual_check"].includes(r.packingFlow.phase)
+      : ["waiting_shipment", "inventory_ready", "inventory_reserved", "wms_created", "instruction_issued"].includes(r.status) },
+    { title: "异常 / 逾期", note: "优先处理风险单", test: (r: StockupRequest) => r.exceptionCount > 0 || r.isOverdue },
+  ];
+  const current = groups.find(group => group.title === stage);
+  const visible = actionable.filter(request => (!current || current.test(request)) && matchesRequest(request, query));
   return <>
-    <div className="sc-queue-summary"><article><span>01</span><div><small>待规划</small><b>{waiting}</b><p>确认逐 SKU 履约来源</p></div></article><article><span>02</span><div><small>执行中</small><b>{active}</b><p>现货、调拨、采购或生产</p></div></article><article><span>03</span><div><small>待发运</small><b>{ready}</b><p>齐套后交给物流</p></div></article><article className="danger"><span><AlertTriangle size={18} /></span><div><small>异常 / 逾期</small><b>{exceptions}</b><p>优先处理风险单</p></div></article></div>
-    <section className="sc-panel"><div className="sc-panel-head"><div><span className="sc-eyebrow">SUPPLY ACTION QUEUE</span><h3>供应链执行台</h3><p>系统按当前货源直接给出负责人、阻塞原因和唯一下一步。</p></div></div>
+    <div className="sc-queue-summary" role="group" aria-label="按执行状态筛选">
+      {groups.map(({ title, note, test }, index) => (
+        <button type="button" key={title} aria-pressed={stage === title}
+          onClick={() => setStage(stage === title ? "" : title)}>
+          <span>{index === 3 ? <AlertTriangle size={18} /> : "0" + (index + 1)}</span>
+          <div><small>{title}</small><b>{actionable.filter(test).length}</b><p>{note}</p></div>
+        </button>
+      ))}
+    </div>
+    <section className="sc-panel">
+      <div className="sc-panel-head"><h3>{stage || "全部待办"}</h3></div>
+      <RequestSearch query={query} onQuery={setQuery} count={visible.length}
+        loaded={requests.length} total={total} onReset={stage ? () => setStage("") : undefined} />
+      {!loading && actionable.length > 0 && !visible.length && <p role="status">当前筛选下没有待办，请清除筛选。</p>}
       {loading ? <div className="sc-loading"><span />正在加载执行队列…</div> : null}
-      <div className="sc-execution-grid">{actionable.map((request) => {
+      <div className="sc-execution-grid">{visible.map((request) => {
         const flow = request.packingFlow;
         const readyToShip = !flow && request.workflowVersion === 2 && ["inventory_ready", "inventory_reserved", "wms_created", "instruction_issued"].includes(request.status);
         const activeLines = flow ? [] : request.lines.filter((line) => line.status !== "procurement_cancelled"

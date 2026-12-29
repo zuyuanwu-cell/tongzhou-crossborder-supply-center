@@ -1,7 +1,10 @@
-export type ShopDailyDatePreset = "yesterday" | "this_week" | "this_month" | "this_quarter" | "last_month" | "last_quarter";
+export type ShopDailyDatePreset = "today" | "last7" | "last30" | "yesterday" | "this_week" | "this_month" | "this_quarter" | "last_month" | "last_quarter";
 
 export const SHOP_DAILY_DATE_PRESETS: Array<{ value: ShopDailyDatePreset; label: string }> = [
+  { value: "today", label: "今天" },
   { value: "yesterday", label: "昨天" },
+  { value: "last7", label: "近7天" },
+  { value: "last30", label: "近30天" },
   { value: "this_week", label: "本周" },
   { value: "this_month", label: "本月" },
   { value: "this_quarter", label: "本季度" },
@@ -9,7 +12,7 @@ export const SHOP_DAILY_DATE_PRESETS: Array<{ value: ShopDailyDatePreset; label:
   { value: "last_quarter", label: "上季度" },
 ];
 
-function localDateKey(value: Date) {
+export function localDateKey(value: Date) {
   return [
     value.getFullYear(),
     String(value.getMonth() + 1).padStart(2, "0"),
@@ -30,6 +33,8 @@ export function shopDailyDateRange(preset: ShopDailyDatePreset, now = new Date()
   if (preset === "yesterday") {
     from = localDate(today.getFullYear(), today.getMonth(), today.getDate() - 1);
     to = from;
+  } else if (preset === "last7" || preset === "last30") {
+    from = localDate(today.getFullYear(), today.getMonth(), today.getDate() - (preset === "last7" ? 6 : 29));
   } else if (preset === "this_week") {
     const mondayOffset = (today.getDay() + 6) % 7;
     from = localDate(today.getFullYear(), today.getMonth(), today.getDate() - mondayOffset);
@@ -40,7 +45,7 @@ export function shopDailyDateRange(preset: ShopDailyDatePreset, now = new Date()
   } else if (preset === "last_month") {
     from = localDate(today.getFullYear(), today.getMonth() - 1, 1);
     to = localDate(today.getFullYear(), today.getMonth(), 0);
-  } else {
+  } else if (preset === "last_quarter") {
     const currentQuarterMonth = Math.floor(today.getMonth() / 3) * 3;
     from = localDate(today.getFullYear(), currentQuarterMonth - 3, 1);
     to = localDate(today.getFullYear(), currentQuarterMonth, 0);

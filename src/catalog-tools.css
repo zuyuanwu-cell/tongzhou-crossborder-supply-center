@@ -1,0 +1,110 @@
+.catalog-matches, .catalog-field-tools, .variant-picker {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+  color: #25456b;
+}
+.catalog-matches, .catalog-no-results {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #edf5ff;
+  max-height: 150px;
+  overflow: auto;
+}
+.catalog-matches button, .catalog-field-tools button, .variant-picker select,
+.sku-coding-metrics article button {
+  border: 1px solid #c6d8ed;
+  border-radius: 8px;
+  background: #fff;
+  color: #0955a2;
+  padding: 7px 10px;
+  font-size: 13px;
+  cursor: pointer;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.catalog-matches button:hover, .catalog-field-tools button[aria-pressed=true] { background: #0955a2; color: white; }
+.catalog-field-tools { margin: 10px 0; justify-content: space-between; }
+.variant-picker { min-width: 0; margin-left: auto; }
+.product-detail-modal .modal-head > div { min-width: 0; overflow-wrap: anywhere; }
+.product-detail-modal .modal-head .icon-button { flex-shrink: 0; }
+.product-detail-modal .modal-tabs { overflow-x: auto; }
+.product-detail-modal .modal-tabs button { flex-shrink: 0; }
+.supply-compact .sku-coding-center { gap: 10px; padding: 0; border: none; min-width: 0; }
+.supply-compact .sku-coding-heading { padding: 12px 16px; gap: 10px; align-items: center; flex-wrap: wrap; }
+.supply-compact .sku-coding-heading h2 { font-size: 18px; margin: 0 0 3px; }
+.supply-compact .sku-heading-actions { flex-wrap: wrap; }
+.sku-basis-note { padding: 2px 8px; color: #496480; font-size: 12px; }
+.sku-basis-note summary { cursor: pointer; }
+.sku-basis-note p { margin: 6px 0 0; }
+.supply-compact .sku-coding-metrics { gap: 8px; }
+.supply-compact .sku-coding-metrics article { padding: 10px 12px; min-height: 0; border-radius: 10px; }
+.supply-compact .sku-coding-metrics strong { font-size: 21px; }
+.sku-coding-metrics article button { padding: 3px 6px; width: fit-content; font-size: 12px; }
+.sku-coding-history { scroll-margin-top: 112px; }
+.sku-coding-history .queue-filter, .sku-coding-queue .queue-filter { padding: 8px 0; }
+.sku-coding-history .queue-filter input { max-width: 370px; }
+.supply-compact .sku-coding-queue { max-height: 62vh; overflow: auto; }
+@media (max-width: 820px) {
+  .product-detail-modal .modal-head { flex-wrap: wrap; gap: 8px; }
+  .product-detail-modal .modal-head > div { flex: 1; }
+  .variant-picker { order: 3; width: 100%; }
+  .variant-picker select { flex: 1; min-width: 0; }
+  .supply-compact .sku-coding-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .supply-compact .sku-coding-heading { align-items: stretch; }
+  .supply-compact .sku-coding-queue { max-height: 42vh; }
+  .sku-coding-center :is(.sku-coding-editor,.sku-code-console,.sku-coding-history,.sku-submit-bar,.sku-coding-layout,.sku-source-tabs) {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+}
+.library-page:has(.catalog-control-shelf) {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.library-page :is(.catalog-control-shelf, .catalog-page-heading, .catalog-family-grid, .catalog-price-matrix-panel) {
+  min-width: 0;
+}
+@media (max-width: 620px) {
+  .library-page .catalog-control-shelf { margin-inline: 0; }
+  .library-page .catalog-page-heading { flex-wrap: wrap; gap: 6px; }
+  .library-page .catalog-control-primary .catalog-reference-search { width: 100%; }
+  .library-page .catalog-segment-group:not(.view-mode-group) { grid-column: 1 / -1; }
+  .library-page .view-mode-group { grid-column: 1 / -1; }
+  .library-page .view-mode-group span { display: inline; }
+  .library-page .catalog-result-count { margin-left: 0; }
+  .library-page .catalog-clear-filters { margin-left: auto; }
+  .library-page .catalog-country-filters { min-width: 0; }
+  .library-page .catalog-control-secondary { gap: 6px; }
+  .supply-compact .sku-coding-heading { padding: 10px; }
+  .supply-compact .sku-heading-actions { gap: 5px; }
+  .supply-compact .sku-heading-actions button { padding: 0 7px; font-size: 12px; }
+  .supply-compact .sku-source-tabs { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .supply-compact .sku-source-tabs button { font-size: 12px; gap: 4px; padding: 4px; }
+  .supply-compact .sku-coding-metrics article { padding: 8px; gap: 1px; }
+}
+
+/* The local product dialog keeps the WMS action beside the variant selector. */
+.product-detail-modal .modal-head > .catalog-heading-actions:has(.variant-picker) {
+  flex-flow: row wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.product-detail-modal .variant-picker select { max-width: min(38vw, 380px); }
+@media (max-width: 820px) {
+  .product-detail-modal .modal-head:has(.variant-picker) {
+    display: grid;
+    grid-template-columns: minmax(0,1fr) auto;
+    align-items: center;
+  }
+  .product-detail-modal .modal-head > .catalog-heading-actions:has(.variant-picker) { display: contents; }
+  .product-detail-modal .modal-head:has(.variant-picker) .icon-button { grid-column: 2; grid-row: 1; }
+  .product-detail-modal .variant-picker, .product-detail-modal .modal-head:has(.variant-picker) .catalog-attribute-sync-button {
+    grid-column: 1 / -1;
+  }
+  .product-detail-modal .variant-picker { order: 1; flex-wrap: nowrap; }
+  .product-detail-modal .variant-picker select { max-width: none; }
+  .product-detail-modal .modal-head:has(.variant-picker) .catalog-attribute-sync-button { order: 2; }
+}

@@ -301,6 +301,10 @@ import "./theme-refresh.css";
 import "./movement-review.css";
 import { OutboundTrend } from "./OutboundTrend";
 import "./workspace-polish.css";
+import "./report-layout.css";
+import "./analysis-layout.css";
+import "./stockup/supply-layout.css";
+import "./catalog-tools.css";
 import "../collaboration/shared/ui-tokens.css";
 import "../collaboration/shared/operational-ui.css";
 import "./feedback.css";
@@ -473,6 +477,14 @@ const dailyOrders: DailyOrder[] = [
   { date: "06-10", country: "越南", orders: 191, amount: 5680, exceptions: 5 },
   { date: "06-11", country: "印尼", orders: 264, amount: 8010, exceptions: 3 },
 ];
+
+// Presentation only. Always filter by authorization before grouping.
+const secondaryRoutes = new Set([
+  "#qualification-coverage", "#inventory-snapshots", "#inventory", "#warehouse-info",
+  "#container-loading", "#business-chain", "#partner-collaboration",
+  "#ozon-orders", "#miaoshou", "#review-center", "#verification-codes",
+  "#api-access", "#wecom-notifications", "#action-log", "#system-backup",
+]);
 
 const navSections = [
   { id: "workbench", label: "工作台" },
@@ -869,6 +881,7 @@ function includesFuzzy(product: CatalogProduct, keyword: string) {
   const haystack = [
     product.skuNo,
     product.sku,
+    product.barcode,
     product.name,
     product.nameEn,
     product.country,
@@ -2191,7 +2204,7 @@ function App() {
             <h1>{translate(currentLocale, currentTitle)}</h1>
           </div>
           <div className="topbar-actions">
-            {authReady && <MenuFinder key={currentUser.id+permissionSignature} user={currentUser} items={menu} onPick={()=>{setBlockedView("");setMobileNavOpen(false)}}/>}
+            {authReady && <MenuFinder key={"menu:" + currentUser.id + ":" + permissionSignature} user={currentUser} items={menu} onPick={()=>{setBlockedView("");setMobileNavOpen(false)}}/>}
             {canHandoffToHermes ? <button className="hermes-handoff-button" type="button" onClick={openCurrentPageInHermes}><Bot size={16} />交给智能体</button> : null}
             {hasUserPermission(currentUser,"product_view") && <form className="search-box" onSubmit={handleGlobalSearch}>
               <Search size={16} />
@@ -2208,10 +2221,10 @@ function App() {
                 {localeOptions.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}
               </select>
             </label>
-            <FeedbackActions key={currentUser.id} page={navigationDisplayLabel(activeView)}
+            <FeedbackActions key={"feedback:" + currentUser.id} page={navigationDisplayLabel(activeView)}
               manager={currentUser.role === "admin" && hasUserPermission(currentUser, "users")} />
-                {currentUser.role === "direct" && !hasUserPermission(currentUser, "users") && <LeaderRequests key={currentUser.id} />}
-                {currentUser.externalOrg?.leader && <PartnerTeam key={currentUser.id}/>}
+                {currentUser.role === "direct" && !hasUserPermission(currentUser, "users") && <LeaderRequests key={"leader-requests:" + currentUser.id} />}
+                {currentUser.externalOrg?.leader && <PartnerTeam key={"partner-team:" + currentUser.id}/>}
                 <button className="account-button" onClick={() => handleLogout()} aria-label={`${translate(currentLocale, "退出")} ${currentUser.displayName || currentUser.roleLabel}`}>
                   <span className="account-avatar" aria-hidden="true">
                     {String(currentUser.displayName || currentUser.username || currentUser.roleLabel || "用").slice(0, 1).toUpperCase()}
@@ -2997,10 +3010,14 @@ function Sidebar({
 }) {
   const { t } = useI18n();
   const items = visibleNavItems(currentUser);
-  const dailyAllowed = hasUserPermission(currentUser,"performance_revenue");
+  const [expandedGroups, setExpandedGroups] = React.useState<string[]>([]);
+  const dailyAllowed = canViewShopDaily(currentUser);
   const [dailyOpen,showDaily]=React.useState(false);
   React.useEffect(()=>{
-    const update=()=>showDaily(window.location.hash==="#performance?tab=daily");
+    const update = () => {
+      const [path, query] = window.location.hash.split("?");
+      showDaily(path === "#performance" && new URLSearchParams(query).get("tab") === "daily");
+    };
     update();
     window.addEventListener("hashchange",update);
     return ()=>window.removeEventListener("hashchange",update);
@@ -3063,13 +3080,17 @@ function Sidebar({
           <nav aria-label="主导航">
             {currentUser.role!=="guest" && <button type="button" className={"lp-home-link "+(activeView==="我的工作台"?"active":"")} title="我的工作台" onClick={()=>onChange("我的工作台")}><Home size={18}/><span className="nav-label-wrap">{t("我的工作台")}</span></button>}
             {navSections.map((section) => {
-              const sectionItems = items.filter(item=>item.section===section.id && item.hash!=="#home")
-                .flatMap(item=>item.hash==="#performance" && dailyAllowed
-                  ? [{...item,hash:"#performance?tab=daily",label:"店铺日报",icon:Store},item] : [item]);
+              const sectionItems = items.filter(item=>item.section===section.id && item.hash!=="#home");
               if (!sectionItems.length) return null;
-              const sectionCollapsed = collapsedSections.has(section.id);
+              const extra = sectionItems.filter(item => secondaryRoutes.has(item.hash) && item.label !== activeView);
+              const fold = !collapsed && sectionItems.length > 4 && extra.length > 0 && sectionItems.length - extra.length >= 3;
+              const expanded = expandedGroups.includes(section.id);
+              const shownItems = fold && !expanded ? sectionItems.filter(item => !extra.includes(item)) : sectionItems;
+              const standalone = section.id === "workbench" && sectionItems.length === 1;
+              const sectionCollapsed = !standalone && collapsedSections.has(section.id);
               return (
                 <section className="sidebar-nav-section" key={section.id}>
+                  {!standalone && (
                   <button
                     className="nav-section-toggle"
                     type="button"
@@ -3082,24 +3103,19 @@ function Sidebar({
                       <ChevronDown size={13} className={sectionCollapsed ? "section-collapsed" : ""} />
                     </span>
                   </button>
+                  )}
                   <div className={`sidebar-nav-items ${sectionCollapsed ? "is-collapsed" : ""}`}>
-                    {sectionItems.map((item) => {
+                    {shownItems.map((item) => {
                       const Icon = item.icon;
-                      const daily = item.hash==="#performance?tab=daily";
-                      const active = daily ? activeView==="经营贡献" && dailyOpen :
+                      const daily = item.hash === "#shop-daily";
+                      const active = daily ? activeView === item.label || (activeView === "经营贡献" && dailyAllowed && dailyOpen) :
                         activeView===item.label && !(item.hash==="#performance" && dailyAllowed && dailyOpen);
                       return (
                         <button
                           key={item.label}
                           ref={active ? activeItemRef : undefined}
                           className={active ? "active" : ""}
-                          onClick={() => {
-                            if (daily) {
-                              window.location.hash=item.hash;
-                              window.dispatchEvent(new Event("tz-open-route"));
-                              onClose();
-                            } else onChange(item.label);
-                          }}
+                          onClick={() => onChange(item.label)}
                           title={collapsed ? t(navigationDisplayLabel(item.label)) : undefined}
                         >
                           <Icon size={18} />
@@ -3110,6 +3126,16 @@ function Sidebar({
                         </button>
                       );
                     })}
+                    {fold && (
+                      <button type="button" className="lp-more" aria-expanded={expanded}
+                        aria-label={t(section.label) + (expanded ? t("收起更多") : t("查看更多"))}
+                        title={extra.map(item => t(navigationDisplayLabel(item.label))).join(" · ")}
+                        onClick={() => setExpandedGroups(groups => expanded
+                          ? groups.filter(id => id !== section.id) : [...groups, section.id])}>
+                        <ChevronDown size={15} />
+                        <span>{expanded ? t("收起更多") : t("更多") + " · " + extra.length}</span>
+                      </button>
+                    )}
                   </div>
                 </section>
               );
@@ -4672,6 +4698,16 @@ function MovementDiagnosticsPanel({
   );
 }
 
+function AnalysisJump({ target, children }: { target: string; children: React.ReactNode }) {
+  return (
+    <button className="analysis-jump" type="button" aria-controls={target} onClick={() => {
+      const panel = document.getElementById(target);
+      panel?.focus({ preventScroll: true });
+      panel?.scrollIntoView({ block: "start" });
+    }}>{children} ↓</button>
+  );
+}
+
 function MovementBoard({
   refresh,
   onJob,
@@ -4847,14 +4883,17 @@ function MovementBoard({
   const disableExport = !riskCount || !riskMetricsReady || exporting || list.pending || Boolean(list.error);
 
   return (
-    <main className="movement-page movement-review">
+    <main className="movement-page analysis-layout movement-review">
       <section className="library-hero movement-hero">
         <div>
-          <p className="eyebrow">Movement Control</p>
-          <h2>库存风险工作台</h2>
-          <p>
-            先定位需要处理的风险 SKU，再查看计算依据并直接创建备货草稿。技术同步诊断已收纳到下方详情中。
-          </p>
+          <div className="analysis-caption">
+            <h2>库存风险工作台</h2>
+            <AnalysisJump target="risk-list">风险清单</AnalysisJump>
+          </div>
+          <details className="analysis-help">
+            <summary>操作说明</summary>
+            <span>先定位需要处理的风险 SKU，再查看计算依据并直接创建备货草稿。技术同步诊断已收纳到下方详情中。</span>
+          </details>
           <div className="source-row">
             <span className={`status-pill ${orderStatusTone}`}>
               {orderStatusLabel}
@@ -4960,6 +4999,22 @@ function MovementBoard({
         </button>
       </form>
 
+      {(keyword || keywordInput || riskOnly || country !== "全部" || warehouse !== "全部" || status !== "全部") && (
+        <div className="risk-selection">
+          <span>{[keyword && `搜索：${keyword}`, country !== "全部" && country,
+            warehouse !== "全部" && (warehouses.find(item => item.id === warehouse)?.name || warehouse),
+            status !== "全部" && status, riskOnly && "仅风险", keywordInput !== keyword && "新关键词待搜索"
+          ].filter(Boolean).join(" · ")}</span>
+          <button type="button" onClick={() => {
+            setCountry("全部");
+            setWarehouse("全部");
+            setStatus("全部");
+            setRiskOnly(false);
+            setKeywordInput("");
+            setKeyword("");
+          }}>清除筛选</button>
+        </div>
+      )}
       <details className="movement-saved">
         <summary>常用筛选 · {filterPresets.length} 个预设</summary>
         <section className="movement-filter-presets">
@@ -5002,7 +5057,7 @@ function MovementBoard({
         </section>
       ) : null}
 
-      <section className="panel movement-table-panel">
+      <section className="panel movement-table-panel" id="risk-list" tabIndex={-1}>
         <div className="panel-heading">
           <div>
             <p className="eyebrow">SKU Risk Queue</p>
@@ -5011,7 +5066,7 @@ function MovementBoard({
           <div className="movement-risk-toolbar">
             <span className="status-pill muted">{formatNumber(pagination?.filtered ?? 0)} 个 SKU</span>
             <button className="ghost-button compact-button" type="button" aria-pressed={riskOnly} onClick={() => setRiskOnly(!riskOnly)}>仅风险 · {formatNumber(riskCount)}</button>
-            <button className="ghost-button compact-button" type="button" onClick={() => setCompactColumns(value => !value)}>{compactColumns ? "全部列" : "精简列"}</button>
+            <button className="ghost-button compact-button" type="button" aria-pressed={compactColumns} onClick={() => setCompactColumns(value => !value)}>{compactColumns ? "全部列" : "精简列"}</button>
             {canExport && <>
             <button className="ghost-button compact-button" type="button" onClick={() => void exportList(true)} disabled={disableExport}>
               <Copy size={14} />
@@ -5342,9 +5397,15 @@ function StockupCenter({
       {isRecommendationPage ? (
         <section className="stockup-command-bar">
           <div>
-            <p className="eyebrow">Replenishment Planning</p>
             <h2>备货建议</h2>
-            <p>根据库存、销量、在途和委外在产数量生成建议；采纳后送入正式备货需求与供应执行流程。</p>
+            <div className="supply-jumps">
+              <AnalysisJump target="supply-checks">建议清单</AnalysisJump>
+              {acceptedRecommendations.length > 0 && <AnalysisJump target="supply-accepted">待送入流程 {acceptedRecommendations.length}</AnalysisJump>}
+              {activePlans.length > 0 && <AnalysisJump target="supply-active">计划跟踪 {activePlans.length}</AnalysisJump>}
+              {arrivedPlans.length > 0 && <AnalysisJump target="supply-arrived">到仓复盘 {arrivedPlans.length}</AnalysisJump>}
+              {abandonedRecommendations.length > 0 && <AnalysisJump target="supply-dismissed">已放弃 {abandonedRecommendations.length}</AnalysisJump>}
+              <AnalysisJump target="supply-wms">WMS 明细 {inboundOrders.length}</AnalysisJump>
+            </div>
           </div>
           <div className="stockup-command-actions">
             <span className="status-pill good">建议 SKU {formatNumber(stockupPayload?.counts.recommendations ?? 0)}</span>
@@ -5396,7 +5457,7 @@ function StockupCenter({
       </section>
       </>}
       {isRecommendationPage && acceptedRecommendations.length ? (
-        <section className="panel stockup-panel accepted-stockup-panel">
+        <section className="panel stockup-panel accepted-stockup-panel" id="supply-accepted" tabIndex={-1}>
           <div className="panel-heading">
             <div>
               <p className="eyebrow">Accepted Tasks</p>
@@ -5485,7 +5546,7 @@ function StockupCenter({
       ) : null}
 
       {isRecommendationPage && activePlans.length ? (
-        <section className="panel stockup-panel stockup-plan-panel active-plan-panel">
+        <section className="panel stockup-panel stockup-plan-panel active-plan-panel" id="supply-active" tabIndex={-1}>
           <div className="panel-heading">
             <div>
               <p className="eyebrow">Plan Tracking</p>
@@ -5545,7 +5606,7 @@ function StockupCenter({
       ) : null}
 
       {isRecommendationPage && arrivedPlans.length ? (
-        <section className="panel stockup-panel stockup-plan-panel arrived-review-panel">
+        <section className="panel stockup-panel stockup-plan-panel arrived-review-panel" id="supply-arrived" tabIndex={-1}>
           <div className="panel-heading">
             <div>
               <p className="eyebrow">Arrival Review</p>
@@ -5599,7 +5660,7 @@ function StockupCenter({
       ) : null}
 
       {isRecommendationPage && abandonedRecommendations.length ? (
-        <section className="panel stockup-panel dismissed-queue-panel">
+        <section className="panel stockup-panel dismissed-queue-panel" id="supply-dismissed" tabIndex={-1}>
           <div className="panel-heading">
             <div>
               <p className="eyebrow">Dismissed Queue</p>
@@ -5631,7 +5692,7 @@ function StockupCenter({
         </>}
       />}
 
-      {isRecommendationPage ? <section className="panel stockup-panel stockup-wms-panel">
+      {isRecommendationPage ? <section className="panel stockup-panel stockup-wms-panel" id="supply-wms" tabIndex={-1}>
         <div className="panel-heading">
           <div>
             <p className="eyebrow">WMS Inbound Orders</p>
@@ -5905,6 +5966,16 @@ function StockupExecutionCenter({ workflowPayload, onRefreshWorkflow, syncing, c
   );
 }
 
+function isProductionOverdue(order: OutsourcingOrder) {
+  const deadline = validTime(order.factoryExpectedFinishedAt || order.expectedFinishedAt);
+  return deadline > 0 && deadline < Date.now();
+}
+
+function needsProductionFollowUp(order: OutsourcingOrder) {
+  const lastActivity = validTime(order.lastFollowedAt || order.updatedAt || order.createdAt);
+  return lastActivity > 0 && Date.now() - lastActivity >= 7 * 86400000;
+}
+
 function ProductionCenter({ stockupPayload, onRefresh, syncing, canRefresh = false }: {
   stockupPayload: StockupPayload | null;
   onRefresh: () => Promise<void>;
@@ -5917,14 +5988,8 @@ function ProductionCenter({ stockupPayload, onRefresh, syncing, canRefresh = fal
   const items = activeTab === "tongzhou" ? tongzhouItems : domesticItems;
   const orders = items.flatMap((item) => item.orders);
   const inProductionQty = items.reduce((sum, item) => sum + item.inProductionQty, 0);
-  const overdueOrders = orders.filter((order) => {
-    const deadline = validTime(order.factoryExpectedFinishedAt || order.expectedFinishedAt);
-    return deadline > 0 && deadline < Date.now();
-  }).length;
-  const followUpDue = orders.filter((order) => {
-    const lastActivity = validTime(order.lastFollowedAt || order.updatedAt || order.createdAt);
-    return lastActivity > 0 && Date.now() - lastActivity >= 7 * 86400000;
-  }).length;
+  const overdueOrders = orders.filter(isProductionOverdue).length;
+  const followUpDue = orders.filter(needsProductionFollowUp).length;
   const materialReadyOrders = orders.filter((order) => order.materialProgress?.status === "ready").length;
   const materialAttentionOrders = orders.filter((order) => order.materialProgress && order.materialProgress.status !== "ready").length;
   const currentLabel = activeTab === "tongzhou" ? "同舟供应链生产单" : "国内定制";
@@ -5933,9 +5998,8 @@ function ProductionCenter({ stockupPayload, onRefresh, syncing, canRefresh = fal
     <main className="movement-page stockup-page stockup-ops-page production-center-page">
       <section className="stockup-command-bar">
         <div>
-          <p className="eyebrow">Production Operations</p>
           <h2>生产中心</h2>
-          <p>聚焦简道云中仍在生产的委外加工单，查看生产时长、交期风险和最新跟进；备货开单与发货操作已移至“备货执行”。</p>
+          <span>跟进在产加工单、物料和交期</span>
         </div>
         <div className="stockup-command-actions">
           <span className="status-pill good"><Factory size={14} />{formatNumber(orders.length)} 张在产单</span>
@@ -5964,7 +6028,7 @@ function ProductionCenter({ stockupPayload, onRefresh, syncing, canRefresh = fal
       </section>
 
       <div id="production-panel" role="tabpanel" aria-labelledby={activeTab === "tongzhou" ? "production-tab-tongzhou" : "production-tab-domestic"}>
-        <OutsourcingProductionQueue items={items} syncedAt={stockupPayload?.outsourcingSyncedAt} loading={!stockupPayload} title={currentLabel} scope={activeTab} />
+        <OutsourcingProductionQueue key={activeTab} items={items} syncedAt={stockupPayload?.outsourcingSyncedAt} loading={!stockupPayload} title={currentLabel} scope={activeTab} />
       </div>
     </main>
   );
@@ -5977,6 +6041,21 @@ function OutsourcingProductionQueue({ items, syncedAt, loading, title, scope }: 
   title: string;
   scope: "tongzhou" | "domestic";
 }) {
+  const [search, setSearch] = React.useState("");
+  const [attention, setAttention] = React.useState("");
+  const term = search.trim().toLowerCase();
+  const visible = items.filter(item => {
+    const matchProduct = !term || [item.sku, item.name].some(value => value?.toLowerCase().includes(term));
+    if (matchProduct && !attention) return true;
+    return item.orders.some(order => {
+      if (!matchProduct && !order.orderNo?.toLowerCase().includes(term)) return false;
+      if (attention === "late") return isProductionOverdue(order);
+      if (attention === "follow") return needsProductionFollowUp(order);
+      if (attention === "material") return order.materialProgress && order.materialProgress.status !== "ready";
+      return true;
+    });
+  });
+
   const [expandedItems, setExpandedItems] = React.useState<Set<string>>(() => new Set());
 
   function toggleItem(id: string) {
@@ -6135,11 +6214,24 @@ function OutsourcingProductionQueue({ items, syncedAt, loading, title, scope }: 
         </div>
         <div className="production-panel-meta"><span className="status-pill muted">{formatNumber(items.length)} 个 SKU</span><small>{syncedAt ? `更新于 ${formatDateTime(syncedAt)}` : "等待首次同步"}</small></div>
       </div>
+      <div className="supply-filters">
+        <input type="search" aria-label="搜索在产单" placeholder="SKU、产品或加工单号" value={search} onChange={e => setSearch(e.target.value)} />
+        <select aria-label="筛选生产待办" value={attention} onChange={e => setAttention(e.target.value)}>
+          <option value="">全部在产</option>
+          <option value="late">交期逾期</option>
+          <option value="follow">7 天未更新</option>
+          <option value="material">物料待跟进</option>
+        </select>
+        {(attention || search) && <>
+          <span role="status">命中 {visible.length} 个 SKU · 数量保留该 SKU 全部在产单</span>
+          <button type="button" onClick={() => { setSearch(""); setAttention(""); }}>清除筛选</button>
+        </>}
+      </div>
         <div className="stockup-table">
           <div className="stockup-row stockup-head outsourcing-queue-head">
           <span>SKU / 产品</span><span>在产数量</span><span>加工单</span><span>生产时长</span><span>物料进度</span><span>最近跟进</span><span>交期状态</span><span>跟进轨迹</span>
           </div>
-        {items.length ? items.map((item) => {
+        {visible.length ? visible.map((item) => {
           const timeline = timelineFor(item);
           const expanded = expandedItems.has(item.id);
           const deadline = productionDeadline(timeline.expectedCompletedAt);
@@ -6165,7 +6257,7 @@ function OutsourcingProductionQueue({ items, syncedAt, loading, title, scope }: 
               </div> : null}
             </article>
           );
-        }) : <div className="stockup-empty">{loading ? "正在读取简道云生产数据…" : scope === "tongzhou" ? "暂无带同舟 SKU 的进行中加工单。" : "暂无生产归属为国内、产品属性为定制的进行中加工单。"}</div>}
+        }) : <div className="stockup-empty">{loading ? "正在读取简道云生产数据…" : items.length ? "当前条件下没有匹配的在产单。" : scope === "tongzhou" ? "暂无带同舟 SKU 的进行中加工单。" : "暂无生产归属为国内、产品属性为定制的进行中加工单。"}</div>}
       </div>
     </section>
   );
@@ -10940,6 +11032,8 @@ function PerformanceAnalysisPage({
   const [projectGroup, setProjectGroup] = React.useState(payload?.filters.projectGroup || "");
   const [brand, setBrand] = React.useState(payload?.filters.brand || "");
   const [keyword, setKeyword] = React.useState(payload?.filters.keyword || "");
+  const [showDimensions, setShowDimensions] = React.useState(false);
+  const dimensionValues = [country, warehouseId, platform, shopName, projectGroup, brand].filter(Boolean);
   const [before, setBefore] = React.useState<PerformanceAnalyticsPayload | null>(null);
   const [rateDate, setRateDate] = React.useState("");
   const [rateDrafts, setRateDrafts] = React.useState<Record<string, string>>({});
@@ -11240,18 +11334,32 @@ function PerformanceAnalysisPage({
 
   return (
     <main className="performance-page">
+        <div className="performance-tabs">
+          {canViewDaily ? <button className={tab === "daily" ? "active" : ""} type="button" onClick={() => openTab("daily")}><Store size={15} />店铺日报</button> : null}
+          <button className={tab === "products" ? "active" : ""} type="button" onClick={() => openTab("products")}>产品贡献 <span>{formatNumber(payload?.resultCounts?.products ?? payload?.products.length ?? 0)}</span></button>
+          <button className={tab === "brands" ? "active" : ""} type="button" onClick={() => openTab("brands")}>品牌贡献 <span>{formatNumber(payload?.resultCounts?.brands ?? payload?.brands.length ?? 0)}</span></button>
+          <button className={tab === "quality" ? "active" : ""} type="button" onClick={() => openTab("quality")}>数据校对中心 <span>{formatNumber(qualityIssueTypeCount)} 项</span></button>
+          {permissions.revenue ? <button className={tab === "sources" ? "active" : ""} type="button" onClick={() => openTab("sources")}><DatabaseZap size={15} />交易对账 <span>{formatPercentValue(transactionSource?.reconciliation.orderMatchRate)}</span></button> : null}
+          {permissions.cost ? <button className={tab === "costs" ? "active" : ""} type="button" onClick={() => openTab("costs")}><Settings size={15} />成本维护 <span>{formatNumber((payload?.packagingFeeRules.length || 0) + (payload?.metadata.enabledSupplementalCostCount || 0))}</span></button> : null}
+        </div>
+
+      {tab !== "daily" && <>
       <section className="performance-hero">
         <div>
-          <p className="eyebrow">Portfolio Performance</p>
-          <h2>货盘经营贡献</h2>
-          <p>默认查看近 90 天 WMS 已出库订单；外币按汇率折算人民币，销售成本包含对应国家直营成本和订单打包费。</p>
+          <div className="report-caption">
+            <h2>货盘经营贡献</h2>
+            <details className="report-note">
+              <summary>统计口径与版本</summary>
+              <p>默认查看近 90 天 WMS 已出库订单；外币按汇率折算人民币，销售成本包含对应国家直营成本和订单打包费。</p>
+              {payload?.queryDurationMs !== undefined ? <span>筛选 {formatNumber(payload.queryDurationMs)} ms · 版本 {payload.dataVersion || "—"}</span> : null}
+            </details>
+          </div>
           <div className="source-row">
             <span className={`status-pill ${officialData && !loading && !payload?.materializationStale ? "good" : "warning"}`}>{loading ? "正在读取汇总" : payload?.materializationStale ? "更新中" : orderJobRunning ? "WMS 订单同步中" : officialData ? "正式数据" : payload?.syncedAt ? "暂估数据" : "等待订单同步"}</span>
             <span>{loading ? "正在读取订单事实与国家成本，请稍候" : orderJobRunning ? "同步完成后会自动刷新分析" : payload?.syncedAt ? `数据截至 ${formatDateTime(payload.syncedAt)}` : "同步订单后开始分析"}</span>
             <span>{formatNumber(payload?.metadata.rowCount || 0)} 条订单行</span>
             {permissions.revenue && transactionSource ? <span>收入：{transactionSource.effective === "miaoshou" ? "妙手净销售额" : transactionSource.effective === "mixed" ? `按店铺切换 · ${transactionSource.reconciliation.effectiveShopCount || 0} 家用妙手` : transactionSource.requested === "shadow" ? "WMS 正式 · 妙手影子" : "WMS"}</span> : null}
             {payload?.materializationStale ? <span className="status-pill warning" role="status">{refreshStage || "后台更新中"} · 当前展示上一版快照</span> : null}
-            {payload?.queryDurationMs !== undefined ? <span>筛选 {formatNumber(payload.queryDurationMs)} ms · 版本 {payload.dataVersion || "—"}</span> : null}
           </div>
         </div>
         <div className="performance-hero-actions">
@@ -11259,6 +11367,26 @@ function PerformanceAnalysisPage({
           {canSync ? <button className="sync-button" type="button" onClick={() => onSyncOrders()} disabled={syncing || orderJobRunning}><DatabaseZap size={16} className={syncing || orderJobRunning ? "spinning" : ""} />{syncing || orderJobRunning ? "订单同步中" : "同步订单"}</button> : null}
         </div>
       </section>
+
+      <form className="performance-filter" onSubmit={submitFilters}>
+        <label><span>开始日期</span><input type="date" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} /></label>
+        <label><span>结束日期</span><input type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} /></label>
+        <label className="performance-search"><span>搜索</span><input value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="SKU、产品、品牌、订单" /></label>
+        <button className="ghost-button report-toggle" type="button" aria-controls="performance-dimensions"
+          aria-expanded={showDimensions} onClick={() => setShowDimensions(value => !value)}>
+          {showDimensions ? "收起筛选" : "更多筛选"}{dimensionValues.length ? `（${dimensionValues.length}）` : ""}<ChevronDown size={14} />
+        </button>
+        <div className="performance-filter-actions"><button className="ghost-button" type="button" onClick={resetFilters} disabled={busy}>重置</button><button className="sync-button" type="submit" disabled={busy}>{busy ? "计算中" : "应用筛选"}</button></div>
+        <div id="performance-dimensions" hidden={!showDimensions}>
+        <label><span>国家</span><select value={country} onChange={(event) => setCountry(event.target.value)}><option value="">全部国家</option>{payload?.options.countries.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
+        <label><span>仓库</span><select value={warehouseId} onChange={(event) => setWarehouseId(event.target.value)}><option value="">全部仓库</option>{payload?.options.warehouses.map((item) => <option key={item.warehouseId} value={item.warehouseId}>{item.warehouseName}</option>)}</select></label>
+        <label><span>平台</span><select value={platform} onChange={(event) => setPlatform(event.target.value)}><option value="">全部平台</option>{payload?.options.platforms.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
+        <label><span>店铺</span><select value={shopName} onChange={(event) => setShopName(event.target.value)}><option value="">全部店铺</option>{payload?.options.shops.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
+        <label><span>项目组</span><select value={projectGroup} onChange={(event) => setProjectGroup(event.target.value)}><option value="">全部项目组</option>{payload?.options.projectGroups.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
+        <label><span>品牌</span><select value={brand} onChange={(event) => setBrand(event.target.value)}><option value="">全部品牌</option>{payload?.options.brands.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
+        </div>
+        {!showDimensions && dimensionValues.length > 0 && <small className="report-selection">筛选条件 · {dimensionValues.join(" / ")}</small>}
+      </form>
 
       <section className={`performance-health ${officialData && (!permissions.revenue || revenueComplete) && (!permissions.cost || costComplete) && (!permissions.profit || profitComplete) ? "good" : "warning"}`}>
         <div>
@@ -11314,19 +11442,8 @@ function PerformanceAnalysisPage({
         </section>
       ) : null}
 
-      <form className="performance-filter" onSubmit={submitFilters}>
-        <label><span>开始日期</span><input type="date" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} /></label>
-        <label><span>结束日期</span><input type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} /></label>
-        <label><span>国家</span><select value={country} onChange={(event) => setCountry(event.target.value)}><option value="">全部国家</option>{payload?.options.countries.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
-        <label><span>仓库</span><select value={warehouseId} onChange={(event) => setWarehouseId(event.target.value)}><option value="">全部仓库</option>{payload?.options.warehouses.map((item) => <option key={item.warehouseId} value={item.warehouseId}>{item.warehouseName}</option>)}</select></label>
-        <label><span>平台</span><select value={platform} onChange={(event) => setPlatform(event.target.value)}><option value="">全部平台</option>{payload?.options.platforms.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
-        <label><span>店铺</span><select value={shopName} onChange={(event) => setShopName(event.target.value)}><option value="">全部店铺</option>{payload?.options.shops.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
-        <label><span>项目组</span><select value={projectGroup} onChange={(event) => setProjectGroup(event.target.value)}><option value="">全部项目组</option>{payload?.options.projectGroups.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
-        <label><span>品牌</span><select value={brand} onChange={(event) => setBrand(event.target.value)}><option value="">全部品牌</option>{payload?.options.brands.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
-        <label className="performance-search"><span>搜索</span><input value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="SKU、产品、品牌、订单" /></label>
-        <div className="performance-filter-actions"><button className="ghost-button" type="button" onClick={resetFilters} disabled={busy}>重置</button><button className="sync-button" type="submit" disabled={busy}>{busy ? "计算中" : "应用筛选"}</button></div>
-      </form>
-
+      <details className="report-leaders">
+        <summary>贡献最高的产品与品牌 · 最近 30 天趋势</summary>
       <section className="performance-leaders">
         <article>
           <p className="eyebrow">Top Product</p>
@@ -11351,16 +11468,9 @@ function PerformanceAnalysisPage({
         </article>
       </section>
 
+      </details>
+      </>}
       <section className="performance-workspace">
-        <div className="performance-tabs">
-          {canViewDaily ? <button className={tab === "daily" ? "active" : ""} type="button" onClick={() => openTab("daily")}><Store size={15} />店铺日报</button> : null}
-          <button className={tab === "products" ? "active" : ""} type="button" onClick={() => openTab("products")}>产品贡献 <span>{formatNumber(payload?.resultCounts?.products ?? payload?.products.length ?? 0)}</span></button>
-          <button className={tab === "brands" ? "active" : ""} type="button" onClick={() => openTab("brands")}>品牌贡献 <span>{formatNumber(payload?.resultCounts?.brands ?? payload?.brands.length ?? 0)}</span></button>
-          <button className={tab === "quality" ? "active" : ""} type="button" onClick={() => openTab("quality")}>数据校对中心 <span>{formatNumber(qualityIssueTypeCount)} 项</span></button>
-          {permissions.revenue ? <button className={tab === "sources" ? "active" : ""} type="button" onClick={() => openTab("sources")}><DatabaseZap size={15} />交易对账 <span>{formatPercentValue(transactionSource?.reconciliation.orderMatchRate)}</span></button> : null}
-          {permissions.cost ? <button className={tab === "costs" ? "active" : ""} type="button" onClick={() => openTab("costs")}><Settings size={15} />成本维护 <span>{formatNumber((payload?.packagingFeeRules.length || 0) + (payload?.metadata.enabledSupplementalCostCount || 0))}</span></button> : null}
-        </div>
-
         {tab === "daily" && canViewDaily ? (
           <ShopDailyReport filters={{
             dateFrom: payload?.filters.dateFrom || defaults.dateFrom,
@@ -11614,6 +11724,14 @@ function OrderAnalysisPage({
   const [previewImage, setPreviewImage] = React.useState<{ url: string; title: string } | null>(null);
   const [aliasEditor, setAliasEditor] = React.useState<{ rawShopName: string; currentLabel: string; value: string } | null>(null);
   const [aliasMessage, setAliasMessage] = React.useState("");
+  const [moreFilters, setMoreFilters] = React.useState(false);
+  const dimensions = [
+    country && (payload?.options.countries.find(item => item.value === country)?.label || country),
+    warehouseId && (payload?.options.warehouses.find(item => item.warehouseId === warehouseId)?.warehouseName || warehouseId),
+    platform && (payload?.options.platforms.find(item => item.value === platform)?.label || platform),
+    projectGroup && (payload?.options.projectGroups.find(item => item.value === projectGroup)?.label || projectGroup),
+    shopName && (payload?.options.shops.find(item => item.value === shopName)?.label || shopName),
+  ].filter(Boolean);
   const filters = payload?.filters;
   const counts = payload?.counts;
   const maxDaily = Math.max(...(payload?.daily || []).map((item) => item.orderCount), 1);
@@ -11710,12 +11828,19 @@ function OrderAnalysisPage({
   }
 
   return (
-    <main className="movement-page order-analysis-page">
+    <main className="movement-page analysis-layout order-analysis-page">
       <section className="library-hero movement-hero">
         <div>
-          <p className="eyebrow">Order Analysis</p>
-          <h2>订单分析中心</h2>
-          <p>按同一口径核对订单数、SKU 行和出库件数；默认聚焦马来、越南、印尼三个目标仓，也可切换俄罗斯或全部仓库。</p>
+          <div className="analysis-caption">
+            <h2>订单分析中心</h2>
+            <AnalysisJump target="order-reconcile">出库对账</AnalysisJump>
+            <AnalysisJump target="order-ranks">趋势与排行</AnalysisJump>
+            <AnalysisJump target="order-products">产品排行</AnalysisJump>
+          </div>
+          <details className="analysis-help">
+            <summary>统计说明</summary>
+            <span>按同一口径核对订单数、SKU 行和出库件数；默认聚焦马来、越南、印尼三个目标仓，也可切换俄罗斯或全部仓库。</span>
+          </details>
           <div className="source-row">
             <span className={`status-pill ${payload?.syncState?.complete ? "good" : "warning"}`}>{payload?.syncState?.running ? "订单同步中（临时数据）" : payload?.syncState?.complete ? "订单覆盖完整" : payload?.syncedAt ? "订单覆盖不足" : "等待订单同步"}</span>
             <span>{payload?.syncedAt ? new Date(payload.syncedAt).toLocaleString("zh-CN") : "先同步订单后可查看分析"}</span>
@@ -11728,26 +11853,6 @@ function OrderAnalysisPage({
           </button>
         ) : <span className="status-pill muted">只读分析</span>}
       </section>
-
-      <section className="metric-strip movement-metrics">
-        <Metric title="订单数" value={orderAnalysisReady ? formatNumber(counts?.orderCount || 0) : "—"} note={orderAnalysisReady ? "按订单号去重" : "正在读取近90天订单"} icon={FileText} tone="blue" />
-        <Metric title="出库件数" value={orderAnalysisReady ? formatNumber(counts?.quantity || 0) : "—"} note={orderAnalysisReady ? `${formatNumber(counts?.orderLines || 0)} 条 SKU 行` : "等待订单数据"} icon={PackageCheck} tone="green" />
-        <Metric title="项目组" value={orderAnalysisReady ? formatNumber(counts?.projectGroupCount || 0) : "—"} note={orderAnalysisReady ? `${formatNumber(counts?.shopCount || 0)} 个店铺` : "等待订单数据"} icon={ShoppingBag} tone="orange" />
-        <Metric title="SKU 数" value={orderAnalysisReady ? formatNumber(counts?.skuCount || 0) : "—"} note={orderAnalysisReady ? `${formatNumber(counts?.platformCount || 0)} 个平台` : "等待订单数据"} icon={Boxes} tone="red" />
-      </section>
-
-      {orderAnalysisReady && counts && (counts.amountsByCurrency?.length || counts.excludedLines) ? (
-        <section className="order-currencies" aria-label="订单原币金额">
-          <div><strong>订单原币金额</strong><small>按币种分别汇总 · 当前筛选范围</small></div>
-          {counts.amountsByCurrency?.map(item => <span key={item.currency}>{formatOriginalAmount(item.amount, item.currency)}</span>)}
-          {Boolean(counts.excludedLines) && <small role="status">{formatNumber(counts.excludedLines ?? 0)} 行金额或币种待核验，未计入汇总</small>}
-        </section>
-      ) : null}
-      {(counts?.unrecognizedShopRows || 0) > 0 ? (
-        <div className="notice warning">
-          当前仍有 {formatNumber(counts?.unrecognizedShopRows || 0)} 条俄罗斯订单未识别店铺。新版本已接入 YunWMS 的 platform_shop 字段，重同步俄罗斯订单后会补齐。
-        </div>
-      ) : null}
 
       <form className="order-analysis-filter panel" onSubmit={submitFilters}>
         <div className="order-analysis-date-presets" role="group" aria-label="快捷时间范围">
@@ -11774,52 +11879,81 @@ function OrderAnalysisPage({
           <span>结束日期</span>
           <input type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} />
         </label>
-        <label>
-          <span>国家</span>
-          <select value={country} onChange={(event) => setCountry(event.target.value)}>
-            <option value="">全部国家</option>
-            {payload?.options.countries.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-          </select>
-        </label>
-        <label>
-          <span>仓库</span>
-          <select value={warehouseId} onChange={(event) => setWarehouseId(event.target.value)}>
-            <option value="">全部仓库</option>
-            {payload?.options.warehouses.map((item) => <option key={item.warehouseId} value={item.warehouseId}>{item.warehouseName}</option>)}
-          </select>
-        </label>
-        <label>
-          <span>平台</span>
-          <select value={platform} onChange={(event) => setPlatform(event.target.value)}>
-            <option value="">全部平台</option>
-            {payload?.options.platforms.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-          </select>
-        </label>
-        <label>
-          <span>项目组</span>
-          <select value={projectGroup} onChange={(event) => setProjectGroup(event.target.value)}>
-            <option value="">全部项目组</option>
-            {payload?.options.projectGroups.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-          </select>
-        </label>
-        <label>
-          <span>店铺</span>
-          <select value={shopName} onChange={(event) => setShopName(event.target.value)}>
-            <option value="">全部店铺</option>
-            {payload?.options.shops.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-          </select>
-        </label>
         <label className="order-analysis-keyword">
           <span>搜索</span>
           <input value={keywordDraft} onChange={(event) => setKeywordDraft(event.target.value)} placeholder="订单号、SKU、商品名" />
         </label>
         <div className="order-analysis-actions">
+          <button className="ghost-button" type="button" aria-expanded={moreFilters} aria-controls="order-dimensions"
+            onClick={() => setMoreFilters(value => !value)}>
+            {moreFilters ? "收起筛选" : "更多筛选"}{dimensions.length ? `（${dimensions.length}）` : ""}
+          </button>
           <button className="ghost-button" type="button" onClick={resetFilters} disabled={loading}>清空</button>
           <button className="sync-button" type="submit" disabled={loading}>{loading ? "查询中" : "查询"}</button>
         </div>
+        <div id="order-dimensions" hidden={!moreFilters}>
+          <label>
+            <span>国家</span>
+            <select value={country} onChange={(event) => setCountry(event.target.value)}>
+              <option value="">全部国家</option>
+              {payload?.options.countries.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+            </select>
+          </label>
+          <label>
+            <span>仓库</span>
+            <select value={warehouseId} onChange={(event) => setWarehouseId(event.target.value)}>
+              <option value="">全部仓库</option>
+              {payload?.options.warehouses.map((item) => <option key={item.warehouseId} value={item.warehouseId}>{item.warehouseName}</option>)}
+            </select>
+          </label>
+          <label>
+            <span>平台</span>
+            <select value={platform} onChange={(event) => setPlatform(event.target.value)}>
+              <option value="">全部平台</option>
+              {payload?.options.platforms.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+            </select>
+          </label>
+          <label>
+            <span>项目组</span>
+            <select value={projectGroup} onChange={(event) => setProjectGroup(event.target.value)}>
+              <option value="">全部项目组</option>
+              {payload?.options.projectGroups.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+            </select>
+          </label>
+          <label>
+            <span>店铺</span>
+            <select value={shopName} onChange={(event) => setShopName(event.target.value)}>
+              <option value="">全部店铺</option>
+              {payload?.options.shops.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+            </select>
+          </label>
+        </div>
+        {!moreFilters && dimensions.length > 0 && <small className="order-selection">筛选条件 · {dimensions.join(" / ")}</small>}
       </form>
 
-      <section className="panel order-analysis-panel">
+      <section className="metric-strip movement-metrics">
+        <Metric title="订单数" value={orderAnalysisReady ? formatNumber(counts?.orderCount || 0) : "—"} note={orderAnalysisReady ? "按订单号去重" : "正在读取近90天订单"} icon={FileText} tone="blue" />
+        <Metric title="出库件数" value={orderAnalysisReady ? formatNumber(counts?.quantity || 0) : "—"} note={orderAnalysisReady ? `${formatNumber(counts?.orderLines || 0)} 条 SKU 行` : "等待订单数据"} icon={PackageCheck} tone="green" />
+        <Metric title="项目组" value={orderAnalysisReady ? formatNumber(counts?.projectGroupCount || 0) : "—"} note={orderAnalysisReady ? `${formatNumber(counts?.shopCount || 0)} 个店铺` : "等待订单数据"} icon={ShoppingBag} tone="orange" />
+        <Metric title="SKU 数" value={orderAnalysisReady ? formatNumber(counts?.skuCount || 0) : "—"} note={orderAnalysisReady ? `${formatNumber(counts?.platformCount || 0)} 个平台` : "等待订单数据"} icon={Boxes} tone="red" />
+      </section>
+
+      {orderAnalysisReady && counts && (counts.amountsByCurrency?.length || counts.excludedLines) ? (
+        <section className="order-currencies" aria-label="订单原币金额">
+          <div><strong>订单原币金额</strong><small>按币种分别汇总 · 当前筛选范围</small></div>
+          {counts.amountsByCurrency?.map(item => <span key={item.currency}>{formatOriginalAmount(item.amount, item.currency)}</span>)}
+          {Boolean(counts.excludedLines) && <small role="status">{formatNumber(counts.excludedLines ?? 0)} 行金额或币种待核验，未计入汇总</small>}
+        </section>
+      ) : null}
+      {(counts?.unrecognizedShopRows || 0) > 0 ? (
+        <div className="notice warning">
+          当前仍有 {formatNumber(counts?.unrecognizedShopRows || 0)} 条俄罗斯订单未识别店铺。新版本已接入 YunWMS 的 platform_shop 字段，重同步俄罗斯订单后会补齐。
+        </div>
+      ) : null}
+
+
+
+      <section className="panel order-analysis-panel" id="order-reconcile" tabIndex={-1}>
         <div className="panel-heading">
           <div>
             <p className="eyebrow">Outbound Reconciliation</p>
@@ -11846,7 +11980,7 @@ function OrderAnalysisPage({
         </div>
       ) : null}
 
-      <section className="order-analysis-grid">
+      <section className="order-analysis-grid" id="order-ranks" tabIndex={-1}>
         <article className="panel order-analysis-panel order-trend-panel">
           <div className="panel-heading">
             <div>
@@ -11917,7 +12051,7 @@ function OrderAnalysisPage({
         </article>
       </section>
 
-      <section className="panel order-analysis-panel">
+      <section className="panel order-analysis-panel" id="order-products" tabIndex={-1}>
         <div className="panel-heading">
           <div>
             <p className="eyebrow">Product Ranking</p>
@@ -12224,12 +12358,19 @@ function MovementAnalysisPage({
   }
 
   return (
-    <main className="movement-page movement-analysis-page">
+    <main className="movement-page analysis-layout movement-analysis-page">
       <section className="library-hero movement-hero">
         <div>
-          <p className="eyebrow">Movement Analytics</p>
-          <h2>动销分析</h2>
-          <p>按日保存 SKU 与仓库维度的动销快照，支持历史查看、趋势对比、时区口径筛选和 CSV 导出。</p>
+          <div className="analysis-caption">
+            <h2>动销分析</h2>
+            {canCompare && <AnalysisJump target="movement-compare">库存对比</AnalysisJump>}
+            <AnalysisJump target="movement-trend">趋势图</AnalysisJump>
+            <AnalysisJump target="movement-rows">历史明细</AnalysisJump>
+          </div>
+          <details className="analysis-help">
+            <summary>统计说明</summary>
+            <span>按日保存 SKU 与仓库维度的动销快照，支持历史查看、趋势对比、时区口径筛选和 CSV 导出。</span>
+          </details>
           <div className="source-row">
             <span className={`status-pill ${snapshot ? "good" : "warning"}`}>{snapshot ? "历史快照已生成" : "暂无动销快照"}</span>
             <span>{snapshot?.capturedAt ? new Date(snapshot.capturedAt).toLocaleString("zh-CN") : "可先生成今日动销快照"}</span>
@@ -12309,7 +12450,14 @@ function MovementAnalysisPage({
         </div>
       </section>
 
-      {canCompare ? <section className="panel movement-comparison-panel">
+      <section className="metric-strip movement-metrics">
+        <Metric title="快照行" value={formatNumber(totals?.rowCount || 0)} note={`SKU ${formatNumber(totals?.skuCount || 0)} / 仓库 ${formatNumber(totals?.warehouseCount || 0)}`} icon={List} tone="blue" />
+        <Metric title="30天销量" value={formatNumber(totals?.sales30 || 0)} note={`7天 ${formatNumber(totals?.sales7 || 0)} / 90天 ${formatNumber(totals?.sales90 || 0)}`} icon={BarChart3} tone="orange" />
+        <Metric title="库存" value={formatNumber(totals?.availableQty || 0)} note={`总库存 ${formatNumber(totals?.totalQty || 0)}`} icon={Boxes} tone="green" />
+        <Metric title="风险SKU" value={formatNumber((totals?.stockout || 0) + (totals?.replenish || 0) + (totals?.slow || 0) + (totals?.stagnant || 0))} note={`缺货 ${formatNumber(totals?.stockout || 0)} / 滞销 ${formatNumber(totals?.stagnant || 0)}`} icon={AlertTriangle} tone="red" />
+      </section>
+
+      {canCompare ? <section className="panel movement-comparison-panel" id="movement-compare" tabIndex={-1}>
         <div className="panel-heading">
           <div>
             <p className="eyebrow">Period Comparison</p>
@@ -12475,14 +12623,7 @@ function MovementAnalysisPage({
         </section>
       )}
 
-      <section className="metric-strip movement-metrics">
-        <Metric title="快照行" value={formatNumber(totals?.rowCount || 0)} note={`SKU ${formatNumber(totals?.skuCount || 0)} / 仓库 ${formatNumber(totals?.warehouseCount || 0)}`} icon={List} tone="blue" />
-        <Metric title="30天销量" value={formatNumber(totals?.sales30 || 0)} note={`7天 ${formatNumber(totals?.sales7 || 0)} / 90天 ${formatNumber(totals?.sales90 || 0)}`} icon={BarChart3} tone="orange" />
-        <Metric title="库存" value={formatNumber(totals?.availableQty || 0)} note={`总库存 ${formatNumber(totals?.totalQty || 0)}`} icon={Boxes} tone="green" />
-        <Metric title="风险SKU" value={formatNumber((totals?.stockout || 0) + (totals?.replenish || 0) + (totals?.slow || 0) + (totals?.stagnant || 0))} note={`缺货 ${formatNumber(totals?.stockout || 0)} / 滞销 ${formatNumber(totals?.stagnant || 0)}`} icon={AlertTriangle} tone="red" />
-      </section>
-
-      <section className="panel movement-trend-panel">
+      <section className="panel movement-trend-panel" id="movement-trend" tabIndex={-1}>
         <div className="panel-heading">
           <div>
             <p className="eyebrow">Trend</p>
@@ -12509,7 +12650,7 @@ function MovementAnalysisPage({
         </div>
       </section>
 
-      <section className="panel movement-table-panel">
+      <section className="panel movement-table-panel" id="movement-rows" tabIndex={-1}>
         <div className="panel-heading">
           <div>
             <p className="eyebrow">Daily Snapshot Rows</p>
@@ -13825,16 +13966,22 @@ function productDetailRoute() {
   const params = new URLSearchParams(query);
   const requestedTab = params.get("tab");
   const tab: ProductDetailTab = ["base", "qualifications", "assets", "listing"].includes(String(requestedTab)) ? requestedTab as ProductDetailTab : "base";
-  return { route, sku: String(params.get("sku") || "").trim(), tab };
+  return { route, sku: String(params.get("sku") || "").trim(), variant: params.get("variant"), tab };
 }
 
-function productDetailHash(sku: string, tab: ProductDetailTab) {
-  const params = new URLSearchParams({ sku, tab });
+function variantKey(product: CatalogProduct) {
+  return JSON.stringify([product.id, product.country, product.channel, product.countrySku || ""]);
+}
+
+function productDetailHash(product: CatalogProduct, tab: ProductDetailTab) {
+  const params = new URLSearchParams({ sku: product.sku || product.countrySku || product.id, tab, variant: variantKey(product) });
   return `#products?${params.toString()}`;
 }
 
 function ProductDetailModal({
   product,
+  variants,
+  onVariant,
   productBase,
   qualifications,
   assets,
@@ -13847,6 +13994,8 @@ function ProductDetailModal({
   onTabChange,
 }: {
   product: CatalogProduct;
+  variants: CatalogProduct[];
+  onVariant: (item: CatalogProduct) => void;
   productBase: ProductBase[];
   qualifications: QualificationRecord[];
   assets: AssetRecord[];
@@ -13876,6 +14025,7 @@ function ProductDetailModal({
       ? (packageLengthCm * packageWidthCm * packageHeightCm) / 1_000_000
       : 0,
   );
+  const [missingOnly, setMissingOnly] = React.useState(false);
   const detailRows = [
     ["产品流水号", base?.skuNo || product.skuNo],
     ["SKU", product.sku],
@@ -13897,6 +14047,7 @@ function ProductDetailModal({
     ["毛重", productGrossWeightText(product, base)],
     ["箱规", productCartonSpecText(product, base)],
   ];
+  const missingRows = detailRows.filter(([, value]) => textOrDash(value) === "未配置");
   const productImageUrl = base?.imageUrl || product.imageUrl;
   const qualificationImageUrl = base?.qualificationImageUrl || product.qualificationImageUrl;
   React.useEffect(() => {
@@ -13977,11 +14128,21 @@ function ProductDetailModal({
       <section ref={dialogRef} className="product-detail-modal" role="dialog" aria-modal="true" aria-busy={detailsLoading} aria-labelledby={`${dialogId}-title`} tabIndex={-1} onKeyDown={handleDialogKeyDown}>
         <div className="modal-head">
           <div>
-            <p className="eyebrow">Linked Product Assets</p>
+            <p className="eyebrow">商品资料</p>
             <h2 id={`${dialogId}-title`}>{product.name}</h2>
-            <span>{product.sku}</span>
+            <span>{[product.sku, product.country, product.countrySku].filter(Boolean).join(" · ")}</span>
           </div>
           <div className="catalog-heading-actions">
+            {variants.length > 1 && activeTab !== "listing" && <label className="variant-picker">切换版本
+              <select aria-label="切换商品版本" value={variantKey(product)} onChange={event => {
+                const next = variants.find(item => variantKey(item) === event.target.value);
+                if (next) onVariant(next);
+              }}>
+                {variants.map(item => <option key={variantKey(item)} value={variantKey(item)}>
+                  {[item.country, item.channel, item.countrySku || item.skuNo].filter(Boolean).join(" · ")}
+                </option>)}
+              </select>
+            </label>}
             {onSyncAttributes && product.sku ? <button type="button" className="ghost-button compact-button catalog-attribute-sync-button"
               onClick={() => onSyncAttributes(product.sku)}>同步商品资料到 WMS</button> : null}
           <button ref={closeButtonRef} className="icon-button" type="button" onClick={onClose} aria-label="关闭弹窗">
@@ -14080,8 +14241,15 @@ function ProductDetailModal({
                 </button>
               </OverflowMenu>
             </div>
+            <div className="catalog-field-tools">
+              <strong>基础字段 {detailRows.length - missingRows.length} / {detailRows.length}</strong>
+              <button type="button" aria-pressed={missingOnly} onClick={() => setMissingOnly(!missingOnly)}>
+                {missingOnly ? "显示全部" : `只看未配置（${missingRows.length}）`}
+              </button>
+            </div>
+            {missingOnly && !missingRows.length && <p role="status">当前基础字段均已配置</p>}
             <dl className="product-info-grid">
-              {detailRows.map(([label, value]) => (
+              {(missingOnly ? missingRows : detailRows).map(([label, value]) => (
                 <div key={label}>
                   <dt>{label}</dt>
                   <dd>{textOrDash(value)}</dd>
@@ -14986,6 +15154,14 @@ function ProductLibrary({
     item,
     eligibleFamilies.filter((family) => family.variants.some((variant) => variant.country === item)).length,
   ])), [countries, eligibleFamilies]);
+  const exactMatches = React.useMemo(() => {
+    const term = keyword.trim().toLowerCase();
+    if (!term) return [];
+    return filteredFamilies.flatMap(family => family.variants.filter(item =>
+      (country === "全部" || item.country === country) &&
+      [item.sku, item.skuNo, item.countrySku, item.barcode].some(value => String(value || "").trim().toLowerCase() === term)
+    ));
+  }, [keyword, country, filteredFamilies]);
   const visibleFamilies = filteredFamilies.slice(0, visibleProductCount);
   const visibleVariantCount = filteredFamilies.reduce((sum, family) => (
     sum + (country === "全部" ? family.variants.length : family.variants.filter((variant) => variant.country === country).length)
@@ -15027,7 +15203,10 @@ function ProductLibrary({
       }
       setDetailTab(requested.tab);
       const normalizedSku = requested.sku.toLocaleLowerCase();
-      const match = products.find((product) => [product.sku, product.countrySku, product.id].some((value) => String(value || "").toLocaleLowerCase() === normalizedSku));
+      const match = products.find((product) =>
+        (!requested.variant || variantKey(product) === requested.variant) &&
+        [product.sku, product.countrySku, product.id].some(value => String(value || "").trim().toLowerCase() === normalizedSku)
+      );
       if (match) {
         setDetailProduct(match);
         setDetailLookupError("");
@@ -15048,13 +15227,13 @@ function ProductLibrary({
     setDetailLookupError("");
     setDetailTab("base");
     detailOpenedFromListRef.current = true;
-    window.location.hash = productDetailHash(product.sku, "base");
+    window.location.hash = productDetailHash(product, "base");
   }
 
   function changeProductDetailTab(tab: ProductDetailTab) {
     if (!detailProduct) return;
     setDetailTab(tab);
-    window.history.replaceState({}, "", productDetailHash(detailProduct.sku, tab));
+    window.history.replaceState({}, "", productDetailHash(detailProduct, tab));
     window.dispatchEvent(new HashChangeEvent("hashchange"));
   }
 
@@ -15144,7 +15323,7 @@ function ProductLibrary({
                 setKeywordInput(event.target.value);
                 setKeyword(event.target.value);
               }}
-              placeholder="搜索商品名称或 SKU"
+              aria-label="搜索商品" placeholder="名称、SKU 或条码"
             />
           </label>
           <label className="catalog-reference-select">
@@ -15208,6 +15387,14 @@ function ProductLibrary({
         </div>
       </section>
 
+      {exactMatches.length > 0 && <div className="catalog-matches" aria-label="精确匹配的商品版本">
+        <strong>精确匹配 {exactMatches.length}</strong>
+        {exactMatches.map(item => <button type="button" key={variantKey(item)} onClick={() => openProductDetails(item)}>
+          {[item.country, item.channel, item.countrySku || item.sku].filter(Boolean).join(" · ")} · 查看资料
+        </button>)}
+      </div>}
+      {!loading && payload && !filteredFamilies.length && activeFilterCount > 0 &&
+        <p role="status" className="catalog-no-results">未找到匹配商品，请检查 SKU、品牌或国家，或点击「清除筛选」。</p>}
       {!showPrices && partnerCtaVisible ? (
         <section className="partner-access-banner">
           <div>
@@ -15291,7 +15478,13 @@ function ProductLibrary({
       ) : null}
       {detailProduct ? (
         <ProductDetailModal
+          key={variantKey(detailProduct)}
           product={detailProduct}
+          variants={productFamilies.find(family => family.key === catalogProductFamilyKey(detailProduct))?.variants || []}
+          onVariant={item => {
+            window.history.replaceState({}, "", productDetailHash(item, detailTab));
+            window.dispatchEvent(new HashChangeEvent("hashchange"));
+          }}
           productBase={productBase}
           qualifications={getRelatedQualifications(detailProduct, qualificationPayload)}
           assets={getRelatedAssets(detailProduct, findProductBase(detailProduct, productBase), assetPayload)}

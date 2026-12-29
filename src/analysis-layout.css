@@ -1,0 +1,288 @@
+/* These three pages share the movement shell with other business modules. */
+.analysis-layout.movement-page {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.analysis-layout > [tabindex="-1"] {
+  scroll-margin-top: 110px;
+}
+.analysis-layout .movement-hero {
+  min-height: 0;
+  padding: 14px 18px;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.analysis-layout .movement-hero::after {
+  display: none;
+}
+.analysis-layout .movement-hero h2 {
+  font-size: 20px;
+  margin: 0 8px 0 0;
+  line-height: 1.4;
+  letter-spacing: normal;
+}
+.analysis-layout .movement-hero > div:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-width: 0;
+}
+.analysis-caption,
+.risk-selection {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.analysis-jump,
+.risk-selection button {
+  border: 1px solid #cdddf2;
+  background: #f4f8ff;
+  color: #245595;
+  border-radius: 7px;
+  font-size: 13px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+.analysis-jump:hover,
+.risk-selection button:hover {
+  background: #e5efff;
+}
+.analysis-help {
+  font-size: 13px;
+  color: #53677e;
+}
+.analysis-help[open] {
+  flex-basis: 100%;
+}
+.analysis-help summary {
+  cursor: pointer;
+  padding: 4px 0;
+}
+.analysis-layout .movement-hero .source-row {
+  margin: 0;
+  flex-basis: 100%;
+  gap: 5px 12px;
+  flex-wrap: wrap;
+}
+.analysis-layout > .movement-metrics {
+  order: 0;
+  gap: 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.analysis-layout .movement-metrics .metric-card {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  align-content: start;
+  gap: 4px 8px;
+  min-height: 0;
+  padding: 12px 14px;
+  overflow-wrap: anywhere;
+}
+.analysis-layout .movement-metrics .metric-icon {
+  margin: 0;
+  width: 24px;
+  height: 24px;
+}
+.analysis-layout .metric-icon svg {
+  width: 16px;
+  height: 16px;
+}
+.analysis-layout .movement-metrics .metric-card strong {
+  margin: 0;
+  grid-column: 1/-1;
+  font-size: 24px;
+}
+.analysis-layout .movement-metrics .metric-card small {
+  grid-column: 1/-1;
+  line-height: 1.5;
+}
+.analysis-layout .movement-metrics .metric-card > span {
+  font-size: 13px;
+  font-weight: 600;
+  color: #394f6a;
+}
+.analysis-layout .warehouse-freshness-strip {
+  gap: 6px;
+  padding: 8px;
+}
+.analysis-layout .freshness-chip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  min-width: 0;
+  padding: 6px 10px;
+}
+.analysis-layout .review-toggle {
+  padding: 10px 14px;
+}
+.risk-selection {
+  order: 2;
+  justify-content: space-between;
+  font-size: 13px;
+  color: #355479;
+  overflow-wrap: anywhere;
+}
+.analysis-layout .movement-filter-panel {
+  gap: 8px;
+  padding: 10px;
+}
+.analysis-layout .movement-filter-panel > * {
+  min-width: 0;
+}
+.analysis-layout > .panel:not(.review-box, .movement-diagnostics-disclosure) {
+  padding: 14px 16px;
+}
+.analysis-layout .panel-heading {
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.analysis-layout .panel-heading h2 {
+  font-size: 17px;
+}
+.analysis-layout .movement-history-toolbar,
+.analysis-layout .movement-comparison-panel {
+  gap: 8px;
+}
+.analysis-layout .movement-history-filters,
+.analysis-layout .movement-comparison-filters,
+#order-dimensions:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(155px, 100%), 1fr));
+  gap: 9px;
+}
+.analysis-layout
+  :is(.movement-history-filters, .movement-comparison-filters, .order-analysis-filter)
+  :is(label, input, select) {
+  min-width: 0;
+  max-width: 100%;
+  gap: 4px;
+}
+.analysis-layout .order-analysis-filter {
+  grid-template-columns: repeat(3, minmax(140px, 1fr)) minmax(155px, 1.3fr) auto;
+  gap: 8px;
+}
+.analysis-layout .order-analysis-keyword {
+  grid-column: auto;
+}
+.analysis-layout .order-analysis-actions {
+  flex-wrap: wrap;
+}
+.analysis-layout .order-analysis-actions button {
+  padding-inline: 12px;
+  white-space: nowrap;
+}
+#order-dimensions,
+.order-selection {
+  grid-column: 1/-1;
+}
+.order-selection {
+  color: #355479;
+  overflow-wrap: anywhere;
+}
+.analysis-layout .order-analysis-grid {
+  gap: 10px;
+  grid-template-columns: minmax(0, 1.4fr) repeat(2, minmax(0, 1fr));
+}
+@media (max-width: 1280px) {
+  .analysis-layout .order-analysis-filter {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .analysis-layout .order-analysis-actions {
+    grid-column: span 2;
+  }
+  .analysis-layout .movement-filter-panel {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .analysis-layout .movement-filter-panel .catalog-search {
+    grid-column: 1/-1;
+  }
+  .analysis-layout .order-analysis-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .analysis-layout .order-trend-panel {
+    grid-column: 1/-1;
+  }
+}
+@media (max-width: 920px) {
+  .analysis-layout > .movement-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .analysis-layout .movement-hero {
+    align-items: stretch;
+  }
+}
+@media (max-width: 700px) {
+  .analysis-layout .order-analysis-filter,
+  .analysis-layout .movement-filter-panel,
+  .analysis-layout .movement-history-filters,
+  .analysis-layout .movement-comparison-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .analysis-layout .order-analysis-filter > label:first-of-type,
+  .analysis-layout .order-analysis-keyword,
+  .analysis-layout .movement-history-filters label:first-child {
+    grid-column: 1/-1;
+  }
+  .analysis-layout .order-analysis-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .analysis-layout .movement-metrics .metric-card {
+    padding: 9px;
+  }
+  .analysis-layout .movement-metrics .metric-card strong {
+    font-size: 20px;
+  }
+  .analysis-layout .movement-hero {
+    padding: 12px;
+  }
+  .analysis-layout .analysis-caption h2 {
+    flex-basis: 100%;
+  }
+  .analysis-layout .panel-heading {
+    align-items: stretch;
+  }
+  .analysis-layout .movement-history-actions {
+    justify-content: flex-start;
+  }
+  .analysis-layout :is(.movement-history-actions, .order-analysis-actions, .movement-risk-toolbar) {
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .analysis-layout
+    :is(.movement-history-filters, .movement-comparison-filters, .order-analysis-filter)
+    :is(input, select) {
+    padding-inline: 5px;
+    font-size: 12px;
+  }
+}
+@media (min-width: 1400px) {
+  .analysis-layout .movement-history-filters {
+    grid-template-columns: 1.25fr 1fr 1fr 1.1fr 1fr 1.2fr 0.85fr;
+  }
+  .analysis-layout .movement-history-filters :is(input, select) {
+    padding-inline: 7px;
+  }
+}
+@media (min-width: 1101px) and (max-width: 1550px) {
+  .workspace:has(.analysis-layout, .supply-compact, .stockup-recommendation-page, .production-center-page, .cl-page) .topbar-actions .search-box {
+    min-width: 185px;
+    width: 16vw;
+  }
+  .workspace:has(.analysis-layout, .supply-compact, .stockup-recommendation-page, .production-center-page, .cl-page) .topbar-context h1 {
+    font-size: 22px;
+  }
+}
+@media (max-width: 700px) {
+  .analysis-layout:is(.order-analysis-page, .movement-analysis-page) > .movement-hero {
+    order: -2;
+  }
+  .analysis-layout:is(.order-analysis-page, .movement-analysis-page) > .movement-metrics {
+    order: -1;
+  }
+}

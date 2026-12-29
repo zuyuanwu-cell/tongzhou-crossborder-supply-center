@@ -1,3 +1,4 @@
+import { includesTerm, QueueFilter } from "./QueueFilter";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
@@ -185,10 +186,32 @@ export function ProductCodingWorkspace() {
     !draft.declaredNameEn.trim() ? "英文申报名" : "",
     !draft.declaredValueUsd ? "申报价值（USD）" : "",
   ].filter(Boolean) : [];
-  const recentReservations = reservations
-    .filter((item) => ["completed", "partial"].includes(item.status))
-    .sort((left, right) => String(right.updatedAt).localeCompare(String(left.updatedAt)))
-    .slice(0, 8);
+  const [temporaryQuery, setTemporaryQuery] = useState("");
+  const [historyQuery, setHistoryQuery] = useState("");
+  const [historyStatus, setHistoryStatus] = useState("");
+  const [limit, setLimit] = useState(8);
+  const historyRef = React.useRef<HTMLDivElement>(null);
+  const filteredRefs = useMemo(() => refs.filter(item =>
+    includesTerm(temporaryQuery, item.temporarySku, item.productName, item.specification)
+  ), [refs, temporaryQuery]);
+  const archive = useMemo(() => (center?.reservations || [])
+    .filter(item => item.status === "completed" || item.status === "partial")
+    .sort((left, right) => String(right.updatedAt).localeCompare(String(left.updatedAt))), [center]);
+  const history = useMemo(() => archive.filter(item =>
+    (!historyStatus || historyStatus === item.status) &&
+    (!historyQuery || includesTerm(historyQuery, item.sku, item.productName,
+      ...(item.warehouseResults || []).map(result => result.warehouseName)))
+  ), [archive, historyStatus, historyQuery]);
+  const historyTotal = archive.length;
+  const retryCount = archive.filter(item => item.status === "partial").length;
+
+  function showHistory(status: string) {
+    setHistoryQuery("");
+    setHistoryStatus(status);
+    setLimit(8);
+    historyRef.current?.focus({ preventScroll: true });
+    historyRef.current?.scrollIntoView({ block: "start" });
+  }
 
   useEffect(() => {
     const firstRule = center?.rules.find((item) => item.enabled)?.id || "";
@@ -358,11 +381,11 @@ export function ProductCodingWorkspace() {
     <section className="sku-coding-center">
       <header className="sku-coding-heading">
         <div>
-          <span className="sc-eyebrow">SKU CODING & ARCHIVE</span>
-          <h2>新品编码与一键建档</h2>
-          <small>预占全局唯一 SKU，完善产品资料后同步到简道云产品基础信息库，并可选择需要建档的 WMS。直接新建不需要先填写备货需求。</small>
+          <h2>编码与建档</h2>
+          <small>预占 SKU 后先建简道云档案，再同步到所选 WMS。</small>
         </div>
         <div className="sku-heading-actions">
+          {historyTotal > 0 && <button type="button" className="sc-button sc-button-secondary" onClick={() => showHistory("")}>建档记录 {historyTotal} ↓</button>}
           <button className="sc-button sc-button-secondary" type="button" onClick={() => setShowRules((value) => !value)}>
             <Settings2 size={15} />编码规则
           </button>
@@ -375,20 +398,18 @@ export function ProductCodingWorkspace() {
       {error ? <div className="sc-alert sc-alert-danger"><AlertTriangle size={16} />{error}</div> : null}
       {message ? <div className="sc-alert sc-alert-success"><CheckCircle2 size={16} />{message}</div> : null}
 
-      <div className="sku-catalog-basis">
-        <CheckCircle2 size={20} />
-        <div>
-          <strong>编码基准来自简道云产品基础信息库</strong>
-          <span>已识别 {center?.catalogSkuCount ?? 0} 个正式 SKU；每个规则按完整前缀独立递增，预占后不会被重复使用。</span>
-        </div>
-        <small>{center?.catalogSyncedAt ? `最近同步 ${formatDateTime(center.catalogSyncedAt)}` : "等待同步时间"}</small>
-      </div>
+      <details className="sku-basis-note">
+        <summary>编码规则说明 · {center?.catalogSyncedAt ? `最近同步 ${formatDateTime(center.catalogSyncedAt)}` : "等待同步时间"}</summary>
+        <p>正式 SKU 以简道云产品基础信息库为准。每个规则按完整前缀独立递增，预占后的编码不会重复使用。</p>
+      </details>
 
       <div className="sku-coding-metrics">
         <article><span>正式 SKU 基准</span><strong>{center?.catalogSkuCount ?? 0}</strong><small>简道云产品基础信息库</small></article>
         <article><span>启用规则</span><strong>{center?.rules.filter((item) => item.enabled).length ?? 0}</strong><small>按品牌、国家或业务类型维护</small></article>
         <article><span>待转正式 SKU</span><strong>{refs.length}</strong><small>来自备货流程的临时商品</small></article>
-        <article><span>WMS 待重试</span><strong>{reservations.filter((item) => item.status === "partial").length}</strong><small>简道云成功、部分仓库失败</small></article>
+        <article><span>WMS 待重试</span><strong>{retryCount}</strong>
+          {retryCount ? <button type="button" onClick={() => showHistory("partial")}>查看失败记录 ↓</button> : <small>简道云成功、部分仓库失败</small>}
+        </article>
       </div>
 
       {showRules ? (
@@ -426,7 +447,11 @@ export function ProductCodingWorkspace() {
         {sourceMode === "temporary" ? (
           <aside className="sku-coding-queue">
             <div className="sku-coding-section-title"><div><span>01</span><strong>选择临时商品</strong></div><small>{refs.length} 个</small></div>
-            {refs.map((item) => (
+            <QueueFilter label="临时商品" hint="临时 SKU、商品名或规格" query={temporaryQuery}
+              setQuery={setTemporaryQuery} count={filteredRefs.length} total={refs.length} />
+            {selectedRef && !filteredRefs.includes(selectedRef) &&
+              <p className="queue-empty" role="status">仍在编辑 {selectedRef.temporarySku}，点击搜索结果切换商品。</p>}
+            {filteredRefs.map((item) => (
               <button type="button" key={item.id} className={item.id === selectedId ? "active" : ""} onClick={() => setSelectedId(item.id)}>
                 <strong>{item.productName}</strong>
                 <small>{item.temporarySku}{item.specification ? ` · ${item.specification}` : ""}</small>
@@ -505,11 +530,17 @@ export function ProductCodingWorkspace() {
         ) : <div className="sku-coding-empty"><PackagePlus size={30} /><b>请选择临时商品</b></div>}
       </div>
 
-      {recentReservations.length ? (
-        <div className="sku-coding-history">
-          <div className="sku-coding-section-title"><div><span>05</span><strong>最近建档记录</strong></div><small>简道云成功后，失败的 WMS 可单独重试</small></div>
+      {historyTotal > 0 ? (
+        <div className="sku-coding-history" ref={historyRef} tabIndex={-1}>
+          <div className="sku-coding-section-title"><div><strong>建档记录</strong></div><small>简道云成功后，失败的 WMS 可单独重试</small></div>
+          <p className="queue-empty">仅显示最近 200 条预占记录中已完成或部分失败的建档。</p>
+          <QueueFilter label="建档记录" hint="正式 SKU、商品名或仓库" query={historyQuery}
+            setQuery={value => { setHistoryQuery(value); setLimit(8); }} count={Math.min(limit, history.length)} total={history.length}
+            status={{ value: historyStatus, set: value => { setHistoryStatus(value); setLimit(8); },
+              options: { completed: "建档完成", partial: "WMS 待重试" } }} />
+          {!history.length && <p className="queue-empty">没有匹配的建档记录。</p>}
           <div className="sku-history-list">
-            {recentReservations.map((reservation) => (
+            {history.slice(0, limit).map((reservation) => (
               <article key={reservation.id}>
                 <div><span className="coding-sequence">{reservation.sku}</span><strong>{reservation.productName || "未填写产品名称"}</strong><small>{formatDateTime(reservation.updatedAt)}</small></div>
                 <div className="sku-archive-progress"><span className={reservation.jdyStatus === "success" ? "done" : "pending"}><Check size={13} />简道云</span>{(reservation.warehouseResults || []).map((result) => <span key={result.connectionId} className={result.status === "success" ? "done" : "failed"} title={result.message}>{result.status === "success" ? <Check size={13} /> : <AlertTriangle size={13} />}{result.warehouseName || result.connectionId}</span>)}</div>
@@ -517,6 +548,7 @@ export function ProductCodingWorkspace() {
               </article>
             ))}
           </div>
+          {limit < history.length && <button type="button" className="sc-button sc-button-secondary" onClick={() => setLimit(limit + 8)}>加载更多记录</button>}
         </div>
       ) : null}
     </section>

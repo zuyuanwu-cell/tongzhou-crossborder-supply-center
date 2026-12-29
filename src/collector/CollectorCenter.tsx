@@ -282,15 +282,19 @@ export function CollectorCenter({ canEdit = true }: { canEdit?: boolean }) {
     <div className="collector-center">
       <header className="cc-head">
         <div>
-          <span className="cc-eyebrow">COLLECTOR NODES</span>
-          <h3>采集中心</h3>
-          <p>「数据质量」看每个店铺每天的数据是否可信：系统每天把采集值与 Shopee 后台页面核对、缺失或有误自动补采，只把需要人去处理的事列出来。「采集节点」管理各台（云）电脑上的同舟智数：在线状态、采集时间、记录和日志。</p>
+          <div className="report-caption">
+            <h3>采集中心</h3>
+            <details className="report-note">
+              <summary>采集与核验说明</summary>
+              <p>「数据质量」看每个店铺每天的数据是否可信：系统每天把采集值与 Shopee 后台页面核对、缺失或有误自动补采，只把需要人去处理的事列出来。「采集节点」管理各台（云）电脑上的同舟智数：在线状态、采集时间、记录和日志。</p>
+            </details>
+          </div>
         </div>
         <div className="cc-head-stats">
           <div><strong>{nodes.length}</strong><span>节点</span></div>
           <div className="good"><strong>{onlineCount}</strong><span>在线</span></div>
           <div className={failedNodes ? "bad" : ""}><strong>{failedNodes}</strong><span>需处理</span></div>
-          <button type="button" className="cc-btn" onClick={() => { loadNodes(); loadDetail(selectedId); loadLogs(selectedId); }}><RefreshCw size={14} />刷新</button>
+          <button type="button" className="cc-btn" onClick={() => { loadNodes(); loadDetail(selectedId); loadLogs(selectedId); }}><RefreshCw size={14} />刷新节点</button>
         </div>
       </header>
 

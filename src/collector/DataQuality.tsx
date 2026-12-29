@@ -74,6 +74,7 @@ export function DataQuality({ canEdit = true }: { canEdit?: boolean }) {
   const [notice, setNotice] = React.useState("");
   const [busy, setBusy] = React.useState("");
   const [filter, setFilter] = React.useState<"attention" | "all">("all");
+  const [matrixQuery, setMatrixQuery] = React.useState("");
   const [manualTitle, setManualTitle] = React.useState<string | null>(null);
   const groups = React.useMemo(() => {
     const counts = new Map<string, number>();
@@ -157,7 +158,14 @@ export function DataQuality({ canEdit = true }: { canEdit?: boolean }) {
     return [...set].sort().reverse().slice(0, data?.settings.windowDays || 7);
   }, [rows, data?.settings.windowDays]);
   const attention = (row: QualityRow) => Object.values(row.cells).some((cell) => !["verified", "ok", "refresh", "pending"].includes(cell.status));
-  const visibleRows = filter === "attention" ? rows.filter(attention) : rows;
+  const needle = matrixQuery.trim().toLowerCase();
+  const visibleRows = rows.filter(row => {
+    if (filter === "attention" && !attention(row)) return false;
+    return !needle || [row.shopName, row.site, ...row.owners.flatMap(owner => [owner.nodeName, owner.storeName])]
+      .some(value => value?.toLowerCase().includes(needle));
+  });
+  const recentActions = data?.actions.slice(0, 12) || [];
+  const failedActions = recentActions.filter(item => item.type === "backfill_failed").length;
   const yesterday = data?.stats?.yesterday || {};
   const latestTotal = Object.values(yesterday).reduce((sum, value) => sum + (value || 0), 0);
   const needFix = (yesterday.missing || 0) + (yesterday.error || 0) + (yesterday.incomplete || 0);
@@ -184,14 +192,13 @@ export function DataQuality({ canEdit = true }: { canEdit?: boolean }) {
           {data?.stats?.legacyCells ? ` · 另有 ${data.stats.legacyCells} 天的历史数据是旧口径访客，正在自动重采` : ""}
         </span>
         <div className="dq-toolbar-actions">
-          <label className="cc-check"><input type="checkbox" checked={filter === "attention"} onChange={(event) => setFilter(event.target.checked ? "attention" : "all")} />只看有问题的店铺</label>
           {canEdit && data ? (
             <button type="button" className={`cc-btn ${data.settings.autoBackfill ? "" : "danger"}`} onClick={toggleAuto} disabled={busy === "auto"}>
               <ShieldCheck size={14} />自动补采：{data.settings.autoBackfill ? "开" : "关"}
             </button>
           ) : null}
           {canEdit ? <button type="button" className="cc-btn primary" onClick={runNow} disabled={busy === "run" || running}><PlayCircle size={14} />{busy === "run" || running ? "巡检中…" : "立即检查并补采"}</button> : null}
-          <button type="button" className="cc-btn" onClick={() => load(true)}><RefreshCw size={14} />刷新</button>
+          <button type="button" className="cc-btn" onClick={() => load(true)}><RefreshCw size={14} />刷新质量</button>
         </div>
       </div>
 
@@ -215,6 +222,13 @@ export function DataQuality({ canEdit = true }: { canEdit?: boolean }) {
         <div className="dq-allgood"><CheckCircle2 size={16} />没有需要人工处理的事项，缺失和异常的数据会自动补采。</div>
       ) : null}
 
+      <div className="dq-matrix-tools">
+        <strong>店铺核验</strong>
+        <span className="cc-muted" aria-live="polite">{visibleRows.length} / {rows.length} 家</span>
+        <input type="search" aria-label="筛选核验表" placeholder="搜索店铺、站点或采集节点"
+          value={matrixQuery} onChange={event => setMatrixQuery(event.target.value)} />
+          <label className="cc-check"><input type="checkbox" checked={filter === "attention"} onChange={(event) => setFilter(event.target.checked ? "attention" : "all")} />只看有问题的店铺</label>
+      </div>
       <div className="cc-table-wrap">
         <table className="dq-matrix">
           <thead>
@@ -246,7 +260,7 @@ export function DataQuality({ canEdit = true }: { canEdit?: boolean }) {
                 </tr>
               );
             })}
-            {!visibleRows.length ? <tr><td colSpan={dates.length + 2} className="cc-muted">{loading ? "读取中…" : !hasSnapshot ? "暂未取得巡检结果。" : filter === "attention" ? "所有店铺最近几天的数据都正常。" : "还没有采集数据。在采集电脑上登录同舟智数后会出现在这里。"}</td></tr> : null}
+            {!visibleRows.length ? <tr><td colSpan={dates.length + 2} className="cc-muted">{loading ? "读取中…" : !hasSnapshot ? "暂未取得巡检结果。" : needle ? "当前条件下没有匹配的店铺。" : filter === "attention" ? "所有店铺最近几天的数据都正常。" : "还没有采集数据。在采集电脑上登录同舟智数后会出现在这里。"}</td></tr> : null}
           </tbody>
         </table>
       </div>
@@ -255,10 +269,10 @@ export function DataQuality({ canEdit = true }: { canEdit?: boolean }) {
       </div>
 
       {data?.actions.length ? (
-        <section className="dq-actions">
-          <h5>最近的自动处理</h5>
+        <details className="dq-actions">
+          <summary>最近的自动处理（{recentActions.length} 条）{failedActions > 0 && <b className="bad"> · 补采失败 {failedActions} 条</b>}</summary>
           <ul>
-            {data.actions.slice(0, 12).map((item, index) => (
+            {recentActions.map((item, index) => (
               <li key={index}>
                 <span>{formatTime(item.at)}</span>
                 <b className={item.type === "backfill_failed" ? "bad" : ""}>{ACTION_LABEL[item.type] || item.type}</b>
@@ -267,7 +281,7 @@ export function DataQuality({ canEdit = true }: { canEdit?: boolean }) {
               </li>
             ))}
           </ul>
-        </section>
+        </details>
       ) : null}
 
       {selected ? <EvidenceDrawer selected={selected} canEdit={canEdit} onClose={() => setSelected(null)} onRecollected={(message) => { setNotice(message); load(); }} /> : null}
