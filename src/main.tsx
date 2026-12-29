@@ -587,12 +587,18 @@ function visibleNavItems(user: AuthUser) {
   return authorizedNavItems(user, false);
 }
 
+const zhNumber = new Intl.NumberFormat("zh-CN");
+const zhDecimal = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
+const zhAmount = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const zhCny = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY", maximumFractionDigits: 2 });
+const zhOriginal = [0, 2].map(maximumFractionDigits => new Intl.NumberFormat("zh-CN", { maximumFractionDigits }));
+
 function formatNumber(value: number) {
-  return new Intl.NumberFormat("zh-CN").format(value);
+  return zhNumber.format(value);
 }
 
 function formatDecimal(value: number) {
-  return new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 }).format(value);
+  return zhDecimal.format(value);
 }
 
 function formatMoney(value?: number) {
@@ -600,7 +606,7 @@ function formatMoney(value?: number) {
 }
 
 function formatCurrencyAmount(value: number, currency: string) {
-  return `${currency || "未标币种"} ${new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(value || 0))}`;
+  return `${currency || "未标币种"} ${zhAmount.format(Number(value || 0))}`;
 }
 
 function formatDate(value?: string) {
@@ -1120,6 +1126,11 @@ function createBrowserIdempotencyKey(prefix: string) {
   return `${prefix}-${value}`;
 }
 
+function isDailyRoute(hash: string) {
+  const [path, query] = hash.split("?");
+  return path === "#performance" && new URLSearchParams(query).get("tab") === "daily";
+}
+
 function App() {
   const [activeView, setActiveView] = React.useState(getInitialView);
   const [currentHash,setCurrentHash]=React.useState(window.location.hash);
@@ -1182,6 +1193,7 @@ function App() {
   const internal = canViewInternalCatalog(currentUser);
   const permissionSignature = [...(currentUser.permissions || [])].sort().join("|");
 
+  const dailyRoute = activeView === "经营贡献" && isDailyRoute(currentHash) && hasUserPermission(currentUser, "performance_revenue");
   const catalog = payload?.catalog?.length ? payload.catalog : fallbackCatalog;
   const totalInventory = dashboardSummary?.counts.totalInventory ?? catalog.reduce((sum, product) => sum + (product.stockQty || 0), 0);
   const totalOrders = dashboardSummary?.counts.todayOrders ?? 0;
@@ -1239,7 +1251,7 @@ function App() {
     // such as after-sales.
     if (!authReady) return;
     loadVisibleViewData();
-  }, [authReady, activeView, permissionSignature]);
+  }, [authReady, activeView, permissionSignature, dailyRoute]);
 
   React.useEffect(() => {
     if (!authReady) return;
@@ -1270,7 +1282,7 @@ function App() {
       loadVisibleViewData(true);
     }, AUTO_SYNC_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [permissionSignature, activeView]);
+  }, [permissionSignature, activeView, dailyRoute]);
 
   React.useEffect(() => {
     if (!hasUserPermission(currentUser, "order_sync_run")) return;
@@ -1282,7 +1294,7 @@ function App() {
       }
     }, 5000);
     return () => window.clearInterval(timer);
-  }, [permissionSignature, orderSyncJob?.id, orderSyncJob?.status]);
+  }, [permissionSignature, activeView, dailyRoute, orderSyncJob?.id, orderSyncJob?.status]);
 
   function setModuleLoadError(viewHashes: string[], message = "") {
     setModuleErrors((current) => {
@@ -1679,7 +1691,13 @@ function App() {
         if (hasUserPermission(currentUser, "order_analysis")) void loadOrderAnalysis({ scope: "shenniu" });
         break;
       case "#performance":
-        if (hasUserPermission(currentUser, "performance_analysis")) void loadPerformanceAnalytics(performanceAnalyticsPayload?.filters || {});
+        // Daily has its own scoped endpoint and does not consume contribution totals.
+        if (dailyRoute) {
+          performanceAnalyticsAbortRef.current?.abort();
+          setModuleLoadError(["#performance"]);
+        } else if (hasUserPermission(currentUser, "performance_analysis")) {
+          void loadPerformanceAnalytics(performanceAnalyticsPayload?.filters || {});
+        }
         break;
       case "#stockup":
         if (hasUserPermission(currentUser, "product_view")) void loadProducts(silent);
@@ -2327,6 +2345,7 @@ function App() {
         ) : activeView === "经营贡献" ? (
           <PerformanceAnalysisPage
             canReadRevenue={hasUserPermission(currentUser,"performance_revenue")}
+            canReadCost={hasUserPermission(currentUser,"performance_cost")}
             canReconcile={hasUserPermission(currentUser, "inventory_reconciliation")}
             canViewProducts={hasUserPermission(currentUser, "product_view")}
             initialReason={dashboardReason}
@@ -10370,17 +10389,13 @@ function InventorySnapshotPage({
 
 function formatCny(value?: number) {
   if (typeof value !== "number" || !Number.isFinite(value)) return "—";
-  return new Intl.NumberFormat("zh-CN", {
-    style: "currency",
-    currency: "CNY",
-    maximumFractionDigits: 2,
-  }).format(value);
+  return zhCny.format(value);
 }
 
 function formatOriginalAmount(amount?: number, currency = "") {
   if (typeof amount !== "number" || !Number.isFinite(amount)) return "—";
-  const digits = ["IDR", "VND"].includes(currency) ? 0 : 2;
-  return `${currency || "—"} ${new Intl.NumberFormat("zh-CN", { maximumFractionDigits: digits }).format(amount)}`;
+  const formatter = zhOriginal[currency === "IDR" || currency === "VND" ? 0 : 1];
+  return `${currency || "—"} ${formatter.format(amount)}`;
 }
 
 function performanceRowHasOriginalRevenue(row?: PerformanceContributionRow | null) {
@@ -10435,7 +10450,7 @@ function performanceDefaultRange() {
 }
 
 function PerformanceAnalysisPage({
-  canReadRevenue, canReconcile, canViewProducts,
+  canReadRevenue, canReadCost, canReconcile, canViewProducts,
   initialReason,
   payload,
   loading,
@@ -10452,7 +10467,7 @@ function PerformanceAnalysisPage({
   syncing,
   canSync,
 }: {
-  canReadRevenue:boolean; canReconcile: boolean; canViewProducts: boolean;
+  canReadRevenue:boolean; canReadCost:boolean; canReconcile: boolean; canViewProducts: boolean;
   initialReason?: string;
   payload: PerformanceAnalyticsPayload | null;
   loading: boolean;
@@ -10470,7 +10485,7 @@ function PerformanceAnalysisPage({
   canSync: boolean;
 }) {
   const defaults = performanceDefaultRange();
-  const [tab, setTab] = React.useState<"products" | "brands" | "quality" | "sources" | "costs" | "shops" | "daily">(canReadRevenue && window.location.hash==="#performance?tab=daily" ? "daily" : initialReason ? "quality" : "products");
+  const [tab, setTab] = React.useState<"products" | "brands" | "quality" | "sources" | "costs" | "shops" | "daily">(canReadRevenue && isDailyRoute(window.location.hash) ? "daily" : initialReason ? "quality" : "products");
 
   function openTab(next: typeof tab) {
     setTab(next);
@@ -10518,7 +10533,7 @@ function PerformanceAnalysisPage({
   const shopImportFileRef = React.useRef<HTMLInputElement | null>(null);
   const [transactionMessage, setTransactionMessage] = React.useState("");
   const totals = payload?.totals;
-  const permissions = payload?.permissions || { revenue: false, cost: false, profit: false, manageRates: false, manageCosts: false, manageTransactionSource: false };
+  const permissions = payload?.permissions || { revenue: canReadRevenue, cost: canReadCost, profit: false, manageRates: false, manageCosts: false, manageTransactionSource: false };
   useRouteTab<typeof tab>("#performance",["products","brands","shops","quality",...(permissions.cost?["costs" as const]:[]),...(canReadRevenue && (!payload || permissions.revenue) ? ["daily" as const] : []),...(canReadRevenue && permissions.revenue ? ["sources" as const] : [])],setTab);
   const orderJobRunning = Boolean(orderSyncJob && ["queued", "running"].includes(orderSyncJob.status));
   const latestRates = React.useMemo(() => {
@@ -10547,7 +10562,8 @@ function PerformanceAnalysisPage({
     if (costTableRef.current) costTableRef.current.scrollTop = 0;
   }, [activeCostPage, costSearch]);
   const shopDirectory = payload?.shopDirectory;
-  const shopRows = shopDirectory?.shops || [];
+  // A fresh [] would retrigger the selection effect on every render while the API is pending.
+  const shopRows = React.useMemo(() => shopDirectory?.shops || [], [shopDirectory?.shops]);
   const canEditShops = Boolean(shopDirectory?.canManage || shopDirectory?.canManageOwnGroup);
   const canEditShop = React.useCallback((shop: { projectGroup?: string }) => Boolean(shopDirectory?.canManage
     || (shopDirectory?.canManageOwnGroup && shop.projectGroup && (shopDirectory.managedGroups || []).includes(shop.projectGroup))), [shopDirectory]);
@@ -10961,7 +10977,7 @@ function PerformanceAnalysisPage({
   }, [tab, transactionSyncing, payload?.materializationStale, dateFrom, dateTo, country, warehouseId, platform, shopName, projectGroup, brand, keyword]);
   const [refreshStage, setRefreshStage] = React.useState("");
   React.useEffect(() => {
-    if (!payload?.materializationStale || loading) {
+    if (tab === "daily" || !payload?.materializationStale || loading) {
       setRefreshStage("");
       return;
     }
@@ -10985,7 +11001,7 @@ function PerformanceAnalysisPage({
     }
     timer = window.setTimeout(poll, 600);
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [payload, loading]);
+  }, [payload, loading, tab]);
 
   const useRevenueMetric = permissions.revenue && revenueReady;
   const trendRows = (payload?.daily || []).slice(-30);
@@ -11014,12 +11030,12 @@ function PerformanceAnalysisPage({
     <main className="performance-page">
         <div className="performance-tabs">
           {canReadRevenue && permissions.revenue ? <button className={tab === "daily" ? "active" : ""} type="button" onClick={() => openTab("daily")}><Store size={15} />店铺日报</button> : null}
-          <button className={tab === "products" ? "active" : ""} type="button" onClick={() => openTab("products")}>产品贡献 <span>{formatNumber(payload?.resultCounts?.products ?? payload?.products.length ?? 0)}</span></button>
-          <button className={tab === "brands" ? "active" : ""} type="button" onClick={() => openTab("brands")}>品牌贡献 <span>{formatNumber(payload?.resultCounts?.brands ?? payload?.brands.length ?? 0)}</span></button>
-          <button className={tab === "quality" ? "active" : ""} type="button" onClick={() => openTab("quality")}>数据校对中心 <span>{formatNumber(qualityIssueTypeCount)} 项</span></button>
-          {permissions.revenue ? <button className={tab === "sources" ? "active" : ""} type="button" onClick={() => openTab("sources")}><DatabaseZap size={15} />交易对账 <span>{formatPercentValue(transactionSource?.reconciliation.orderMatchRate)}</span></button> : null}
-          {permissions.cost ? <button className={tab === "costs" ? "active" : ""} type="button" onClick={() => openTab("costs")}><Settings size={15} />成本维护 <span>{formatNumber((payload?.packagingFeeRules.length || 0) + (payload?.metadata.enabledSupplementalCostCount || 0))}</span></button> : null}
-          <button className={tab === "shops" ? "active" : ""} type="button" onClick={() => openTab("shops")}>店铺归属 <span>{formatNumber(payload?.shopDirectory.shops.length || 0)}</span></button>
+          <button className={tab === "products" ? "active" : ""} type="button" onClick={() => openTab("products")}>产品贡献 <span>{payload ? formatNumber(payload?.resultCounts?.products ?? payload?.products.length ?? 0) : "—"}</span></button>
+          <button className={tab === "brands" ? "active" : ""} type="button" onClick={() => openTab("brands")}>品牌贡献 <span>{payload ? formatNumber(payload?.resultCounts?.brands ?? payload?.brands.length ?? 0) : "—"}</span></button>
+          <button className={tab === "quality" ? "active" : ""} type="button" onClick={() => openTab("quality")}>数据校对中心 <span>{payload ? formatNumber(qualityIssueTypeCount) : "—"} 项</span></button>
+          {permissions.revenue ? <button className={tab === "sources" ? "active" : ""} type="button" onClick={() => openTab("sources")}><DatabaseZap size={15} />交易对账 <span>{payload ? formatPercentValue(transactionSource?.reconciliation.orderMatchRate) : "—"}</span></button> : null}
+          {permissions.cost ? <button className={tab === "costs" ? "active" : ""} type="button" onClick={() => openTab("costs")}><Settings size={15} />成本维护 <span>{payload ? formatNumber((payload?.packagingFeeRules.length || 0) + (payload?.metadata.enabledSupplementalCostCount || 0)) : "—"}</span></button> : null}
+          <button className={tab === "shops" ? "active" : ""} type="button" onClick={() => openTab("shops")}>店铺归属 <span>{payload ? formatNumber(payload?.shopDirectory.shops.length || 0) : "—"}</span></button>
         </div>
 
       {tab !== "daily" && <>
@@ -11057,12 +11073,14 @@ function PerformanceAnalysisPage({
         </button>
         <div className="performance-filter-actions"><button className="ghost-button" type="button" onClick={resetFilters} disabled={busy}>重置</button><button className="sync-button" type="submit" disabled={busy}>{busy ? "计算中" : "应用筛选"}</button></div>
         <div id="performance-dimensions" hidden={!showDimensions}>
+        {showDimensions && <>
         <label><span>国家</span><select value={country} onChange={(event) => setCountry(event.target.value)}><option value="">全部国家</option>{payload?.options.countries.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
         <label><span>仓库</span><select value={warehouseId} onChange={(event) => setWarehouseId(event.target.value)}><option value="">全部仓库</option>{payload?.options.warehouses.map((item) => <option key={item.warehouseId} value={item.warehouseId}>{item.warehouseName}</option>)}</select></label>
         <label><span>平台</span><select value={platform} onChange={(event) => setPlatform(event.target.value)}><option value="">全部平台</option>{payload?.options.platforms.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
         <label><span>店铺</span><select value={shopName} onChange={(event) => setShopName(event.target.value)}><option value="">全部店铺</option>{payload?.options.shops.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
         <label><span>项目组</span><select value={projectGroup} onChange={(event) => setProjectGroup(event.target.value)}><option value="">全部项目组</option>{payload?.options.projectGroups.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
         <label><span>品牌</span><select value={brand} onChange={(event) => setBrand(event.target.value)}><option value="">全部品牌</option>{payload?.options.brands.map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
+        </>}
         </div>
         {!showDimensions && dimensionValues.length > 0 && <small className="report-selection">筛选条件 · {dimensionValues.join(" / ")}</small>}
       </form>
@@ -11150,7 +11168,7 @@ function PerformanceAnalysisPage({
       </details>
       </>}
       <section className="performance-workspace">
-        {tab === "daily" && !payload ? <p role="status">正在读取店铺日报…</p> : tab === "daily" && canReadRevenue && permissions.revenue ? (
+        {tab === "daily" && canReadRevenue ? (
           <ShopDailyReport filters={{
             dateFrom: payload?.filters.dateFrom || defaults.dateFrom,
             dateTo: payload?.filters.dateTo || defaults.dateTo,
@@ -11640,6 +11658,7 @@ function OrderAnalysisPage({
           <button className="sync-button" type="submit" disabled={loading}>{loading ? "查询中" : "查询"}</button>
         </div>
         <div id="order-dimensions" hidden={!moreFilters}>
+        {moreFilters && <>
           <label>
             <span>国家</span>
             <select value={country} onChange={(event) => setCountry(event.target.value)}>
@@ -11675,6 +11694,7 @@ function OrderAnalysisPage({
               {payload?.options.shops.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
             </select>
           </label>
+        </>}
         </div>
         {!moreFilters && dimensions.length > 0 && <small className="order-selection">筛选条件 · {dimensions.join(" / ")}</small>}
       </form>
