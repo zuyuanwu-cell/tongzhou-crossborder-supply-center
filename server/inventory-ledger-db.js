@@ -237,7 +237,13 @@ export async function initInventoryLedgerStore(dbPath, legacyOrderPayload = {}) 
 
   // Close every statement before yielding. sql.js exports during a background
   // flush invalidate open statements. Only read dates present in the ledger.
-  function* comparisonBatches({ from, to, warehouseIds }) {
+  function* comparisonBatches({ from, to, warehouseIds, warehouseId = "" }) {
+    // Intersect the requested warehouse with the authorized list BEFORE reading
+    // JSON. An empty list normally means unrestricted, so deny misses explicitly.
+    if (warehouseId && warehouseId === warehouseId.trim()) {
+      if (warehouseIds.length && !warehouseIds.includes(warehouseId)) return;
+      warehouseIds = [warehouseId];
+    }
     const scope = warehouseIds.length ? " AND warehouse_id IN (SELECT value FROM json_each(?))" : "";
     const ids = warehouseIds.length ? [JSON.stringify(warehouseIds)] : [];
     const days = all(db, `SELECT DISTINCT ship_date FROM warehouse_orders

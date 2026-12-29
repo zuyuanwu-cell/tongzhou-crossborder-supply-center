@@ -1,17 +1,18 @@
 import { parentPort, workerData } from "node:worker_threads";
-import { buildMovementComparison } from "./movement-comparison.js";
+import { createMovementComparison } from "./movement-comparison.js";
 
 const { input, scopes } = workerData;
 const warehouses = new Set(scopes.warehouseIds);
 const countries = new Set(scopes.countries);
 const skus = new Set(scopes.skus);
-const orders = [];
+const comparison = createMovementComparison(input);
 parentPort.on("message", (batch) => {
   if (batch === null) {
-    parentPort.postMessage(buildMovementComparison({ ...input, orders }));
+    parentPort.postMessage(comparison.finish());
     parentPort.close();
     return;
   }
+  parentPort.postMessage("next");
   for (const json of batch) {
     let row;
     try {
@@ -32,8 +33,6 @@ parentPort.on("message", (batch) => {
       )
     )
       continue;
-    const { warehouseId, warehouseName, sku, shippedAt, createdAt, quantity } = row;
-    orders.push({ warehouseId, warehouseName, sku, shippedAt, createdAt, quantity });
+    comparison.add(row);
   }
-  parentPort.postMessage("next");
 });

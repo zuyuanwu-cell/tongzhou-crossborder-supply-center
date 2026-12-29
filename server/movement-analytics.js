@@ -3,7 +3,12 @@ import { leadTimeDays, statusFor, suggestionFor } from "../shared/movement-rules
 import { safeTimezone } from "./date-time.js";
 
 function firstText(...values) {
-  return values.find((value) => typeof value === "string" && value.trim())?.trim() || "";
+  for (const value of values) {
+    if (typeof value !== "string") continue;
+    const trimmed = value.trim();
+    if (trimmed) return trimmed;
+  }
+  return "";
 }
 
 function firstNumber(...values) {
@@ -232,6 +237,12 @@ function salesWindows(dailySales, ages) {
 }
 
 export function buildMovementPayload(productPayload, warehousePayload, ordersPayload = {}, options = {}) {
+  const accumulator = createMovementPayloadAccumulator(productPayload, warehousePayload, ordersPayload, options);
+  for (const order of ordersPayload.orders || []) accumulator.add(order);
+  return accumulator.finish();
+}
+
+export function createMovementPayloadAccumulator(productPayload, warehousePayload, ordersPayload = {}, options = {}) {
   const todayKey = firstText(options.todayKey, localDateKey());
   const calendar = movementCalendar(todayKey, options.timezone);
   const evidenceDate = firstText(options.evidenceDate, shiftDateKey(todayKey, -1));
@@ -242,13 +253,16 @@ export function buildMovementPayload(productPayload, warehousePayload, ordersPay
       ? localDateKey(new Date(ordersPayload.syncedAt))
       : "",
   );
-  const ordersIncomplete = (ordersPayload.results || []).some((result) => (
+  const incompleteResults = (ordersPayload.results || []).filter((result) => (
     result.backgroundRunning
     || result.running
     || result.orderApiReachedPageLimit
     || (firstNumber(result.orderApiTotal) > 0 && firstNumber(result.orderApiReadRows, result.orderApiReadSkuRows) < firstNumber(result.orderApiTotal))
     || (!result.ok && !result.skipped)
   ));
+  const ordersIncomplete = incompleteResults.length > 0;
+  const incompleteWarehouses = new Set(incompleteResults.map(row => firstText(row.warehouseId)).filter(Boolean));
+  const incompleteWarehouse = row => incompleteWarehouses.has(firstText(row.warehouseId, row.warehouseName));
   const yesterdayOutboundAvailable = typeof options.yesterdayOutboundAvailable === "boolean"
     ? options.yesterdayOutboundAvailable
     : Boolean(ordersPayload.syncedAt && orderSyncDateKey >= todayKey && !ordersIncomplete);
@@ -350,16 +364,16 @@ export function buildMovementPayload(productPayload, warehousePayload, ordersPay
 
   const attribution = { unmatchedRows: 0, unmatchedQty: 0, countryConflicts: 0, invalidDates: 0 };
   let orderIndex = -1;
-  for (const order of ordersPayload.orders || []) {
+  function add(order, sharedDay) {
     orderIndex++;
     const sku = firstText(order.sku);
     const country = normalizeCountryName(order.country);
-    const day = options.orderDays?.[orderIndex] ?? calendar.dayOf(order.shippedAt || order.createdAt);
+    const day = sharedDay ?? options.orderDays?.[orderIndex] ?? calendar.dayOf(order.shippedAt || order.createdAt);
     const quantity = firstNumber(order.quantity);
     if (!day) {
       attribution.invalidDates++;
       collectIssue(options.reviewGroups, "date", order, sku, country, quantity);
-      continue;
+      return;
     }
     const item = !sku ? null : country
       ? itemsByKey.get(`${country}-${sku}`) || itemsByKey.get(`${country}-TZKJ-${skuSuffix(sku)}`)
@@ -377,7 +391,7 @@ export function buildMovementPayload(productPayload, warehousePayload, ordersPay
           for (const candidate of candidates.values()) candidate.dataGap ||= "country_conflict";
         }
       }
-      continue;
+      return;
     }
     item.dailySales[day] = (item.dailySales[day] || 0) + quantity;
     if (day === evidenceDate) {
@@ -387,156 +401,150 @@ export function buildMovementPayload(productPayload, warehousePayload, ordersPay
     if (calendar.ages.has(day)) addWarehouseSale(item, order, day);
   }
 
-  if (yesterdaySnapshot) {
-    for (const row of yesterdaySnapshot.rows || []) {
-      const keys = inventoryKeys(row);
-      const country = normalizeCountryName(row.country);
-      const item = country ? keys.map((key) => itemsByKey.get(key)).find((entry) => entry?.country === country) : uniqueSkuCandidate(row.sku);
-      if (!item) continue;
-      const lockedQty = firstNumber(row.lockedQty);
-      item.yesterdayReservedQty += lockedQty;
-      addYesterdayWarehouseEvidence(item, row, "yesterdayReservedQty", lockedQty);
+  function finish() {
+    if (yesterdaySnapshot) {
+      for (const row of yesterdaySnapshot.rows || []) {
+        const keys = inventoryKeys(row);
+        const country = normalizeCountryName(row.country);
+        const item = country ? keys.map((key) => itemsByKey.get(key)).find((entry) => entry?.country === country) : uniqueSkuCandidate(row.sku);
+        if (!item) continue;
+        const lockedQty = firstNumber(row.lockedQty);
+        item.yesterdayReservedQty += lockedQty;
+        addYesterdayWarehouseEvidence(item, row, "yesterdayReservedQty", lockedQty);
+      }
     }
-  }
 
-  const items = baseItems.map((item) => {
-    const windows = salesWindows(item.dailySales, calendar.ages);
-    const avgDaily3 = windows.sales3 / 3;
-    const avgDaily7 = windows.sales7 / 7;
-    const avgDaily30 = windows.sales30 / 30;
-    const avgDaily90 = windows.sales90 / 90;
-    const dailyWeighted = avgDaily7 * 0.5 + avgDaily30 * 0.3 + avgDaily90 * 0.2;
-    const daysCover = dailyWeighted > 0 ? Math.round((item.availableQty / dailyWeighted) * 10) / 10 : null;
-    const leadDays = leadTimeDays(item.country);
-    const targetCoverDays = leadDays + 20;
-    const replenishQty = Math.max(0, Math.ceil(dailyWeighted * targetCoverDays - item.availableQty - item.inTransitQty));
-    const status = statusFor({ ...windows, availableQty: item.availableQty, dailyWeighted, daysCover: daysCover ?? 9999, leadDays });
-    const relatedWarehouseIds = new Set([
-      ...(item.warehouseBreakdown || []).map((row) => firstText(row.warehouseId, row.warehouseName)),
-      ...(item.salesWarehouseBreakdown || []).map((row) => firstText(row.warehouseId, row.warehouseName)),
-    ].filter(Boolean));
-    const relatedResults = (ordersPayload.results || []).filter((result) => relatedWarehouseIds.has(firstText(result.warehouseId)));
-    const partialOrders = relatedResults.some((result) => (
-      result.backgroundRunning
-      || result.running
-      || result.orderApiReachedPageLimit
-      || (firstNumber(result.orderApiTotal) > 0 && firstNumber(result.orderApiReadRows, result.orderApiReadSkuRows) < firstNumber(result.orderApiTotal))
-      || (!result.ok && !result.backgroundRunning && !result.skipped)
-    ));
-    const dataCompleteness = item.dataGap
-      ? "incomplete"
-      : !ordersPayload.syncedAt
-        ? "waiting"
-        : partialOrders
-          ? "partial"
-          : "complete";
+    const items = baseItems.map((item) => {
+      const windows = salesWindows(item.dailySales, calendar.ages);
+      const avgDaily3 = windows.sales3 / 3;
+      const avgDaily7 = windows.sales7 / 7;
+      const avgDaily30 = windows.sales30 / 30;
+      const avgDaily90 = windows.sales90 / 90;
+      const dailyWeighted = avgDaily7 * 0.5 + avgDaily30 * 0.3 + avgDaily90 * 0.2;
+      const daysCover = dailyWeighted > 0 ? Math.round((item.availableQty / dailyWeighted) * 10) / 10 : null;
+      const leadDays = leadTimeDays(item.country);
+      const targetCoverDays = leadDays + 20;
+      const replenishQty = Math.max(0, Math.ceil(dailyWeighted * targetCoverDays - item.availableQty - item.inTransitQty));
+      const status = statusFor({ ...windows, availableQty: item.availableQty, dailyWeighted, daysCover: daysCover ?? 9999, leadDays });
+      const partialOrders = incompleteWarehouses.size > 0 && (
+        item.warehouseBreakdown.some(incompleteWarehouse) || item.salesWarehouseBreakdown.some(incompleteWarehouse)
+      );
+      const dataCompleteness = item.dataGap
+        ? "incomplete"
+        : !ordersPayload.syncedAt
+          ? "waiting"
+          : partialOrders
+            ? "partial"
+            : "complete";
+      return {
+        ...item,
+        ...windows,
+        avgDaily3,
+        avgDaily7,
+        avgDaily30,
+        avgDaily90,
+        dailyWeighted,
+        daysCover,
+        leadDays,
+        targetCoverDays,
+        replenishQty,
+        yesterdayOutboundQty: yesterdayOutboundAvailable ? item.yesterdayOutboundQty : null,
+        yesterdayReservedQty: yesterdayReservedAvailable ? item.yesterdayReservedQty : null,
+        yesterdayWarehouseBreakdown: Array.from(new Map([
+          ...(item.warehouseBreakdown || []).map((row) => [
+            `${firstText(row.warehouseId)}::${firstText(row.warehouseName, row.warehouseId)}`,
+            {
+              warehouseId: firstText(row.warehouseId),
+              warehouseName: firstText(row.warehouseName, row.warehouseId),
+              yesterdayOutboundQty: 0,
+              yesterdayReservedQty: 0,
+            },
+          ]),
+          ...(item.yesterdayWarehouseBreakdown || []).map((row) => [
+            `${firstText(row.warehouseId)}::${firstText(row.warehouseName, row.warehouseId)}`,
+            row,
+          ]),
+        ]).values()).map((row) => ({
+          ...row,
+          yesterdayOutboundQty: yesterdayOutboundAvailable ? firstNumber(row.yesterdayOutboundQty) : null,
+          yesterdayReservedQty: yesterdayReservedAvailable ? firstNumber(row.yesterdayReservedQty) : null,
+        })),
+        status,
+        suggestion: suggestionFor(status, { ...item, targetCoverDays, replenishQty }),
+        identityScope: "SKU×国家",
+        dataCompleteness,
+        estimatedStockoutDate: dailyWeighted > 0 && item.availableQty > 0 ? dateAfterDays(todayKey, daysCover) : "",
+        calculation: {
+          ruleVersion: "movement-v2",
+          window: "3/7/30/90天",
+          dailySalesBasis: dailyWeighted,
+          formula: "7日均销×50% + 30日均销×30% + 90日均销×20%",
+          includesInTransit: false,
+        },
+        trend30: calendar.trend(item.dailySales),
+        salesWarehouseBreakdown: item.salesWarehouseBreakdown
+          .map((row) => {
+            const warehouseWindows = salesWindows(row.dailySales || {}, calendar.ages);
+            const warehouseAvgDaily3 = warehouseWindows.sales3 / 3;
+            const warehouseAvgDaily7 = warehouseWindows.sales7 / 7;
+            const warehouseAvgDaily30 = warehouseWindows.sales30 / 30;
+            const warehouseAvgDaily90 = warehouseWindows.sales90 / 90;
+            const warehouseDailyWeighted = warehouseAvgDaily7 * 0.5 + warehouseAvgDaily30 * 0.3 + warehouseAvgDaily90 * 0.2;
+            return {
+              warehouseId: row.warehouseId,
+              warehouseName: row.warehouseName,
+              ...warehouseWindows,
+              avgDaily3: warehouseAvgDaily3,
+              avgDaily7: warehouseAvgDaily7,
+              avgDaily30: warehouseAvgDaily30,
+              avgDaily90: warehouseAvgDaily90,
+              dailyWeighted: warehouseDailyWeighted,
+              trend30: calendar.trend(row.dailySales || {}),
+            };
+          })
+          .sort((a, b) => b.sales90 - a.sales90),
+        dailySales: undefined,
+      };
+    });
+
+    const statusCounts = items.reduce((acc, item) => {
+      acc[item.status] = (acc[item.status] || 0) + 1;
+      return acc;
+    }, {});
+
     return {
-      ...item,
-      ...windows,
-      avgDaily3,
-      avgDaily7,
-      avgDaily30,
-      avgDaily90,
-      dailyWeighted,
-      daysCover,
-      leadDays,
-      targetCoverDays,
-      replenishQty,
-      yesterdayOutboundQty: yesterdayOutboundAvailable ? item.yesterdayOutboundQty : null,
-      yesterdayReservedQty: yesterdayReservedAvailable ? item.yesterdayReservedQty : null,
-      yesterdayWarehouseBreakdown: Array.from(new Map([
-        ...(item.warehouseBreakdown || []).map((row) => [
-          `${firstText(row.warehouseId)}::${firstText(row.warehouseName, row.warehouseId)}`,
-          {
-            warehouseId: firstText(row.warehouseId),
-            warehouseName: firstText(row.warehouseName, row.warehouseId),
-            yesterdayOutboundQty: 0,
-            yesterdayReservedQty: 0,
-          },
-        ]),
-        ...(item.yesterdayWarehouseBreakdown || []).map((row) => [
-          `${firstText(row.warehouseId)}::${firstText(row.warehouseName, row.warehouseId)}`,
-          row,
-        ]),
-      ]).values()).map((row) => ({
-        ...row,
-        yesterdayOutboundQty: yesterdayOutboundAvailable ? firstNumber(row.yesterdayOutboundQty) : null,
-        yesterdayReservedQty: yesterdayReservedAvailable ? firstNumber(row.yesterdayReservedQty) : null,
-      })),
-      status,
-      suggestion: suggestionFor(status, { ...item, targetCoverDays, replenishQty }),
-      identityScope: "SKU×国家",
-      dataCompleteness,
-      estimatedStockoutDate: dailyWeighted > 0 && item.availableQty > 0 ? dateAfterDays(todayKey, daysCover) : "",
-      calculation: {
-        ruleVersion: "movement-v2",
-        window: "3/7/30/90天",
-        dailySalesBasis: dailyWeighted,
-        formula: "7日均销×50% + 30日均销×30% + 90日均销×20%",
-        includesInTransit: false,
+      ok: true,
+      generatedAt: new Date().toISOString(),
+      orderSyncedAt: ordersPayload.syncedAt || "",
+      evidence: {
+        date: evidenceDate,
+        outboundAvailable: yesterdayOutboundAvailable,
+        reservedAvailable: yesterdayReservedAvailable,
+        reservedSnapshotAt: yesterdaySnapshot?.capturedAt || "",
       },
-      trend30: calendar.trend(item.dailySales),
-      salesWarehouseBreakdown: item.salesWarehouseBreakdown
-        .map((row) => {
-          const warehouseWindows = salesWindows(row.dailySales || {}, calendar.ages);
-          const warehouseAvgDaily3 = warehouseWindows.sales3 / 3;
-          const warehouseAvgDaily7 = warehouseWindows.sales7 / 7;
-          const warehouseAvgDaily30 = warehouseWindows.sales30 / 30;
-          const warehouseAvgDaily90 = warehouseWindows.sales90 / 90;
-          const warehouseDailyWeighted = warehouseAvgDaily7 * 0.5 + warehouseAvgDaily30 * 0.3 + warehouseAvgDaily90 * 0.2;
-          return {
-            warehouseId: row.warehouseId,
-            warehouseName: row.warehouseName,
-            ...warehouseWindows,
-            avgDaily3: warehouseAvgDaily3,
-            avgDaily7: warehouseAvgDaily7,
-            avgDaily30: warehouseAvgDaily30,
-            avgDaily90: warehouseAvgDaily90,
-            dailyWeighted: warehouseDailyWeighted,
-            trend30: calendar.trend(row.dailySales || {}),
-          };
-        })
-        .sort((a, b) => b.sales90 - a.sales90),
-      dailySales: undefined,
+      attribution,
+      orderDataAvailable: Boolean(ordersPayload.syncedAt && orderIndex >= 0),
+      orderDataComplete: Boolean(ordersPayload.syncedAt)
+        && !ordersIncomplete,
+      inventorySyncedAt: warehousePayload.syncedAt || "",
+      windows: [3, 7, 15, 30, 60, 90],
+      counts: {
+        sku: items.length,
+        stockout: statusCounts["缺货"] || 0,
+        replenish: statusCounts["补货预警"] || 0,
+        slow: statusCounts["慢销"] || 0,
+        stagnant: statusCounts["滞销"] || 0,
+        noSalesData: statusCounts["无动销数据"] || 0,
+        warehouseOnly: items.filter((item) => item.source === "warehouse_only").length,
+      },
+      items: items.sort((a, b) => {
+        const rank = { 缺货: 0, 补货预警: 1, 滞销: 2, 慢销: 3, 无动销数据: 4, 健康: 5 };
+        return (rank[a.status] ?? 9) - (rank[b.status] ?? 9) || b.sales30 - a.sales30;
+      }),
+      orderSyncResults: ordersPayload.results || [],
     };
-  });
-
-  const statusCounts = items.reduce((acc, item) => {
-    acc[item.status] = (acc[item.status] || 0) + 1;
-    return acc;
-  }, {});
-
-  return {
-    ok: true,
-    generatedAt: new Date().toISOString(),
-    orderSyncedAt: ordersPayload.syncedAt || "",
-    evidence: {
-      date: evidenceDate,
-      outboundAvailable: yesterdayOutboundAvailable,
-      reservedAvailable: yesterdayReservedAvailable,
-      reservedSnapshotAt: yesterdaySnapshot?.capturedAt || "",
-    },
-    attribution,
-    orderDataAvailable: Boolean(ordersPayload.syncedAt && (ordersPayload.orders || []).length),
-    orderDataComplete: Boolean(ordersPayload.syncedAt)
-      && !ordersIncomplete,
-    inventorySyncedAt: warehousePayload.syncedAt || "",
-    windows: [3, 7, 15, 30, 60, 90],
-    counts: {
-      sku: items.length,
-      stockout: statusCounts["缺货"] || 0,
-      replenish: statusCounts["补货预警"] || 0,
-      slow: statusCounts["慢销"] || 0,
-      stagnant: statusCounts["滞销"] || 0,
-      noSalesData: statusCounts["无动销数据"] || 0,
-      warehouseOnly: items.filter((item) => item.source === "warehouse_only").length,
-    },
-    items: items.sort((a, b) => {
-      const rank = { 缺货: 0, 补货预警: 1, 滞销: 2, 慢销: 3, 无动销数据: 4, 健康: 5 };
-      return (rank[a.status] ?? 9) - (rank[b.status] ?? 9) || b.sales30 - a.sales30;
-    }),
-    orderSyncResults: ordersPayload.results || [],
-  };
+  }
+  return { add, finish };
 }
 
 function movementDiagnosticGuidance(row) {
@@ -622,6 +630,12 @@ function movementDiagnosticGuidance(row) {
 }
 
 export function buildMovementDiagnostics(productPayload, warehousePayload, ordersPayload = {}, warehouses = [], options = {}) {
+  const accumulator = createMovementDiagnosticsAccumulator(productPayload, warehousePayload, ordersPayload, warehouses, options);
+  for (const order of ordersPayload.orders || []) accumulator.add(order);
+  return accumulator.finish();
+}
+
+export function createMovementDiagnosticsAccumulator(productPayload, warehousePayload, ordersPayload = {}, warehouses = [], options = {}) {
   const todayKey = options.todayKey || localDateKey();
   const calendar = movementCalendar(todayKey, options.timezone);
   const itemsByKey = new Set();
@@ -743,7 +757,7 @@ export function buildMovementDiagnostics(productPayload, warehousePayload, order
   };
 
   let orderIndex = -1;
-  for (const order of ordersPayload.orders || []) {
+  function add(order, sharedDay) {
     orderIndex++;
     const row = ensureRow(order.warehouseId, order);
     row.orderRows += 1;
@@ -765,29 +779,26 @@ export function buildMovementDiagnostics(productPayload, warehousePayload, order
           status: firstText(order.status),
         });
       }
-      continue;
+      return;
     }
 
     const skuSet = orderSkuByWarehouse.get(row.warehouseId) || new Set();
     skuSet.add(sku.toLowerCase());
     orderSkuByWarehouse.set(row.warehouseId, skuSet);
 
-    const day = options.orderDays?.[orderIndex] ?? calendar.dayOf(order.shippedAt || order.createdAt);
+    const day = sharedDay ?? options.orderDays?.[orderIndex] ?? calendar.dayOf(order.shippedAt || order.createdAt);
     const age = calendar.ages.get(day) ?? (day ? daysBetween(day, todayKey) : Number.POSITIVE_INFINITY);
     if (!day || age < 0 || age >= 90) {
       row.outOfWindowOrderRows += 1;
       recordSkuWindowRow(outOfWindowSkuByWarehouse, row, order, sku, day, age);
-      continue;
+      return;
     }
 
     row.recentOrderRows += 1;
     const country = normalizeCountryName(order.country);
-    const keys = [
-      country && sku ? `${country}-${sku}` : "",
-      country && sku ? `${country}-TZKJ-${skuSuffix(sku)}` : "",
-      !country ? sku : "",
-    ].filter(Boolean);
-    const directMatched = Boolean(country) && keys.some((key) => itemsByKey.has(key));
+    const directMatched = Boolean(country) && (
+      itemsByKey.has(`${country}-${sku}`) || itemsByKey.has(`${country}-TZKJ-${skuSuffix(sku)}`)
+    );
     const fallbackMatched = !country && !directMatched && (skuCandidates.get(sku.toLowerCase())?.size === 1);
     if (directMatched || fallbackMatched) {
       row.matchedOrderRows += 1;
@@ -800,72 +811,75 @@ export function buildMovementDiagnostics(productPayload, warehousePayload, order
       }
     }
   }
-  for (const [warehouseId, skuSet] of orderSkuByWarehouse.entries()) {
-    ensureRow(warehouseId).orderSku = skuSet.size;
-  }
-  for (const [warehouseId, skuMap] of unmatchedSkuByWarehouse.entries()) {
-    ensureRow(warehouseId).unmatchedSkus = Array.from(skuMap.values())
-      .sort((a, b) => (b.orderRows - a.orderRows) || String(b.lastShippedAt).localeCompare(String(a.lastShippedAt)))
-      .slice(0, 100);
-  }
-  for (const [warehouseId, skuMap] of outOfWindowSkuByWarehouse.entries()) {
-    ensureRow(warehouseId).outOfWindowSkus = Array.from(skuMap.values())
-      .sort((a, b) => String(b.lastShippedAt).localeCompare(String(a.lastShippedAt)) || (b.orderRows - a.orderRows))
-      .slice(0, 100);
-  }
-
-  const resultsByWarehouse = new Map((ordersPayload.results || []).map((result) => [result.warehouseId, result]));
-  for (const row of rows.values()) {
-    const result = resultsByWarehouse.get(row.warehouseId);
-    row.ok = Boolean(result?.ok);
-    row.running = Boolean(result?.backgroundRunning);
-    row.failed = Boolean(result && !result.ok && !result.skipped && !result.backgroundRunning);
-    row.skipped = Boolean(result?.skipped);
-    row.message = firstText(result?.message);
-    row.orderApiTotal = firstNumber(result?.orderApiTotal);
-    row.orderApiReadRows = firstNumber(result?.orderApiReadRows);
-    row.orderApiReadSkuRows = firstNumber(result?.orderApiReadSkuRows);
-    row.orderApiPagesRead = firstNumber(result?.orderApiPagesRead);
-    row.orderApiPageLimit = firstNumber(result?.orderApiPageLimit);
-    row.orderApiReachedPageLimit = Boolean(result?.orderApiReachedPageLimit);
-    if (!row.hasCredentials && result && "hasCredentials" in result) row.hasCredentials = Boolean(result.hasCredentials);
-
-    if (!row.hasCredentials) {
-      row.reason = "no_credentials";
-      row.reasonLabel = "未授权";
-    } else if (row.running) {
-      row.reason = "running";
-      row.reasonLabel = "同步中";
-    } else if (row.failed) {
-      row.reason = "sync_failed";
-      row.reasonLabel = "同步失败";
-    } else if (!row.inventoryRows) {
-      row.reason = "no_inventory";
-      row.reasonLabel = "无库存快照";
-    } else if (!row.orderRows) {
-      row.reason = "no_orders";
-      row.reasonLabel = "无订单";
-    } else if (row.missingSkuOrderRows) {
-      row.reason = "missing_sku";
-      row.reasonLabel = "订单缺SKU";
-    } else if (!row.recentOrderRows) {
-      row.reason = "out_of_window";
-      row.reasonLabel = "近90天无订单";
-    } else if (!row.matchedOrderRows) {
-      row.reason = "sku_mismatch";
-      row.reasonLabel = "SKU未匹配";
-    } else if (row.orderApiReachedPageLimit && (!row.orderApiTotal || row.orderApiTotal > row.orderApiReadRows)) {
-      row.reason = "order_page_truncated";
-      row.reasonLabel = "订单分页可能截断";
-    } else {
-      row.reason = row.skuFallbackMatchedRows ? "ok_with_sku_fallback" : "ok";
-      row.reasonLabel = row.skuFallbackMatchedRows ? "已匹配(含SKU兜底)" : "正常";
+  function finish() {
+    for (const [warehouseId, skuSet] of orderSkuByWarehouse.entries()) {
+      ensureRow(warehouseId).orderSku = skuSet.size;
     }
-  }
+    for (const [warehouseId, skuMap] of unmatchedSkuByWarehouse.entries()) {
+      ensureRow(warehouseId).unmatchedSkus = Array.from(skuMap.values())
+        .sort((a, b) => (b.orderRows - a.orderRows) || String(b.lastShippedAt).localeCompare(String(a.lastShippedAt)))
+        .slice(0, 100);
+    }
+    for (const [warehouseId, skuMap] of outOfWindowSkuByWarehouse.entries()) {
+      ensureRow(warehouseId).outOfWindowSkus = Array.from(skuMap.values())
+        .sort((a, b) => String(b.lastShippedAt).localeCompare(String(a.lastShippedAt)) || (b.orderRows - a.orderRows))
+        .slice(0, 100);
+    }
 
-  for (const row of rows.values()) {
-    Object.assign(row, movementDiagnosticGuidance(row));
-  }
+    const resultsByWarehouse = new Map((ordersPayload.results || []).map((result) => [result.warehouseId, result]));
+    for (const row of rows.values()) {
+      const result = resultsByWarehouse.get(row.warehouseId);
+      row.ok = Boolean(result?.ok);
+      row.running = Boolean(result?.backgroundRunning);
+      row.failed = Boolean(result && !result.ok && !result.skipped && !result.backgroundRunning);
+      row.skipped = Boolean(result?.skipped);
+      row.message = firstText(result?.message);
+      row.orderApiTotal = firstNumber(result?.orderApiTotal);
+      row.orderApiReadRows = firstNumber(result?.orderApiReadRows);
+      row.orderApiReadSkuRows = firstNumber(result?.orderApiReadSkuRows);
+      row.orderApiPagesRead = firstNumber(result?.orderApiPagesRead);
+      row.orderApiPageLimit = firstNumber(result?.orderApiPageLimit);
+      row.orderApiReachedPageLimit = Boolean(result?.orderApiReachedPageLimit);
+      if (!row.hasCredentials && result && "hasCredentials" in result) row.hasCredentials = Boolean(result.hasCredentials);
 
-  return Array.from(rows.values()).sort((a, b) => a.warehouseName.localeCompare(b.warehouseName, "zh-CN"));
+      if (!row.hasCredentials) {
+        row.reason = "no_credentials";
+        row.reasonLabel = "未授权";
+      } else if (row.running) {
+        row.reason = "running";
+        row.reasonLabel = "同步中";
+      } else if (row.failed) {
+        row.reason = "sync_failed";
+        row.reasonLabel = "同步失败";
+      } else if (!row.inventoryRows) {
+        row.reason = "no_inventory";
+        row.reasonLabel = "无库存快照";
+      } else if (!row.orderRows) {
+        row.reason = "no_orders";
+        row.reasonLabel = "无订单";
+      } else if (row.missingSkuOrderRows) {
+        row.reason = "missing_sku";
+        row.reasonLabel = "订单缺SKU";
+      } else if (!row.recentOrderRows) {
+        row.reason = "out_of_window";
+        row.reasonLabel = "近90天无订单";
+      } else if (!row.matchedOrderRows) {
+        row.reason = "sku_mismatch";
+        row.reasonLabel = "SKU未匹配";
+      } else if (row.orderApiReachedPageLimit && (!row.orderApiTotal || row.orderApiTotal > row.orderApiReadRows)) {
+        row.reason = "order_page_truncated";
+        row.reasonLabel = "订单分页可能截断";
+      } else {
+        row.reason = row.skuFallbackMatchedRows ? "ok_with_sku_fallback" : "ok";
+        row.reasonLabel = row.skuFallbackMatchedRows ? "已匹配(含SKU兜底)" : "正常";
+      }
+    }
+
+    for (const row of rows.values()) {
+      Object.assign(row, movementDiagnosticGuidance(row));
+    }
+
+    return Array.from(rows.values()).sort((a, b) => a.warehouseName.localeCompare(b.warehouseName, "zh-CN"));
+  }
+  return { add, finish };
 }

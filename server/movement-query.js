@@ -3,13 +3,17 @@ import { Worker } from "node:worker_threads";
 // Send only fields used by risk metrics, review samples and diagnostic fallbacks.
 // The HTTP process has already applied the account's order scope.
 function riskOrder(row) {
-  const { id, name, sku, quantity, country, warehouseId, warehouseName, providerId, hasCredentials,
-    shippedAt, createdAt, orderId, orderNo, productName, goodsSkuId, status } = row;
-  return { id, name, sku, quantity, country, warehouseId, warehouseName, providerId, hasCredentials,
-    shippedAt, createdAt, orderId, orderNo, productName, goodsSkuId, status };
+  const { id, name, sku, quantity, country, warehouseId, warehouseName, providerId, hasCredentials, shippedAt, createdAt } = row;
+  const order = { id, name, sku, quantity, country, warehouseId, warehouseName, providerId, hasCredentials, shippedAt, createdAt };
+  // Order identifiers and product descriptions are only displayed in missing-SKU samples.
+  if (typeof sku !== "string" || !sku.trim()) {
+    const { orderId, orderNo, productName, goodsSkuId, status } = row;
+    return { ...order, orderId, orderNo, productName, goodsSkuId, status };
+  }
+  return order;
 }
 
-// One batch in flight bounds cloning time on the API thread.
+// Workers request at most one extra batch while processing the current one.
 export function runMovementQuery({ products, warehouse, orders, connections, options }) {
   const rows = orders.orders || [];
   let offset = 0;

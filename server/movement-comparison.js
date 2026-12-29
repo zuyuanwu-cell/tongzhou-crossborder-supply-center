@@ -194,16 +194,27 @@ function orderCalendar(timezone) {
     // Keep the original UTC fallback for unsupported timezones.
     formatter = null;
   }
+  // ICU date layouts vary by runtime. Use the fast path only for ISO layouts.
+  const isoLayout = formatter && /^\d{4}-\d{2}-\d{2}$/.test(formatter.format(0));
+  const days = new Map();
   return (order) => {
     const value = firstText(order?.shippedAt, order?.createdAt);
     const literal = value.match(/^(\d{4}-\d{2}-\d{2})(?:[ T].*)?$/);
     if (literal && !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(value)) return literal[1];
+    if (days.has(value)) return days.get(value);
     const parsed = new Date(value);
     if (Number.isNaN(parsed.getTime())) return "";
     if (!formatter) return parsed.toISOString().slice(0, 10);
-    const parts = formatter.formatToParts(parsed);
-    const part = (type) => parts.find((item) => item.type === type)?.value || "";
-    return `${part("year")}-${part("month")}-${part("day")}`;
+    let date;
+    if (isoLayout) {
+      date = formatter.format(parsed);
+    } else {
+      const parts = formatter.formatToParts(parsed);
+      const part = (type) => parts.find((item) => item.type === type)?.value || "";
+      date = `${part("year")}-${part("month")}-${part("day")}`;
+    }
+    if (days.size < 4096) days.set(value, date);
+    return date;
   };
 }
 
@@ -222,29 +233,29 @@ function buildOrderAliasIndex(rows) {
   return new Map(Array.from(candidates.entries()).filter(([, values]) => values.size === 1).map(([key, values]) => [key, Array.from(values)[0]]));
 }
 
-function aggregateOutbound(orders, rows, fromExclusive, toInclusive, warehouseId = "", timezone = "Asia/Shanghai") {
+function createOutbound(rows, fromExclusive, toInclusive, warehouseId = "", timezone = "Asia/Shanghai") {
   const orderDateKey = orderCalendar(timezone);
   const aliasIndex = buildOrderAliasIndex(rows);
   const quantityByRow = new Map();
   let matchedOrderRows = 0;
   let unmatchedOrderRows = 0;
   let unmatchedOutboundQty = 0;
-  for (const order of orders || []) {
-    if (warehouseId && order.warehouseId !== warehouseId) continue;
+  function add(order) {
+    if (warehouseId && order.warehouseId !== warehouseId) return;
     const day = orderDateKey(order);
-    if (!day || day <= fromExclusive || day > toInclusive) continue;
+    if (!day || day <= fromExclusive || day > toInclusive) return;
     const aliasKey = `${firstText(order.warehouseId, order.warehouseName)}::${normalizeSku(order.sku)}`;
     const rowKey = aliasIndex.get(aliasKey);
     const quantity = numberOrZero(order.quantity);
     if (!rowKey) {
       unmatchedOrderRows += 1;
       unmatchedOutboundQty += quantity;
-      continue;
+      return;
     }
     matchedOrderRows += 1;
     quantityByRow.set(rowKey, (quantityByRow.get(rowKey) || 0) + quantity);
   }
-  return { quantityByRow, matchedOrderRows, unmatchedOrderRows, unmatchedOutboundQty };
+  return { add, result: () => ({ quantityByRow, matchedOrderRows, unmatchedOrderRows, unmatchedOutboundQty }) };
 }
 
 function coverageForWarehouse({ warehouseId, previousDate, currentDate, ordersSyncedAt, orderCoverageDaysByWarehouse = {}, orderSyncInProgress = false }) {
@@ -319,9 +330,14 @@ function snapshotDigest(snapshot, requestedDate = "") {
   };
 }
 
-export function buildMovementComparison({
+export function buildMovementComparison(input = {}) {
+  const comparison = createMovementComparison(input);
+  for (const order of input.orders || []) comparison.add(order);
+  return comparison.finish();
+}
+
+export function createMovementComparison({
   snapshots = [],
-  orders = [],
   ranges,
   warehouseId = "",
   sku = "",
@@ -344,135 +360,139 @@ export function buildMovementComparison({
   const previousByKey = rowsByKey(previousRows);
   const unionRows = Array.from(new Map([...previousRows, ...currentRows].map((row) => [comparisonRowKey(row), row])).values());
   const outbound = previousSnapshot && currentSnapshot
-    ? aggregateOutbound(orders, unionRows, previousSnapshot.date, currentSnapshot.date, warehouseId, timezone)
-    : { quantityByRow: new Map(), matchedOrderRows: 0, unmatchedOrderRows: 0, unmatchedOutboundQty: 0 };
-  const coverageCache = new Map();
-  const getCoverage = (row) => {
-    const resolvedWarehouseId = firstText(row?.warehouseId, row?.warehouseName);
-    if (!coverageCache.has(resolvedWarehouseId)) {
-      coverageCache.set(resolvedWarehouseId, previousSnapshot && currentSnapshot
-        ? coverageForWarehouse({
-            warehouseId: resolvedWarehouseId,
-            previousDate: previousSnapshot.date,
-            currentDate: currentSnapshot.date,
-            ordersSyncedAt,
-            orderCoverageDaysByWarehouse,
-            orderSyncInProgress,
-          })
-        : { complete: false, coverageDays: 0, coverageFrom: "", coverageTo: "", requestedFrom: "", requestedTo: "" });
-    }
-    return coverageCache.get(resolvedWarehouseId);
-  };
-
-  const rows = Array.from(new Set([...previousByKey.keys(), ...currentByKey.keys()])).map((key) => {
-    const previous = previousByKey.get(key) || null;
-    const current = currentByKey.get(key) || null;
-    const identity = current || previous || {};
-    const change = statusChange(previous, current);
-    const coverage = getCoverage(identity);
-    const reconciliation = inventoryComparison({
-      previous,
-      current,
-      outboundQty: outbound.quantityByRow.get(key) || 0,
-      coverage,
-      snapshotCoverageComplete,
-      varianceThresholdQty,
-      varianceThresholdRate,
-    });
-    return {
-      id: key,
-      sku: identity.sku || "",
-      countrySku: identity.countrySku || "",
-      productName: identity.productName || identity.sku || "",
-      brand: identity.brand || "",
-      category: identity.category || "",
-      country: identity.country || "",
-      warehouseId: identity.warehouseId || "",
-      warehouseName: identity.warehouseName || identity.warehouseId || "未分仓",
-      previousStatus: previous?.status || "无记录",
-      currentStatus: current?.status || "无记录",
-      previousMovementClass: movementClass(previous?.status),
-      currentMovementClass: movementClass(current?.status),
-      previousAvailableQty: previous ? round(previous.availableQty) : null,
-      currentAvailableQty: current ? round(current.availableQty) : null,
-      previousSales30: previous ? round(previous.sales30) : null,
-      currentSales30: current ? round(current.sales30) : null,
-      previousDaysCover: previous?.daysCover ?? null,
-      currentDaysCover: current?.daysCover ?? null,
-      previousSnapshotDate: previousSnapshot?.date || "",
-      currentSnapshotDate: currentSnapshot?.date || "",
-      ...change,
-      ...reconciliation,
-      orderCoverage: coverage,
+    ? createOutbound(unionRows, previousSnapshot.date, currentSnapshot.date, warehouseId, timezone)
+    : null;
+  function finish() {
+    const totals = outbound?.result() || { quantityByRow: new Map(), matchedOrderRows: 0, unmatchedOrderRows: 0, unmatchedOutboundQty: 0 };
+    const coverageCache = new Map();
+    const getCoverage = (row) => {
+      const resolvedWarehouseId = firstText(row?.warehouseId, row?.warehouseName);
+      if (!coverageCache.has(resolvedWarehouseId)) {
+        coverageCache.set(resolvedWarehouseId, previousSnapshot && currentSnapshot
+          ? coverageForWarehouse({
+              warehouseId: resolvedWarehouseId,
+              previousDate: previousSnapshot.date,
+              currentDate: currentSnapshot.date,
+              ordersSyncedAt,
+              orderCoverageDaysByWarehouse,
+              orderSyncInProgress,
+            })
+          : { complete: false, coverageDays: 0, coverageFrom: "", coverageTo: "", requestedFrom: "", requestedTo: "" });
+      }
+      return coverageCache.get(resolvedWarehouseId);
     };
-  }).sort((a, b) => {
-    const severity = { danger: 0, warning: 1, uncertain: 2, normal: 3, unavailable: 4 };
-    const changeRank = { worsened: 0, changed: 1, improved: 2, added: 3, removed: 4, unchanged: 5 };
-    return (severity[a.inventorySeverity] ?? 9) - (severity[b.inventorySeverity] ?? 9)
-      || (changeRank[a.changeType] ?? 9) - (changeRank[b.changeType] ?? 9)
-      || a.warehouseName.localeCompare(b.warehouseName, "zh-CN")
-      || a.sku.localeCompare(b.sku);
-  });
 
-  const currentClassCounts = currentRows.reduce((acc, row) => {
-    const key = movementClass(row.status);
-    acc[key] = (acc[key] || 0) + 1;
-    return acc;
-  }, {});
-  const comparableInventoryRows = rows.filter((row) => row.inventoryVarianceQty !== null);
-  const coverages = Array.from(coverageCache.values());
-  const currentOnHandQty = round(currentRows.reduce((sum, row) => sum + numberOrZero(row.availableQty) + numberOrZero(row.lockedQty), 0));
-  const comparableClosingOnHandQty = round(comparableInventoryRows.reduce((sum, row) => sum + numberOrZero(row.closingOnHandQty), 0));
-  const excludedCurrentRows = rows.filter((row) => row.changeType === "added");
-  const excludedCurrentOnHandQty = round(Math.max(0, currentOnHandQty - comparableClosingOnHandQty));
-  return {
-    ok: true,
-    ranges,
-    filters: { warehouseId, sku },
-    thresholds: { quantity: varianceThresholdQty, rate: varianceThresholdRate },
-    currentSnapshot: snapshotDigest(currentSnapshot, ranges.current.to),
-    previousSnapshot: snapshotDigest(previousSnapshot, ranges.previous.to),
-    dataCompleteness: {
-      status: snapshotCoverageComplete ? "ready" : currentSnapshot && previousSnapshot ? "partial" : "missing",
-      currentSnapshot: currentSnapshot ? (currentSnapshotComplete ? "ready" : "partial") : "missing",
-      previousSnapshot: previousSnapshot ? (previousSnapshotComplete ? "ready" : "partial") : "missing",
-    },
-    comparisonAvailable: Boolean(currentSnapshot),
-    baselineAvailable: Boolean(previousSnapshot),
-    summary: {
-      currentSku: currentRows.length,
-      previousSku: previousRows.length,
-      normal: currentClassCounts["正常"] || 0,
-      slow: currentClassCounts["慢销"] || 0,
-      stagnant: currentClassCounts["滞销"] || 0,
-      supplyRisk: currentClassCounts["供货风险"] || 0,
-      noData: currentClassCounts["无数据"] || 0,
-      changed: rows.filter((row) => row.statusChanged).length,
-      unchanged: rows.filter((row) => row.changeType === "unchanged").length,
-      improved: rows.filter((row) => row.changeType === "improved").length,
-      worsened: rows.filter((row) => row.changeType === "worsened").length,
-      added: rows.filter((row) => row.changeType === "added").length,
-      removed: rows.filter((row) => row.changeType === "removed").length,
-      inventoryAnomaly: rows.filter((row) => row.inventoryAnomaly).length,
-      inventoryUncertain: rows.filter((row) => row.inventorySeverity === "uncertain").length,
-      comparableRows: comparableInventoryRows.length,
-      excludedCurrentRows: excludedCurrentRows.length,
-    },
-    inventorySummary: {
-      openingOnHandQty: round(comparableInventoryRows.reduce((sum, row) => sum + numberOrZero(row.openingOnHandQty), 0)),
-      closingOnHandQty: comparableClosingOnHandQty,
-      currentOnHandQty,
-      excludedCurrentOnHandQty,
-      outboundQty: round(comparableInventoryRows.reduce((sum, row) => sum + numberOrZero(row.outboundQty), 0)),
-      expectedClosingQty: round(comparableInventoryRows.reduce((sum, row) => sum + numberOrZero(row.expectedClosingQty), 0)),
-      varianceQty: round(comparableInventoryRows.reduce((sum, row) => sum + numberOrZero(row.inventoryVarianceQty), 0)),
-      matchedOrderRows: outbound.matchedOrderRows,
-      unmatchedOrderRows: outbound.unmatchedOrderRows,
-      unmatchedOutboundQty: round(outbound.unmatchedOutboundQty),
-      orderCoverageComplete: Boolean(coverages.length) && coverages.every((item) => item.complete),
-      orderSyncInProgress,
-      ordersSyncedAt,
-    },
-    rows,
-  };
+    const rows = Array.from(new Set([...previousByKey.keys(), ...currentByKey.keys()])).map((key) => {
+      const previous = previousByKey.get(key) || null;
+      const current = currentByKey.get(key) || null;
+      const identity = current || previous || {};
+      const change = statusChange(previous, current);
+      const coverage = getCoverage(identity);
+      const reconciliation = inventoryComparison({
+        previous,
+        current,
+        outboundQty: totals.quantityByRow.get(key) || 0,
+        coverage,
+        snapshotCoverageComplete,
+        varianceThresholdQty,
+        varianceThresholdRate,
+      });
+      return {
+        id: key,
+        sku: identity.sku || "",
+        countrySku: identity.countrySku || "",
+        productName: identity.productName || identity.sku || "",
+        brand: identity.brand || "",
+        category: identity.category || "",
+        country: identity.country || "",
+        warehouseId: identity.warehouseId || "",
+        warehouseName: identity.warehouseName || identity.warehouseId || "未分仓",
+        previousStatus: previous?.status || "无记录",
+        currentStatus: current?.status || "无记录",
+        previousMovementClass: movementClass(previous?.status),
+        currentMovementClass: movementClass(current?.status),
+        previousAvailableQty: previous ? round(previous.availableQty) : null,
+        currentAvailableQty: current ? round(current.availableQty) : null,
+        previousSales30: previous ? round(previous.sales30) : null,
+        currentSales30: current ? round(current.sales30) : null,
+        previousDaysCover: previous?.daysCover ?? null,
+        currentDaysCover: current?.daysCover ?? null,
+        previousSnapshotDate: previousSnapshot?.date || "",
+        currentSnapshotDate: currentSnapshot?.date || "",
+        ...change,
+        ...reconciliation,
+        orderCoverage: coverage,
+      };
+    }).sort((a, b) => {
+      const severity = { danger: 0, warning: 1, uncertain: 2, normal: 3, unavailable: 4 };
+      const changeRank = { worsened: 0, changed: 1, improved: 2, added: 3, removed: 4, unchanged: 5 };
+      return (severity[a.inventorySeverity] ?? 9) - (severity[b.inventorySeverity] ?? 9)
+        || (changeRank[a.changeType] ?? 9) - (changeRank[b.changeType] ?? 9)
+        || a.warehouseName.localeCompare(b.warehouseName, "zh-CN")
+        || a.sku.localeCompare(b.sku);
+    });
+
+    const currentClassCounts = currentRows.reduce((acc, row) => {
+      const key = movementClass(row.status);
+      acc[key] = (acc[key] || 0) + 1;
+      return acc;
+    }, {});
+    const comparableInventoryRows = rows.filter((row) => row.inventoryVarianceQty !== null);
+    const coverages = Array.from(coverageCache.values());
+    const currentOnHandQty = round(currentRows.reduce((sum, row) => sum + numberOrZero(row.availableQty) + numberOrZero(row.lockedQty), 0));
+    const comparableClosingOnHandQty = round(comparableInventoryRows.reduce((sum, row) => sum + numberOrZero(row.closingOnHandQty), 0));
+    const excludedCurrentRows = rows.filter((row) => row.changeType === "added");
+    const excludedCurrentOnHandQty = round(Math.max(0, currentOnHandQty - comparableClosingOnHandQty));
+    return {
+      ok: true,
+      ranges,
+      filters: { warehouseId, sku },
+      thresholds: { quantity: varianceThresholdQty, rate: varianceThresholdRate },
+      currentSnapshot: snapshotDigest(currentSnapshot, ranges.current.to),
+      previousSnapshot: snapshotDigest(previousSnapshot, ranges.previous.to),
+      dataCompleteness: {
+        status: snapshotCoverageComplete ? "ready" : currentSnapshot && previousSnapshot ? "partial" : "missing",
+        currentSnapshot: currentSnapshot ? (currentSnapshotComplete ? "ready" : "partial") : "missing",
+        previousSnapshot: previousSnapshot ? (previousSnapshotComplete ? "ready" : "partial") : "missing",
+      },
+      comparisonAvailable: Boolean(currentSnapshot),
+      baselineAvailable: Boolean(previousSnapshot),
+      summary: {
+        currentSku: currentRows.length,
+        previousSku: previousRows.length,
+        normal: currentClassCounts["正常"] || 0,
+        slow: currentClassCounts["慢销"] || 0,
+        stagnant: currentClassCounts["滞销"] || 0,
+        supplyRisk: currentClassCounts["供货风险"] || 0,
+        noData: currentClassCounts["无数据"] || 0,
+        changed: rows.filter((row) => row.statusChanged).length,
+        unchanged: rows.filter((row) => row.changeType === "unchanged").length,
+        improved: rows.filter((row) => row.changeType === "improved").length,
+        worsened: rows.filter((row) => row.changeType === "worsened").length,
+        added: rows.filter((row) => row.changeType === "added").length,
+        removed: rows.filter((row) => row.changeType === "removed").length,
+        inventoryAnomaly: rows.filter((row) => row.inventoryAnomaly).length,
+        inventoryUncertain: rows.filter((row) => row.inventorySeverity === "uncertain").length,
+        comparableRows: comparableInventoryRows.length,
+        excludedCurrentRows: excludedCurrentRows.length,
+      },
+      inventorySummary: {
+        openingOnHandQty: round(comparableInventoryRows.reduce((sum, row) => sum + numberOrZero(row.openingOnHandQty), 0)),
+        closingOnHandQty: comparableClosingOnHandQty,
+        currentOnHandQty,
+        excludedCurrentOnHandQty,
+        outboundQty: round(comparableInventoryRows.reduce((sum, row) => sum + numberOrZero(row.outboundQty), 0)),
+        expectedClosingQty: round(comparableInventoryRows.reduce((sum, row) => sum + numberOrZero(row.expectedClosingQty), 0)),
+        varianceQty: round(comparableInventoryRows.reduce((sum, row) => sum + numberOrZero(row.inventoryVarianceQty), 0)),
+        matchedOrderRows: totals.matchedOrderRows,
+        unmatchedOrderRows: totals.unmatchedOrderRows,
+        unmatchedOutboundQty: round(totals.unmatchedOutboundQty),
+        orderCoverageComplete: Boolean(coverages.length) && coverages.every((item) => item.complete),
+        orderSyncInProgress,
+        ordersSyncedAt,
+      },
+      rows,
+    };
+  }
+  return { add: outbound?.add ?? (() => {}), finish };
 }

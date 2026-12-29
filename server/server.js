@@ -5500,7 +5500,7 @@ function movementComparisonPayload(params = {}, auth = directAuth) {
     };
     function* batches() {
       for (const batch of inventoryLedgerStore.comparisonBatches({
-        warehouseIds: scopes.warehouseIds, from: ranges.previous.from, to: ranges.current.to,
+        warehouseId, warehouseIds: scopes.warehouseIds, from: ranges.previous.from, to: ranges.current.to,
       })) {
         yield batch;
         check();

@@ -1,20 +1,26 @@
 import { parentPort, workerData } from "node:worker_threads";
-import { buildMovementDiagnostics, buildMovementPayload, movementCalendar } from "./movement-analytics.js";
+import { createMovementDiagnosticsAccumulator, createMovementPayloadAccumulator, movementCalendar } from "./movement-analytics.js";
 
 const { products, warehouse, orders, connections, options } = workerData;
+const risk = createMovementPayloadAccumulator(products, warehouse, orders, options);
+const diagnostic = createMovementDiagnosticsAccumulator(products, warehouse, orders, connections, options);
+const calendar = options.todayKey ? movementCalendar(options.todayKey, options.timezone) : null;
 parentPort.on("message", (batch) => {
-  if (batch) {
-    for (const row of batch) orders.orders.push(row);
+  if (batch !== null) {
+    // Allow one batch of read-ahead. Both consumers see the same business day
+    // and input order, and neither retains the batch after this callback.
     parentPort.postMessage("next");
+    for (const row of batch) {
+      const day = calendar?.dayOf(row.shippedAt || row.createdAt);
+      risk.add(row, day);
+      diagnostic.add(row, day);
+    }
     return;
   }
-  // Classification and diagnostics consume the same order array in the same order.
-  if (options.todayKey) {
-    const calendar = movementCalendar(options.todayKey, options.timezone);
-    options.orderDays = orders.orders.map(row => calendar.dayOf(row.shippedAt || row.createdAt));
-  }
-  const payload = buildMovementPayload(products, warehouse, orders, options);
-  const diagnostics = buildMovementDiagnostics(products, warehouse, orders, connections, options);
-  parentPort.postMessage({ payload, diagnostics, reviewGroups: options.reviewGroups && Array.from(options.reviewGroups.values()) });
+  parentPort.postMessage({
+    payload: risk.finish(),
+    diagnostics: diagnostic.finish(),
+    reviewGroups: options.reviewGroups && Array.from(options.reviewGroups.values()),
+  });
   parentPort.close();
 });

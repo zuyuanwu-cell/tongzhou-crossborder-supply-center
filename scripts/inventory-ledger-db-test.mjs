@@ -58,6 +58,15 @@ try {
     shippedAt: `2026-10-${String(index % 28 + 1).padStart(2, "0")} 10:00:00`,
   }));
   store.upsertOrders(bulkOrders, { persist: false });
+  const readComparison = (warehouseIds, warehouseId) => [...store.comparisonBatches({
+    warehouseIds, warehouseId, from: "2026-10-01", to: "2026-10-28",
+  })].flat().map(value => JSON.parse(value));
+  const selected = readComparison([], "WH-3");
+  assert.equal(selected.length, 2500);
+  assert.ok(selected.every(row => row.warehouseId === "WH-3"));
+  assert.deepEqual(readComparison(["WH-3", "WH-7"], "WH-3"), selected);
+  assert.deepEqual(readComparison(["WH-7"], "WH-3"), []);
+  assert.deepEqual(readComparison(["WH-3"], ""), selected);
   const queryStartedAt = performance.now();
   const indexedRows = store.listOrders({ warehouseId: "WH-3", sku: "SKU-3", from: "2026-10-01", to: "2026-10-28" });
   const queryDurationMs = performance.now() - queryStartedAt;
