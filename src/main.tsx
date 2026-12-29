@@ -1353,7 +1353,9 @@ function App() {
     // heavyweight order and stockup queries to delay small operational pages
     // such as after-sales.
     if (!authReady || !currentUser.id || currentUser.role === "guest") return;
-    loadVisibleViewData();
+    // The permission-keyed MovementBoard already loads its first page on mount.
+    // Explicit refreshes, completed syncs and the periodic refresh still use the shell.
+    if (hashForView(activeView) !== "#movement") loadVisibleViewData();
   }, [authReady, activeView, permissionSignature, dailyTabActive]);
 
   React.useEffect(() => {
@@ -4818,7 +4820,7 @@ function MovementBoard({
   onCreateStockupDraft: (item: MovementPayload["items"][number], snapshotAt: string) => void;
 }) {
   const [country, setCountry] = React.useState("全部");
-  const [warehouse, setWarehouse] = React.useState("全部");
+  const [warehouse, setWarehouse] = React.useState(initialWarehouse || "全部");
   const [status, setStatus] = React.useState("全部");
   const [keywordInput, setKeywordInput] = React.useState("");
   const [keyword, setKeyword] = React.useState("");
