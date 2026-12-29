@@ -33,10 +33,20 @@ const forms = [
   },
 ];
 const aliases: Record<string, string> = {
-  "#movement": "缺货 滞销 库存预警 断货",
+  "#movement": "缺货 滞销 库存预警 断货 安全库存 库存风险",
+  "#shop-center": "店铺关联 店铺绑定 新店 店铺改名 紫鸟 妙手 店铺匹配",
+  "#stockup": "申请备货 新建备货单 补货",
+  "#stockup-recommendations": "补货建议 补货计划",
+  "#collectors": "采集异常 采集节点 补采",
+  "#users?tab=roles": "角色管理 角色权限",
+  "#users?tab=org": "项目组 部门 负责人",
+  "#users?tab=inspect": "查权限 权限管理",
+  "#api-access": "MCP API AI连接 密钥",
+  "#performance": "经营分析 货盘经营贡献",
+  "#performance?tab=quality": "数据校验 数据核对",
   "#inventory": "同步",
   "#movement-analysis": "动销分析 销量走势",
-  "#domestic-inventory": "收货 调拨 盘点 入库 出库",
+  "#domestic-inventory": "仓库收货 调拨 盘点 入库 出库",
   "#after-sales": "售后 工单 退件",
   "#stockup-logistics": "到仓 签收 物流 收货",
   "#quick-nav": "外链 导航 网址",
@@ -62,15 +72,24 @@ export function destinations(base: Entry[], user: AuthUser) {
       ["directory", "简道云成员"],
     ],
   };
-  return base.flatMap((item) => [
-    item,
-    ...(item.hash === "#after-sales"
-      ? forms.filter((form) => user.permissions.includes(form.permission)).map((form) => ({ ...item, ...form }))
-      : []),
-    ...(tabs[item.hash] || [])
-      .filter(([key]) => key !== "daily" || (user.permissions.includes("performance_revenue") && !base.some(entry=>entry.name==="店铺日报" || entry.hash==="#performance?tab=daily")))
-      .map(([key, name]) => ({ ...item, hash: item.hash + "?tab=" + key, name, old: name })),
-  ]);
+  return unique(
+    base.flatMap((item) => [
+      item,
+      ...(item.hash === "#after-sales"
+        ? forms
+            .filter((form) => user.permissions.includes(form.permission))
+            .map((form) => ({ ...item, ...form }))
+        : []),
+      ...(tabs[item.hash] || [])
+        .filter(
+          ([key]) =>
+            key !== "daily" ||
+            (user.permissions.includes("performance_revenue") &&
+              !base.some((entry) => entry.name === "店铺日报" || entry.hash === "#performance?tab=daily")),
+        )
+        .map(([key, name]) => ({ ...item, hash: item.hash + "?tab=" + key, name, old: name })),
+    ]),
+  );
 }
 export function useRouteTab<T extends string>(path: string, allowed: T[], set: Dispatch<SetStateAction<T>>) {
   const list = allowed.join("|");
@@ -120,7 +139,8 @@ function usePrefs({ user, items }: Props) {
     window.addEventListener("tz-prefs", update);
     return () => window.removeEventListener("tz-prefs", update);
   }, []);
-  const entries = (key: string) => read(user, key).flatMap((h) => items.filter((i) => i.hash === h));
+  const entries = (key: string) =>
+    [...new Set(read(user, key))].flatMap((h) => items.filter((i) => i.hash === h));
   const stars = entries("stars"),
     recent = entries("recent");
   function pin(i: Entry) {
@@ -134,7 +154,7 @@ function usePrefs({ user, items }: Props) {
           save(
             user,
             "stars",
-            (marked ? stars.filter((x) => x !== i) : [i, ...stars]).map((x) => x.hash),
+            marked ? read(user, "stars").filter((h) => h !== i.hash) : [i.hash, ...read(user, "stars")],
           )
         }
       >
@@ -144,6 +164,25 @@ function usePrefs({ user, items }: Props) {
   }
   return { stars, recent, pin };
 }
+function unique(items: Entry[]) {
+  return Array.from(new Map(items.map((i) => [i.hash, i])).values());
+}
+function normalize(value: string) {
+  return value.normalize("NFKC").toLowerCase().trim();
+}
+function matchScore(i: Entry, needle: string, translate: (s: string) => string) {
+  const names = [i.name, translate(i.name)].map(normalize);
+  const terms = [...names, normalize(i.old), normalize(aliases[i.hash] || "")];
+  const group = normalize(i.group + " " + translate(i.group));
+  const tokens = needle.split(/\s+/);
+  if (names.includes(needle)) return 0;
+  if (names.some((n) => n.includes(needle))) return 1;
+  if (tokens.every((token) => names.some((n) => n.includes(token)))) return 2;
+  if (tokens.every((token) => terms.some((term) => term.includes(token)))) return 3;
+  return tokens.every((token) => group.includes(token) || terms.some((term) => term.includes(token)))
+    ? 4
+    : Infinity;
+}
 export function MenuFinder({ items, user, onPick }: Props & { onPick: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null),
     field = useRef<HTMLInputElement>(null);
@@ -151,7 +190,9 @@ export function MenuFinder({ items, user, onPick }: Props & { onPick: () => void
     [index, select] = useState(0);
   const { stars, recent, pin } = usePrefs({ items, user });
   const [shown, setShown] = useState(false);
+  const [all, setAll] = useState(false);
   function open() {
+    setAll(false);
     query("");
     select(0);
     setShown(true);
@@ -163,7 +204,11 @@ export function MenuFinder({ items, user, onPick }: Props & { onPick: () => void
   }, [shown]);
   useEffect(() => {
     function key(e: KeyboardEvent) {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && !document.querySelector("dialog[open]")) {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        e.key.toLowerCase() === "k" &&
+        !document.querySelector("dialog[open]")
+      ) {
         e.preventDefault();
         open();
       }
@@ -172,24 +217,19 @@ export function MenuFinder({ items, user, onPick }: Props & { onPick: () => void
     return () => window.removeEventListener("keydown", key);
   }, []);
   const { t } = useI18n();
-  const needle = q.trim().toLowerCase();
-  const rank = (i: Entry) =>
-    i.name.toLowerCase() === needle
-      ? 0
-      : i.name.toLowerCase().includes(needle)
-        ? 1
-        : (i.old + " " + t(i.name) + " " + t(i.group) + " " + (aliases[i.hash] || ""))
-              .toLowerCase()
-              .includes(needle)
-          ? 2
-          : i.group.includes(needle)
-            ? 3
-            : 4;
-  const results = !shown
-    ? []
-    : Array.from(new Set([...stars, ...recent, ...items]))
-        .filter((i) => !needle || rank(i) < 4)
-        .sort((a, b) => (needle ? rank(a) - rank(b) : 0));
+  const needle = normalize(q);
+  const candidates = shown
+    ? unique([...stars, ...recent, ...roleLinks({ items, user }).preferred, ...items])
+    : [];
+  const results = needle
+    ? candidates
+        .map((i) => ({ i, score: matchScore(i, needle, t) }))
+        .filter((x) => Number.isFinite(x.score))
+        .sort((a, b) => a.score - b.score)
+        .map((x) => x.i)
+    : all
+      ? candidates
+      : candidates.slice(0, 8);
   function go(i: Entry) {
     dialog.current?.close();
     onPick();
@@ -198,7 +238,7 @@ export function MenuFinder({ items, user, onPick }: Props & { onPick: () => void
   }
   useEffect(() => {
     dialog.current?.querySelector(".chosen")?.scrollIntoView({ block: "nearest" });
-  }, [index, q]);
+  }, [index, q, all]);
   return (
     <>
       <button className="lp-trigger" onClick={open} aria-label="搜索功能">
@@ -238,6 +278,20 @@ export function MenuFinder({ items, user, onPick }: Props & { onPick: () => void
             />
             <button onClick={() => dialog.current?.close()}>关闭</button>
           </div>
+          <div className="lp-result-title">
+            <span>{needle ? `匹配 ${results.length} 项` : all ? "全部功能" : "常用与最近访问"}</span>
+            {!needle && candidates.length > 8 && (
+              <button
+                onClick={() => {
+                  setAll(!all);
+                  select(0);
+                  field.current?.focus();
+                }}
+              >
+                {all ? "返回常用" : `全部功能（${candidates.length}）`}
+              </button>
+            )}
+          </div>
           <div className="lp-list">
             {results.map((i, j) => (
               <div key={i.hash} className={j === index ? "chosen" : ""}>
@@ -260,12 +314,21 @@ export function MenuFinder({ items, user, onPick }: Props & { onPick: () => void
 const daily = "#performance?tab=daily",
   partner = "#users?tab=partners";
 const profiles: Record<string, string[]> = {
-  运营: [daily, "#order-analysis", "#movement", "#after-sales", "#products", "#performance?tab=quality"],
+  运营: [
+    daily,
+    "#order-analysis",
+    "#shop-center",
+    "#movement",
+    "#after-sales",
+    "#products",
+    "#performance?tab=quality",
+  ],
   仓库: ["#stockup-logistics", "#domestic-inventory", "#after-sales", "#stockup", "#products"],
   分销: ["#products", "#assets", "#qualifications", "#warehouse-info", "#qualification-coverage"],
   管理: ["#dashboard", partner, "#users?tab=risks", "#users?tab=projects", "#users", "#action-log"],
   项目经营: [
     "#performance",
+    "#shop-center",
     "#performance?tab=shops",
     daily,
     "#review-center",
@@ -278,6 +341,15 @@ const profiles: Record<string, string[]> = {
   商品: ["#product-launch", "#products", "#qualifications", "#qualification-coverage", "#assets"],
 };
 type Task = { label: string; hash: string; count: string };
+function taskLink(t: Task) {
+  return (
+    <a className="lp-task" key={t.label} href={t.hash}>
+      {t.label}
+      <b>{t.count}</b>
+      <ChevronRight size={15} />
+    </a>
+  );
+}
 function Tasks({ items, user }: Props) {
   useEffect(() => {
     const go = () => {
@@ -365,13 +437,15 @@ function Tasks({ items, user }: Props) {
       {busy ? (
         <p>正在读取可见范围内的事项…</p>
       ) : tasks.length ? (
-        tasks.map((t) => (
-          <a className="lp-task" key={t.label} href={t.hash}>
-            {t.label}
-            <b>{t.count}</b>
-            <ChevronRight size={15} />
-          </a>
-        ))
+        <>
+          {tasks.filter((t) => t.count !== "0").map(taskLink)}
+          {tasks.some((t) => t.count === "0") && (
+            <details>
+              <summary>{tasks.every((t) => t.count === "0") ? "暂无待处理事项" : "查看无待办的事项"}</summary>
+              {tasks.filter((t) => t.count === "0").map(taskLink)}
+            </details>
+          )}
+        </>
       ) : (
         <p>当前账号没有已接入的跟进事项。</p>
       )}
@@ -379,11 +453,14 @@ function Tasks({ items, user }: Props) {
     </section>
   );
 }
-export function Launchpad({ user, items, searchProduct }: Props & { searchProduct: (s: string) => void }) {
-  const { stars, recent, pin } = usePrefs({ items, user });
-  const defaultView = { warehouse: "仓库", distributor: "分销", direct: "运营", admin: "管理", guest: "运营" }[
-    user.role
-  ];
+function roleLinks({ items, user }: Props) {
+  const defaultView = {
+    warehouse: "仓库",
+    distributor: "分销",
+    direct: "运营",
+    admin: "管理",
+    guest: "运营",
+  }[user.role];
   const has = (hash: string) => items.some((i) => i.hash === hash);
   const modes = [
     defaultView,
@@ -395,7 +472,18 @@ export function Launchpad({ user, items, searchProduct }: Props & { searchProduc
   const mode = modes.find((k) => k === preferredMode) || defaultView;
   const actions = items.filter((i) => forms.some((form) => form.hash === i.hash));
   const preferred = profiles[mode].flatMap((h) => items.filter((i) => i.hash === h));
-  const shortcuts = (preferred.length ? preferred : items.filter((i) => i.hash !== "#home")).slice(0, 6);
+  return { has, modes, mode, actions, preferred };
+}
+export function Launchpad({ user, items, searchProduct }: Props & { searchProduct: (s: string) => void }) {
+  const { stars, recent, pin } = usePrefs({ items, user });
+  const { has, modes, mode, actions, preferred } = roleLinks({ user, items });
+  const links = unique([
+    ...stars,
+    ...(preferred.length ? preferred : items.filter((i) => i.hash !== "#home").slice(0, 6)),
+  ]).filter((i) => !actions.includes(i) && i.hash !== "#home");
+  const [expanded, expand] = useState(false);
+  const shortcuts = expanded ? links : links.slice(0, 6);
+  const history = recent.filter((i) => !actions.includes(i) && !shortcuts.includes(i));
   const [sku, input] = useState("");
   const grid = (links: Entry[]) => (
     <div className="lp-grid">
@@ -422,13 +510,6 @@ export function Launchpad({ user, items, searchProduct }: Props & { searchProduc
             <span>你好，</span>
             {user.displayName || user.username || user.roleLabel}
           </h2>
-          <div className="lp-modes">
-            {modes.map((m) => (
-              <button key={m} aria-pressed={mode === m} onClick={() => save(user, "view", [m])}>
-                {m}
-              </button>
-            ))}
-          </div>
         </div>
         <label>
           <Home size={15} /> 登录首页
@@ -447,7 +528,26 @@ export function Launchpad({ user, items, searchProduct }: Props & { searchProduc
         <div>
           <section>
             <h3>
-              <span>{mode}</span>常用入口
+              常用功能
+              {modes.length > 1 && (
+                <select
+                  aria-label="角色推荐"
+                  value={mode}
+                  onChange={(e) => {
+                    expand(false);
+                    save(user, "view", [e.target.value]);
+                  }}
+                >
+                  {modes.map((m) => (
+                    <option key={m} value={m}>
+                      {m}推荐
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button onClick={() => document.querySelector<HTMLButtonElement>(".lp-trigger")?.click()}>
+                ＋ 收藏功能
+              </button>
             </h3>
             {actions.length > 0 && (
               <div className="lp-forms">
@@ -478,33 +578,30 @@ export function Launchpad({ user, items, searchProduct }: Props & { searchProduc
               </form>
             )}
             {grid(shortcuts)}
-            {!shortcuts.length && <p>暂无可访问的业务页面，请联系管理员。</p>}
-          </section>
-          <section>
-            <h3>
-              我的收藏
-              <button onClick={() => document.querySelector<HTMLButtonElement>(".lp-trigger")?.click()}>
-                ＋ 添加功能
+            {links.length > 6 && (
+              <button className="lp-expand" aria-expanded={expanded} onClick={() => expand(!expanded)}>
+                {expanded ? "收起" : `查看更多（${links.length - 6}）`}
               </button>
-            </h3>
-            {stars.length ? grid(stars) : <p>点击入口旁的星标，把常用功能固定在这里。</p>}
+            )}
+            {!shortcuts.length && !actions.length && <p>暂无可访问的业务页面，请联系管理员。</p>}
           </section>
         </div>
         <div>
           <Tasks user={user} items={items} />
-          <section>
-            <h3>
-              <Clock3 size={16} />
-              最近访问
-            </h3>
-            {recent.map((i) => (
-              <a className="lp-task" href={i.hash} key={i.hash}>
-                {i.name}
-                <ArrowUpRight size={15} />
-              </a>
-            ))}
-            {!recent.length && <p>访问过的业务页面会显示在这里。</p>}
-          </section>
+          {history.length > 0 && (
+            <section>
+              <h3>
+                <Clock3 size={16} />
+                最近访问
+              </h3>
+              {history.map((i) => (
+                <a className="lp-task" href={i.hash} key={i.hash}>
+                  {i.name}
+                  <ArrowUpRight size={15} />
+                </a>
+              ))}
+            </section>
+          )}
         </div>
       </div>
     </main>

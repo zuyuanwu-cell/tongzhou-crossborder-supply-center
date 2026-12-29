@@ -453,6 +453,14 @@ const dailyOrders: DailyOrder[] = [
   { date: "06-11", country: "印尼", orders: 264, amount: 8010, exceptions: 3 },
 ];
 
+// Presentation only. Always filter by authorization before grouping.
+const secondaryRoutes = new Set([
+  "#qualification-coverage", "#inventory-snapshots", "#inventory", "#warehouse-info",
+  "#container-loading", "#business-chain", "#partner-collaboration",
+  "#ozon-orders", "#miaoshou", "#review-center", "#verification-codes",
+  "#api-access", "#wecom-notifications", "#action-log", "#system-backup",
+]);
+
 const navSections = [
   { id: "workbench", label: "工作台" },
   { id: "catalog", label: "商品与资料" },
@@ -2820,6 +2828,7 @@ function Sidebar({
 }) {
   const { t } = useI18n();
   const items = visibleNavItems(currentUser);
+  const [expandedGroups, setExpandedGroups] = React.useState<string[]>([]);
   const existingDaily = items.find(item=>item.hash==="#performance?tab=daily" || navigationDisplayLabel(item.label)==="店铺日报");
   const dailyAllowed = hasUserPermission(currentUser,"performance_revenue");
   const [dailyOpen,showDaily]=React.useState(false);
@@ -2894,9 +2903,15 @@ function Sidebar({
                 .flatMap(item=>item.hash==="#performance" && dailyAllowed && !existingDaily
                   ? [{...item,hash:"#performance?tab=daily",label:"店铺日报",icon:Store},item] : [item]);
               if (!sectionItems.length) return null;
-              const sectionCollapsed = collapsedSections.has(section.id);
+              const extra = sectionItems.filter(item => secondaryRoutes.has(item.hash) && item.label !== activeView);
+              const fold = !collapsed && sectionItems.length > 4 && extra.length > 0 && sectionItems.length - extra.length >= 3;
+              const expanded = expandedGroups.includes(section.id);
+              const shownItems = fold && !expanded ? sectionItems.filter(item => !extra.includes(item)) : sectionItems;
+              const standalone = section.id === "workbench" && sectionItems.length === 1;
+              const sectionCollapsed = !standalone && collapsedSections.has(section.id);
               return (
                 <section className="sidebar-nav-section" key={section.id}>
+                  {!standalone && (
                   <button
                     className="nav-section-toggle"
                     type="button"
@@ -2909,8 +2924,9 @@ function Sidebar({
                       <ChevronDown size={13} className={sectionCollapsed ? "section-collapsed" : ""} />
                     </span>
                   </button>
+                  )}
                   <div className={`sidebar-nav-items ${sectionCollapsed ? "is-collapsed" : ""}`}>
-                    {sectionItems.map((item) => {
+                    {shownItems.map((item) => {
                       const Icon = item.icon;
                       const daily = item.hash==="#performance?tab=daily";
                       const active = daily || item===existingDaily ? (activeView==="经营贡献" && dailyOpen) || (!daily && activeView===item.label) :
@@ -2937,6 +2953,16 @@ function Sidebar({
                         </button>
                       );
                     })}
+                    {fold && (
+                      <button type="button" className="lp-more" aria-expanded={expanded}
+                        aria-label={t(section.label) + (expanded ? t("收起更多") : t("查看更多"))}
+                        title={extra.map(item => t(navigationDisplayLabel(item.label))).join(" · ")}
+                        onClick={() => setExpandedGroups(groups => expanded
+                          ? groups.filter(id => id !== section.id) : [...groups, section.id])}>
+                        <ChevronDown size={15} />
+                        <span>{expanded ? t("收起更多") : t("更多") + " · " + extra.length}</span>
+                      </button>
+                    )}
                   </div>
                 </section>
               );
