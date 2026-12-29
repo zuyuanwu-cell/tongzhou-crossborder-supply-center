@@ -68,7 +68,8 @@ export function corsHeaders(origin = "") {
   return {
     "Access-Control-Allow-Origin": String(origin || configuredCorsOrigin()),
     "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type,Authorization,Idempotency-Key,X-Backup-Upload-Token,X-Backup-Download-Ticket,X-Hermes-Timestamp,X-Hermes-Nonce,X-Hermes-Body-Sha256,X-Hermes-Signature,Last-Event-ID",
+    "Access-Control-Expose-Headers": "ETag",
+    "Access-Control-Allow-Headers": "If-None-Match,Content-Type,Authorization,Idempotency-Key,X-Backup-Upload-Token,X-Backup-Download-Ticket,X-Hermes-Timestamp,X-Hermes-Nonce,X-Hermes-Body-Sha256,X-Hermes-Signature,Last-Event-ID",
     Vary: "Origin, Accept-Encoding",
   };
 }

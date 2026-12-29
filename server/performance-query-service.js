@@ -196,6 +196,18 @@ export function createPerformanceAnalyticsQueryService({ timeoutMs = 120_000 } =
     return { dispatched: sequence, joined, pending: inFlight.size };
   }
 
+  // Drain admitted reads. New reads cannot join a pre-refresh computation,
+  // even when a directory edit leaves the facts version unchanged.
+  function invalidate() {
+    inFlight.clear();
+    queue = queue.then(async () => {
+      const previous = active;
+      active = null;
+      if (previous) await previous.worker.terminate().catch(() => {});
+    });
+    return queue;
+  }
+
   async function close() {
     generation++;
     inFlight.clear();
@@ -205,5 +217,5 @@ export function createPerformanceAnalyticsQueryService({ timeoutMs = 120_000 } =
     await Promise.all(targets.map((target) => terminate(target, new Error("经营贡献筛选服务已关闭"))));
   }
 
-  return { query, close, stats };
+  return { query, close, stats, invalidate };
 }

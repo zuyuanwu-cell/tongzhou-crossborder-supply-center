@@ -1031,7 +1031,9 @@ let scheduledInventorySnapshotRunning = false;
 let scheduledOpeningSnapshotRunning = false;
 let wecomScheduleRunning = false;
 const activeWarehouseReturnQueries = new Map();
+const bulkSyncTasks = new Set(["warehouse-orders", "miaoshou-performance", "performance-materialization"]);
 const syncScheduler = createSyncScheduler({
+  deferAutomatic: id => bulkSyncTasks.has(id) && performanceAnalyticsQueryService.stats().pending > 0,
   heartbeatMs: syncSchedulerHeartbeatMs,
   laneLimits: { light: 4, jdy: 1, wms: 1, openingSnapshot: 1, miaoshou: 1, compute: 1, publicApi: 1 },
   restoredState: loadJsonCache(syncSchedulerCachePath) || {},
@@ -4292,6 +4294,22 @@ function parseRequestBody(req, maxBytes = Number.POSITIVE_INFINITY) {
 const requestTiming = createRequestTiming({ slowMs: Number(process.env.SLOW_REQUEST_MS || 1000) });
 setPersistBlockReporter((name, ms) => requestTiming.recordBlock(name, ms));
 
+// Validators only identify the exact authorized snapshot, after all route checks.
+// Rebuilding even an identical snapshot deliberately causes a cache miss.
+const viewIds = new WeakMap();
+function sendView(req, res, payload, project = value => value) {
+  const snapshot = payload;
+  if (!snapshot || typeof snapshot !== "object") return sendJson(res, 200, payload);
+  if (!viewIds.has(snapshot)) viewIds.set(snapshot, randomBytes(16).toString("hex"));
+  const key = [viewIds.get(snapshot), req.url, req.headers.authorization, payload.scopeVersion, payload.reportVersion];
+  const tag = 'W/"' + createHash("sha256").update(JSON.stringify(key)).digest("hex") + '"';
+  res.setHeader("Cache-Control", "private, no-store");
+  res.setHeader("ETag", tag);
+  if (req.headers["if-none-match"] !== tag) return sendJson(res, 200, project(payload));
+  res.writeHead(304, corsHeaders(corsAllowedOrigin));
+  res.end();
+}
+
 function sendJson(res, status, payload) {
   // 大响应在线程池里压缩，压缩期间其他请求照常处理；同一个响应只发一次。
   if (res.sendJsonPending || res.headersSent) {
@@ -7167,7 +7185,7 @@ async function warmPerformanceAnalyticsMaterialization({ throwOnError = false } 
     const miaoshouShopState = miaoshouAutomation.publicPayload({ taskLimit: 1, eventLimit: 1 });
     const materialization = await performanceMaterialization(exchangeRates, packagingFeeRules, miaoshouShopState, settings, { waitForFresh: true });
     console.log(`[performance] materialized ${numberOrZero(materialization.factCount)} rows in ${materialization.materializationDurationMs}ms (${materialization.dataVersion})`);
-    await buildOrderAnalysisResponse({}, directAuth);
+    // Materialize facts only. Do not enqueue an admin report on the foreground worker.
   } catch (error) {
     console.error("[performance] materialization failed", error);
     if (throwOnError) throw error;
@@ -7179,7 +7197,8 @@ function queuePerformanceAnalyticsRefresh(reason = "data-change") {
   performanceAnalyticsRefreshQueue = performanceAnalyticsRefreshQueue
     .catch(() => {})
     .then(async () => {
-      await performanceAnalyticsQueryService.close();
+      await performanceAnalyticsQueryService.invalidate();
+      clearPerformanceAnalyticsResponseCache();
       await warmPerformanceAnalyticsMaterialization({ throwOnError: true });
     })
     .catch((error) => console.error(`[performance] queued refresh failed (${reason})`, error));
@@ -7476,7 +7495,13 @@ async function buildShopDailyReportResponse(params = {}, auth = directAuth, timi
     showNodeDetails: permissions.collectorView, includeDetails: params.coverageDetails === "1",
     allowRecollect: permissions.view, allowReviewReceipt: permissions.edit && permissions.revenue,
   }));
-  return { ...summary, coverage, scopeVersion: dailyScopeVersion(auth, permissions, prepared), reportVersion, rowsIncluded, rows: rowsIncluded ? rows.map(row => projectShopDailyRow(formatDailyRow(row), permissions)) : [] };
+  const result = { ...summary, coverage, scopeVersion: dailyScopeVersion(auth, permissions, prepared), reportVersion, rowsIncluded, rows: rowsIncluded ? rows.map(row => projectShopDailyRow(formatDailyRow(row), permissions)) : [] };
+  if (!rowsIncluded) {
+    if (!viewIds.has(summary)) viewIds.set(summary, randomBytes(16).toString("hex"));
+    // Collection coverage may change before the sales snapshot is rebuilt.
+    viewIds.set(result, createHash("sha256").update(viewIds.get(summary)).update(JSON.stringify(coverage)).digest("hex"));
+  }
+  return result;
 }
 
 function indexDailyRows(rows, field) {
@@ -8643,6 +8668,10 @@ async function buildOrderAnalysisResponse(params = {}, auth = directAuth) {
   };
   const cacheKey = JSON.stringify({
     dataVersion: materialization.dataVersion,
+    targetDataVersion: materialization.targetDataVersion,
+    stale: !!materialization.stale,
+    syncedAt: cachedOrdersSync.syncedAt,
+    jobUpdatedAt: cachedOrderSyncJobs.updatedAt,
     filters,
     onlyRussia,
     scope,
@@ -15884,7 +15913,7 @@ async function handleRequest(req, res) {
         sendJson(res, 403, { ok: false, message: "当前账号没有动销分析权限。" });
         return;
       }
-      sendJson(res, 200, movementHistoryPayload({
+      sendView(req, res, movementHistoryPayload({
         date: url.searchParams.get("date") || "",
         from: url.searchParams.get("from") || "",
         to: url.searchParams.get("to") || "",
@@ -15902,7 +15931,7 @@ async function handleRequest(req, res) {
         return;
       }
       try {
-        sendJson(res, 200, await movementComparisonPayload({
+        sendView(req, res, await movementComparisonPayload({
           period: url.searchParams.get("period") || "month",
           anchorDate: url.searchParams.get("anchorDate") || "",
           from: url.searchParams.get("from") || "",
@@ -16191,7 +16220,8 @@ async function handleRequest(req, res) {
         status: url.searchParams.get("status"),
       }, auth, res.timing);
       res.timing?.time("serialize", () => {});
-      sendJson(res, 200, payload);
+      if (payload.rowsIncluded === false) sendView(req, res, payload);
+      else sendJson(res, 200, payload);
       return;
     }
 
@@ -17042,7 +17072,7 @@ async function handleRequest(req, res) {
         return;
       }
       res.setHeader("Cache-Control", "no-store");
-      sendJson(res, 200, await buildPerformanceAnalyticsResponse({
+      sendView(req, res, await buildPerformanceAnalyticsResponse({
         dateFrom: url.searchParams.get("dateFrom") || "",
         dateTo: url.searchParams.get("dateTo") || "",
         country: url.searchParams.get("country") || "",
@@ -17949,7 +17979,7 @@ async function handleRequest(req, res) {
         sendJson(res, 403, { ok: false, message: "当前账号没有订单分析权限。" });
         return;
       }
-      sendJson(res, 200, await buildOrderAnalysisResponse({
+      sendView(req, res, await buildOrderAnalysisResponse({
         dateFrom: url.searchParams.get("dateFrom") || "",
         dateTo: url.searchParams.get("dateTo") || "",
         country: url.searchParams.get("country") || "",
@@ -17960,7 +17990,9 @@ async function handleRequest(req, res) {
         providerId: url.searchParams.get("providerId") || "",
         keyword: url.searchParams.get("keyword") || "",
         scope: url.searchParams.get("scope") || "russia",
-      }, auth));
+      }, auth), url.searchParams.get("view") === "analysis"
+        ? ({ recentOrders, shopDirectory, ...analysis }) => analysis
+        : undefined);
       return;
     }
 
@@ -18575,7 +18607,8 @@ async function handleRequest(req, res) {
         sendJson(res, 200, { ok: true, snapshotId: payload.snapshotId, ...details });
         return;
       }
-      sendJson(res, 200, query.mode === "page" ? movementPage(payload, query) : payload);
+      if (query.mode === "page") sendView(req, res, payload, value => movementPage(value, query));
+      else sendJson(res, 200, payload);
       return;
     }
 

@@ -177,6 +177,30 @@ try {
     }
   }
   const route = "/api/order-analysis" + range + "&scope=all";
+  async function validate(token, path, tag, status) {
+    const response = await fetch(baseUrl + path, {
+      headers: { Authorization: "Bearer " + token, ...(tag ? { "If-None-Match": tag } : {}) },
+    });
+    assert.equal(response.status, status, path);
+    const body = await response.text();
+    if (status === 304) {
+      assert.equal(body, "");
+      assert.equal(response.headers.get("etag"), tag);
+    }
+    if (status === 200) assert.match(response.headers.get("cache-control"), /no-store/);
+    return response.headers.get("etag");
+  }
+  const tag = await validate(north, route, "", 200);
+  assert.ok(tag);
+  const full = await call(north, route);
+  const compact = await call(north, route + "&view=analysis");
+  assert.ok(full.recentOrders && full.shopDirectory);
+  const { recentOrders, shopDirectory, ...expected } = full;
+  assert.deepEqual(compact, expected);
+  await validate(north, route, tag, 304);
+  await validate(north, route + "&keyword=other", tag, 200);
+  await validate(south, route, tag, 200);
+  await validate(limited, route, tag, 403);
   for (const token of [north, south, north]) {
     const data = await call(token, route);
     const i = token === north ? 0 : 1;
@@ -212,6 +236,9 @@ try {
     assert.ok(!(key in movement.items[0]), key);
   const exporter = await account("riskreader", ["movement", "movement_export"], scopes);
   const page = await call(exporter.token, "/api/movement?mode=page");
+  const riskPath = "/api/movement?mode=page";
+  const riskTag = await validate(exporter.token, riskPath, "", 200);
+  await validate(exporter.token, riskPath, riskTag, 304);
   const exportPath = "/api/movement?mode=risks&snapshotId=";
   await call(exporter.token, exportPath + "stale", "GET", undefined, 409);
   const exported = await call(exporter.token, exportPath + encodeURIComponent(page.snapshotId));
@@ -223,6 +250,9 @@ try {
   await call(admin, "/api/users/" + exporter.id + "/permissions", "PATCH", { deny: ["movement_export"] });
   await call(exporter.token, exportPath + encodeURIComponent(page.snapshotId), "GET", undefined, 403);
   await call(exporter.token, "/api/movement?mode=page");
+  await validate(exporter.token, riskPath, riskTag, 200);
+  await call(admin, "/api/users/" + exporter.id + "/permissions", "PATCH", { deny: ["movement_export", "movement"] });
+  await validate(exporter.token, riskPath, riskTag, 403);
   const history = "/api/movement-history";
   const query = "?timezone=Asia%2FShanghai&date=" + date;
   for (const inventory of [false, true]) {

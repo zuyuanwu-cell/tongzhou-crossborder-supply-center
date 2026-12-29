@@ -9,8 +9,20 @@ base = fixture["baseUrl"]
 assert re.fullmatch(r"http://127\.0\.0\.1:\d+", base)
 
 
+def large_order(route):
+    response = route.fetch()
+    if response.status == 304:
+        return route.fulfill(response=response)
+    data = response.json()
+    data["byProduct"] = [dict(key=str(i), sku=f"P{i}", productName=f"样品{i}", quantity=i,
+                              orderCount=1, orderLines=1, shopCount=1, platformCount=1) for i in range(2001)]
+    route.fulfill(response=response, json=data)
+
+
 def sample_risk(route):
     response = route.fetch()
+    if response.status == 304:
+        return route.fulfill(response=response)
     data = response.json()
     # Exercise the full table even when the disposable server has no synced orders.
     data.update(orderSyncedAt="2026-12-28T03:00:00Z", orderDataAvailable=True,
@@ -26,12 +38,14 @@ def sample_risk(route):
 
 with sync_playwright() as pw:
     browser = pw.chromium.launch()
-    page = browser.new_page(viewport={"width": 1440, "height": 930})
+    context = browser.new_context(viewport={"width": 1440, "height": 930})
+    page = context.new_page()
     page.set_default_timeout(9000)
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(base + "/") else r.abort())
     page.route(base + "/api/movement?*", sample_risk)
+    page.route(base + "/api/order-analysis?*", large_order)
     page.add_init_script("if (location.origin === " + json.dumps(base) + " && !localStorage.getItem('tongzhou_auth_token')) localStorage.setItem('tongzhou_auth_token'," + json.dumps(fixture["tokens"]["admin"]) + ")")
     for url in ["movement", "movement-analysis", "order-analysis"]:
         page.set_viewport_size({"width": 1440, "height": 930})
@@ -64,6 +78,18 @@ with sync_playwright() as pw:
             assert not root.locator(".movement-filter-panel input").input_value()
             row.wait_for()
         elif url == "order-analysis":
+            rows = root.locator("article.order-analysis-row")
+            rows.first.wait_for()
+            assert rows.count() == 50
+            root.get_by_label("明细页码").select_option("41")
+            assert rows.count() == 1 and "2001. 样品2000" in rows.first.inner_text()
+            root.get_by_label("明细页码").select_option("1")
+            assert rows.count() == 50
+            page.evaluate("window.dispatchEvent(new Event('beforeprint'))")
+            assert rows.count() == 2001
+            page.evaluate("window.dispatchEvent(new Event('afterprint'))")
+            root.get_by_label("明细页码").wait_for()
+            assert rows.count() == 50
             toggle = root.locator('[aria-controls="order-dimensions"]')
             toggle.click()
             assert root.locator("#order-dimensions select:visible").count() == 5
@@ -81,6 +107,13 @@ with sync_playwright() as pw:
             jump.click()
             assert page.evaluate("document.activeElement.id") == jump.get_attribute("aria-controls")
             assert page.url.endswith("#" + url)
+    # A different tab signs into a role without order access.
+    other = page.context.new_page()
+    other.goto(base)
+    with page.expect_response(lambda r: r.url == base + "/api/me"):
+        other.evaluate("token=>localStorage.setItem('tongzhou_auth_token',token)", fixture["tokens"]["onlyAfter"])
+    page.wait_for_function("!location.hash.startsWith('#order-analysis')")
+    assert page.locator("article.order-analysis-row").count() == 0
     assert not errors, errors
     browser.close()
 print("Analysis navigation, filters, metrics and responsive layouts passed")

@@ -2547,7 +2547,7 @@ export type OrderAnalysisPayload = {
   byPlatform: Array<OrderAmounts & { key: string; orderCount: number; orderLines: number; quantity: number; skuCount: number }>;
   byWarehouse: Array<OrderAmounts & { key: string; orderCount: number; orderLines: number; quantity: number; skuCount: number }>;
   byCountry: Array<OrderAmounts & { key: string; orderCount: number; orderLines: number; quantity: number; skuCount: number }>;
-  recentOrders: Array<{
+  recentOrders?: Array<{
     orderId: string;
     orderNo: string;
     externalOrderNo: string;
@@ -4408,7 +4408,18 @@ function authCacheKey() {
   return localStorage.getItem(AUTH_TOKEN_KEY) || "guest";
 }
 
+export function watchReportSession(refresh: () => void) {
+  function changed(event: StorageEvent) {
+    if (event.key !== null && event.key !== AUTH_TOKEN_KEY) return;
+    resetSessionCaches();
+    refresh();
+  }
+  window.addEventListener("storage", changed);
+  return () => window.removeEventListener("storage", changed);
+}
+
 function resetSessionCaches() {
+  clearReportViews();
   currentUserCache = null;
   productCaches.clear();
 }
@@ -4418,23 +4429,69 @@ function authHeaders(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-export async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+// Private tab memory only. Never return a cached object without a fresh 304.
+type ViewEntry = { tag: string; value: unknown; size: number };
+const views = new Map<string, ViewEntry>();
+let viewSession = "";
+let viewEpoch = 0;
+export function clearReportViews() {
+  views.clear();
+  viewSession = "";
+  viewEpoch++;
+}
+
+function rememberView(path: string, entry: ViewEntry) {
+  views.delete(path);
+  views.set(path, entry);
+  let size = Array.from(views.values()).reduce((sum, item) => sum + item.size, 0);
+  for (const [key, item] of views) {
+    if (views.size <= 10 && size <= 8 * 1024 * 1024) break;
+    views.delete(key);
+    size -= item.size;
+  }
+}
+
+export async function requestJson<T>(path: string, init?: RequestInit, view = false): Promise<T> {
   const headers: Record<string, string> = {
     ...(init?.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
     ...authHeaders(),
     ...((init?.headers as Record<string, string> | undefined) || {}),
   };
 
+  const session = headers.Authorization || "";
+  if (session !== viewSession) {
+    clearReportViews();
+    viewSession = session;
+  }
+  const epoch = viewEpoch;
+  const cached = view && session ? views.get(path) : undefined;
+  if (cached) headers["If-None-Match"] = cached.tag;
+  function checkSession() {
+    init?.signal?.throwIfAborted();
+    if (path === "/api/me" && session !== (authHeaders().Authorization || "")) {
+      throw new DOMException("会话已切换", "AbortError");
+    }
+    if (view && (epoch !== viewEpoch || session !== (authHeaders().Authorization || ""))) {
+      throw new DOMException("会话已切换", "AbortError");
+    }
+  }
   let response: Response;
   try {
     response = await fetch(`${API_BASE}${path}`, {
       ...init,
+      ...(view ? { cache: "no-store" as const } : {}),
       headers,
     });
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") throw error;
     throw new Error("暂时无法连接数据服务，请检查网络后重试。页面会保留上一次成功数据。");
   }
+  checkSession();
+  if (cached && response.status === 304 && response.headers.get("ETag") === cached.tag) {
+    rememberView(path, cached);
+    return cached.value as T;
+  }
+  if (response.status === 401 || response.status === 403) views.clear();
   const text = await response.text();
   let payload: any = {};
   try {
@@ -4450,6 +4507,9 @@ export async function requestJson<T>(path: string, init?: RequestInit): Promise<
     }
     throw Object.assign(new Error(payload.message || "请求失败"), { code: payload.code, status: response.status });
   }
+  checkSession();
+  const tag = response.headers.get("ETag");
+  if (view && session && tag) rememberView(path, { tag, value: payload, size: text.length * 2 });
   return payload as T;
 }
 
@@ -5357,7 +5417,7 @@ export async function fetchReview(snapshotId: string, input: MovementQuery, sign
 }
 
 export function fetchMovement(input: MovementQuery, signal: AbortSignal) {
-  return requestJson<MovementPayload>(`/api/movement?${new URLSearchParams({ ...input, mode: "page" })}`, { signal });
+  return requestJson<MovementPayload>(`/api/movement?${new URLSearchParams({ ...input, mode: "page" })}`, { signal }, true);
 }
 
 export function fetchRiskExport(input: MovementQuery, snapshotId: string, signal: AbortSignal) {
@@ -5370,7 +5430,7 @@ export function fetchMovementDiagnostics(snapshotId: string, signal: AbortSignal
   return requestJson<{ warehouseDiagnostics: MovementWarehouseDiagnostic[] }>(`/api/movement?${query}`, { signal });
 }
 
-export function fetchMovementHistory(input: { date?: string; from?: string; to?: string; warehouseId?: string; sku?: string; timezone?: string } = {}) {
+export function fetchMovementHistory(input: { date?: string; from?: string; to?: string; warehouseId?: string; sku?: string; timezone?: string } = {}, signal?: AbortSignal) {
   const params = new URLSearchParams();
   if (input.date) params.set("date", input.date);
   if (input.from) params.set("from", input.from);
@@ -5379,7 +5439,7 @@ export function fetchMovementHistory(input: { date?: string; from?: string; to?:
   if (input.sku) params.set("sku", input.sku);
   if (input.timezone) params.set("timezone", input.timezone);
   const query = params.toString() ? `?${params.toString()}` : "";
-  return requestJson<MovementHistoryPayload>(`/api/movement-history${query}`);
+  return requestJson<MovementHistoryPayload>(`/api/movement-history${query}`, { signal }, true);
 }
 
 export function fetchMovementComparison(input: {
@@ -5392,7 +5452,7 @@ export function fetchMovementComparison(input: {
   warehouseId?: string;
   sku?: string;
   timezone?: string;
-} = {}) {
+} = {}, signal?: AbortSignal) {
   const params = new URLSearchParams();
   if (input.period) params.set("period", input.period);
   if (input.anchorDate) params.set("anchorDate", input.anchorDate);
@@ -5404,7 +5464,7 @@ export function fetchMovementComparison(input: {
   if (input.sku) params.set("sku", input.sku);
   if (input.timezone) params.set("timezone", input.timezone);
   const query = params.toString() ? `?${params.toString()}` : "";
-  return requestJson<MovementComparisonPayload>(`/api/movement-history/compare${query}`);
+  return requestJson<MovementComparisonPayload>(`/api/movement-history/compare${query}`, { signal }, true);
 }
 
 export function fetchInventoryDailyLedger(input: { from?: string; to?: string; warehouseId?: string; sku?: string; timezone?: string } = {}, signal?: AbortSignal) {
@@ -5523,8 +5583,9 @@ export function fetchOrderAnalysis(input: { dateFrom?: string; dateTo?: string; 
   if (input.projectGroup) params.set("projectGroup", input.projectGroup);
   if (input.keyword) params.set("keyword", input.keyword);
   if (input.scope) params.set("scope", input.scope);
+  params.set("view", "analysis");
   const query = params.toString() ? `?${params.toString()}` : "";
-  return requestJson<OrderAnalysisPayload>(`/api/order-analysis${query}`, { signal });
+  return requestJson<OrderAnalysisPayload>(`/api/order-analysis${query}`, { signal }, true);
 }
 
 export function fetchPerformanceAnalytics(input: { dateFrom?: string; dateTo?: string; country?: string; warehouseId?: string; platform?: string; shopName?: string; projectGroup?: string; brand?: string; keyword?: string } = {}, signal?: AbortSignal) {
@@ -5533,7 +5594,7 @@ export function fetchPerformanceAnalytics(input: { dateFrom?: string; dateTo?: s
     if (value) params.set(key, value);
   });
   const query = params.toString() ? `?${params.toString()}` : "";
-  return requestJson<PerformanceAnalyticsPayload>(`/api/performance-analytics${query}`, { signal });
+  return requestJson<PerformanceAnalyticsPayload>(`/api/performance-analytics${query}`, { signal }, true);
 }
 
 export function updatePerformanceExchangeRates(rates: Array<{ currency: string; rateToCny: number; effectiveDate?: string }>) {
@@ -8424,7 +8485,7 @@ export function fetchShopDailyReport(input: { dateFrom?: string; dateTo?: string
   if (options.rows === false) params.set("rows", "0");
   if (options.coverageDetails) params.set("coverageDetails", "1");
   const query = params.toString() ? `?${params.toString()}` : "";
-  return requestJson<ShopDailyReportPayload>(`/api/shop-daily-report${query}`, { signal, cache: "no-store" });
+  return requestJson<ShopDailyReportPayload>(`/api/shop-daily-report${query}`, { signal, cache: "no-store" }, options.rows === false);
 }
 
 export function recollectShopDailyGap(shopKey: string, date: string) {

@@ -32,6 +32,7 @@ export function createSyncScheduler({
   laneLimits = { light: 4, external: 1 },
   retryBaseMs = 60_000,
   restoredState = {},
+  deferAutomatic = () => false,
   now = () => new Date(),
   random = Math.random,
   persist = () => {},
@@ -147,6 +148,13 @@ export function createSyncScheduler({
       waiting.add(task);
       return false;
     }
+    // Recheck on each heartbeat, without changing the persisted due time.
+    const overdue = nowDate().getTime() - Date.parse(task.nextRunAt);
+    if (!task.manual && overdue < 30_000 && deferAutomatic(task.id)) {
+      waiting.add(task);
+      return false;
+    }
+    task.manual = false;
     waiting.delete(task);
     const started = nowDate();
     task.running = true;
@@ -237,6 +245,7 @@ export function createSyncScheduler({
   async function trigger(id) {
     const task = tasks.get(text(id));
     if (!task) throw new Error(`Unknown sync task: ${id}`);
+    task.manual = true;
     if (task.running) {
       task.rerunRequested = true;
       saveState();
