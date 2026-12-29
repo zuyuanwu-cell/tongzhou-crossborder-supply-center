@@ -1368,14 +1368,16 @@ export function aggregateSystemShopDaily(facts = [], { dateFrom = "", dateTo = "
 // 订单穿透：按平台订单合并商品行，供店铺日报查看具体订单。
 // ---------------------------------------------------------------------------
 
-export function buildShopDailyOrderDrilldown(facts = [], {
+export function buildShopDailyOrderDrilldown(facts = [], options = {}) {
+  return dailyOrderPage(prepareDailyOrders(facts, options), options);
+}
+
+export function prepareDailyOrders(facts = [], {
   dateFrom = "",
   dateTo = "",
   shopKey = "",
   platform = "",
   search = "",
-  page = 1,
-  pageSize = 50,
 } = {}) {
   const from = text(dateFrom);
   const to = text(dateTo);
@@ -1415,7 +1417,7 @@ export function buildShopDailyOrderDrilldown(facts = [], {
         salesCny: 0,
         productCostCny: 0,
         packagingFeeCny: 0,
-        itemsByKey: new Map(),
+        items: new Map(),
       };
       groups.set(identity, order);
     }
@@ -1431,7 +1433,7 @@ export function buildShopDailyOrderDrilldown(facts = [], {
     const sku = text(fact.sku || fact.skuNo || fact.countrySku);
     const productName = text(fact.productName) || sku || "未识别商品";
     const itemKey = `${sku}\u0000${productName}`;
-    const item = order.itemsByKey.get(itemKey) || {
+    const item = order.items.get(itemKey) || {
       sku,
       productName,
       imageUrl: text(fact.imageUrl),
@@ -1442,24 +1444,26 @@ export function buildShopDailyOrderDrilldown(facts = [], {
     item.quantity += Math.max(0, number(fact.quantity));
     item.salesCny += Math.max(0, number(fact.salesCny));
     item.productCostCny += Math.max(0, number(fact.productCostCny));
-    order.itemsByKey.set(itemKey, item);
+    order.items.set(itemKey, item);
   }
 
-  let orders = [...groups.values()].map((order) => ({
-    ...order,
-    quantity: round(order.quantity, 4),
-    salesAmount: round(order.salesAmount, 4),
-    salesCny: round(order.salesCny),
-    productCostCny: round(order.productCostCny),
-    packagingFeeCny: round(order.packagingFeeCny),
-    items: [...order.itemsByKey.values()].map((item) => ({
-      ...item,
-      quantity: round(item.quantity, 4),
-      salesCny: round(item.salesCny),
-      productCostCny: round(item.productCostCny),
-    })).sort((left, right) => right.quantity - left.quantity || left.sku.localeCompare(right.sku)),
-  }));
-  for (const order of orders) delete order.itemsByKey;
+  // These buckets are owned by this query. Finish them in place without
+  // copying the input facts or allocating a second set of order objects.
+  let orders = [...groups.values()];
+  for (const order of orders) {
+    order.quantity = round(order.quantity, 4);
+    order.salesAmount = round(order.salesAmount, 4);
+    order.salesCny = round(order.salesCny);
+    order.productCostCny = round(order.productCostCny);
+    order.packagingFeeCny = round(order.packagingFeeCny);
+    order.items = [...order.items.values()];
+    for (const item of order.items) {
+      item.quantity = round(item.quantity, 4);
+      item.salesCny = round(item.salesCny);
+      item.productCostCny = round(item.productCostCny);
+    }
+    order.items.sort((left, right) => right.quantity - left.quantity || left.sku.localeCompare(right.sku));
+  }
 
   if (keyword) {
     orders = orders.filter((order) => [
@@ -1475,6 +1479,18 @@ export function buildShopDailyOrderDrilldown(facts = [], {
     || text(right.createdAt).localeCompare(text(left.createdAt))
     || left.orderNo.localeCompare(right.orderNo));
 
+  return {
+    orders,
+    totals: {
+      quantity: round(orders.reduce((sum, order) => sum + order.quantity, 0), 4),
+      salesCny: round(orders.reduce((sum, order) => sum + order.salesCny, 0)),
+      productCostCny: round(orders.reduce((sum, order) => sum + order.productCostCny, 0)),
+      packagingFeeCny: round(orders.reduce((sum, order) => sum + order.packagingFeeCny, 0)),
+    },
+  };
+}
+
+export function dailyOrderPage({ orders, totals }, { page = 1, pageSize = 50 } = {}) {
   const safePageSize = Math.min(200, Math.max(1, Math.trunc(number(pageSize)) || 50));
   const total = orders.length;
   const pageCount = Math.max(1, Math.ceil(total / safePageSize));
@@ -1485,12 +1501,7 @@ export function buildShopDailyOrderDrilldown(facts = [], {
     page: safePage,
     pageSize: safePageSize,
     pageCount,
-    totals: {
-      quantity: round(orders.reduce((sum, order) => sum + order.quantity, 0), 4),
-      salesCny: round(orders.reduce((sum, order) => sum + order.salesCny, 0)),
-      productCostCny: round(orders.reduce((sum, order) => sum + order.productCostCny, 0)),
-      packagingFeeCny: round(orders.reduce((sum, order) => sum + order.packagingFeeCny, 0)),
-    },
+    totals,
     orders: matched,
   };
 }

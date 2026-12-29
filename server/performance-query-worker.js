@@ -4,7 +4,7 @@ import { gunzipSync } from "node:zlib";
 import { buildPerformanceAnalyticsPayload, normalizedCountryKey, summarizeProfitRisk } from "./performance-analytics.js";
 import { buildOrderAnalysisFromFacts, prepareOrderAnalysis } from "./order-analysis.js";
 import { canonicalDailyFacts } from "./shopee-bindings.js";
-import { aggregateSystemShopDaily, buildShopDailyOrderDrilldown } from "./shop-daily-report.js";
+import { aggregateSystemShopDaily, prepareDailyOrders, dailyOrderPage } from "./shop-daily-report.js";
 import { readPartitionIndex, readPartitionRows } from "./performance-partitions.js";
 
 let dataVersion = "";
@@ -271,22 +271,56 @@ function queryShopDaily(message) {
   };
 }
 
+// Hold at most one already scoped order list. Pagination must not change
+// the matched order set, sorting, permission projection, or financial totals.
+let dailyOrders;
+let dailyOrdersTimer;
+function clearDailyOrders() {
+  clearTimeout(dailyOrdersTimer);
+  dailyOrders = undefined;
+}
+
+function canKeepDailyOrders(view) {
+  if (view.key.length > 65536 || (view.visibleShopKeys?.length || 0) > 30000) return false;
+  let entries = view.list.orders.length;
+  for (const order of view.list.orders) {
+    entries += order.items.length;
+    if (entries > 30000) return false;
+  }
+  return true;
+}
+
 function queryShopDailyOrders(message) {
   const startedAt = Date.now();
   const scopes = message.scopes || {};
-  const scoped = hasDataScope(scopes);
-  const rangedFacts = dateSlice(message.filters || {});
-  const scopedFacts = scoped ? rangedFacts.filter((row) => withinScope(row, scopes)) : rangedFacts;
-  const dailyFacts = canonicalDailyFacts(scopedFacts, message.params?.aliases, shopDailyVisibleKeys(scopes));
-  const payload = buildShopDailyOrderDrilldown(dailyFacts, {
-    ...(message.filters || {}),
-    ...(message.params || {}),
-  });
+  const { page, pageSize, ...params } = message.params || {};
+  const filters = message.filters || {};
+  const key = JSON.stringify([dataVersion, scopes, filters, params]);
+  const hit = dailyOrders?.key === key && startedAt - dailyOrders.createdAt < 60_000;
+  let view = dailyOrders;
+  if (!hit) {
+    clearDailyOrders();
+    const scoped = hasDataScope(scopes);
+    const rangedFacts = dateSlice(filters);
+    const scopedFacts = scoped ? rangedFacts.filter(row => withinScope(row, scopes)) : rangedFacts;
+    const dailyFacts = canonicalDailyFacts(scopedFacts, params.aliases, shopDailyVisibleKeys(scopes));
+    const list = prepareDailyOrders(dailyFacts, { ...filters, ...params });
+    view = {
+      key, list, createdAt: startedAt, scannedFactCount: scopedFacts.length,
+      visibleShopKeys: scoped ? [...new Set(scopedFacts.map(row => text(row.shopKey)).filter(Boolean))] : null,
+    };
+    if (canKeepDailyOrders(view)) {
+      dailyOrders = view;
+      dailyOrdersTimer = setTimeout(clearDailyOrders, 60_000);
+      dailyOrdersTimer.unref();
+    }
+  }
   return {
-    payload,
-    visibleShopKeys: scoped ? [...new Set(scopedFacts.map((row) => text(row.shopKey)).filter(Boolean))] : null,
+    payload: dailyOrderPage(view.list, { page: page ?? filters.page, pageSize: pageSize ?? filters.pageSize }),
+    visibleShopKeys: view.visibleShopKeys,
     workerQueryDurationMs: Date.now() - startedAt,
-    scannedFactCount: scopedFacts.length,
+    scannedFactCount: hit ? 0 : view.scannedFactCount,
+    reusedOrderList: hit,
   };
 }
 
@@ -359,6 +393,7 @@ function initialize(message = {}) {
     initialFacts = Array.isArray(snapshot.facts) ? snapshot.facts : [];
   }
   lastOrderScope = undefined;
+  clearDailyOrders();
   dataVersion = text(message.dataVersion);
   facts = initialFacts || [];
   dailyVisibleShopCache.clear();
@@ -392,6 +427,7 @@ parentPort.on("message", (message = {}) => {
       }
       scopeViews.clear();
       lastOrderScope = undefined;
+      clearDailyOrders();
       facts = loaded.rows;
       dailyVisibleShopCache.clear();
       dataVersion = text(message.dataVersion);
