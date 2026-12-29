@@ -388,6 +388,18 @@ function resultLimit(value, fallback) {
   return Number.isFinite(numeric) && numeric > 0 ? Math.floor(numeric) : fallback;
 }
 
+// Match publicAggregate's rounded ranking and stable insertion order. Only
+// project the requested products, while totals and reviews still see every row.
+function rankedProducts(productMap, totalSalesCny, limit) {
+  const count = resultLimit(limit, productMap.size);
+  const ranked = Array.from(productMap.values(), row => ({
+    row, sales: round(row.salesCny), quantity: round(row.quantity, 4),
+  }));
+  ranked.sort((a, b) => b.sales - a.sales || b.quantity - a.quantity);
+  // A fractional positive limit can floor to zero. topProduct is still required.
+  return ranked.slice(0, Math.max(1, count)).map(({ row }) => publicAggregate(row, totalSalesCny));
+}
+
 // Both the dashboard and detail report use contribution only for allocated orders.
 function reviewedProfit(row) {
   if (row.salesAmountScope === "miaoshou_order_allocated") {
@@ -731,8 +743,7 @@ function buildPerformanceAnalyticsPayloadLegacy({ facts = [], products = {}, exc
   }
   if (rowsOnly) return;
   const totalPublic = publicAggregate(total, total.salesCny);
-  const productsResult = [...productMap.values()].map((row) => publicAggregate(row, total.salesCny))
-    .sort((a, b) => b.salesCny - a.salesCny || b.quantity - a.quantity);
+  const productsResult = rankedProducts(productMap, total.salesCny, limits.products);
   const brandsResult = [...brandMap.values()].map((row) => publicAggregate(row, total.salesCny))
     .sort((a, b) => b.salesCny - a.salesCny || b.quantity - a.quantity);
   const daily = [...dailyMap.values()].map((row) => publicAggregate(row, total.salesCny))
@@ -774,7 +785,7 @@ function buildPerformanceAnalyticsPayloadLegacy({ facts = [], products = {}, exc
     },
     packagingFeeRules: normalizedPackagingFeeRules,
     currencySummary,
-    resultCounts: { products: productsResult.length, brands: brandsResult.length },
+    resultCounts: { products: productMap.size, brands: brandsResult.length },
     topProduct: productsResult[0] || null,
     topBrand: brandsResult[0] || null,
     products: productsResult.slice(0, resultLimit(limits.products, productsResult.length)),
@@ -851,6 +862,13 @@ function buildPerformanceAnalyticsPayloadFromMaterialized({ materializedFacts = 
   const optionProjectGroups = new Set();
   const optionBrands = new Set();
   const recentFacts = [];
+  const recentLimit = resultLimit(limits.recentFacts, 100);
+  const countryFilter = text(filters.country);
+  const countryKey = normalizedCountryKey(filters.country);
+  const warehouseFilter = text(filters.warehouseId);
+  const platformFilter = text(filters.platform);
+  const shopFilter = text(filters.shopName);
+  const groupFilter = text(filters.projectGroup);
   const total = aggregateTemplate("total");
   const review = createProfitReview();
   const productMap = new Map();
@@ -891,14 +909,14 @@ function buildPerformanceAnalyticsPayloadFromMaterialized({ materializedFacts = 
     });
     if (row.projectGroup) optionProjectGroups.add(row.projectGroup);
     if (row.brand) optionBrands.add(row.brand);
-    if (text(filters.country) && normalizedCountryKey(row.country) !== normalizedCountryKey(filters.country)) continue;
-    if (text(filters.warehouseId) && text(row.warehouseId) !== text(filters.warehouseId)) continue;
-    if (text(filters.platform) && text(row.platform) !== text(filters.platform)) continue;
-    if (text(filters.shopName) && text(row.shopKey || row.shopName) !== text(filters.shopName)) continue;
-    if (text(filters.projectGroup) && text(row.projectGroup) !== text(filters.projectGroup)) continue;
+    if (countryFilter && normalizedCountryKey(row.country) !== countryKey) continue;
+    if (warehouseFilter && text(row.warehouseId) !== warehouseFilter) continue;
+    if (platformFilter && text(row.platform) !== platformFilter) continue;
+    if (shopFilter && text(row.shopKey || row.shopName) !== shopFilter) continue;
+    if (groupFilter && text(row.projectGroup) !== groupFilter) continue;
     if (brandFilter && row.brand !== brandFilter) continue;
     if (keyword && ![row.orderNo, row.sourceOrderId, row.sku, row.productName, row.brand, row.shopName]
-      .map((value) => text(value).toLowerCase()).some((value) => value.includes(keyword))) continue;
+      .some((value) => text(value).toLowerCase().includes(keyword))) continue;
 
     quality.totalLines += 1;
     if (!text(row.sku)) quality.missingSkuLines += 1;
@@ -938,12 +956,11 @@ function buildPerformanceAnalyticsPayloadFromMaterialized({ materializedFacts = 
     const dailyRow = dailyMap.get(row.orderDate) || aggregateTemplate(row.orderDate, { date: row.orderDate });
     addFact(dailyRow, row);
     dailyMap.set(row.orderDate, dailyRow);
-    if (recentFacts.length < resultLimit(limits.recentFacts, 100)) recentFacts.push(materializedRecentFact(row));
+    if (recentFacts.length < recentLimit) recentFacts.push(materializedRecentFact(row));
   }
 
   const totalPublic = publicAggregate(total, total.salesCny);
-  const productsResult = [...productMap.values()].map((row) => publicAggregate(row, total.salesCny))
-    .sort((left, right) => right.salesCny - left.salesCny || right.quantity - left.quantity);
+  const productsResult = rankedProducts(productMap, total.salesCny, limits.products);
   const brandsResult = [...brandMap.values()].map((row) => publicAggregate(row, total.salesCny))
     .sort((left, right) => right.salesCny - left.salesCny || right.quantity - left.quantity);
   const daily = [...dailyMap.values()].map((row) => publicAggregate(row, total.salesCny))
@@ -982,7 +999,7 @@ function buildPerformanceAnalyticsPayloadFromMaterialized({ materializedFacts = 
     },
     packagingFeeRules: normalizedPackagingFeeRules,
     currencySummary,
-    resultCounts: { products: productsResult.length, brands: brandsResult.length },
+    resultCounts: { products: productMap.size, brands: brandsResult.length },
     topProduct: productsResult[0] || null,
     topBrand: brandsResult[0] || null,
     products: productsResult.slice(0, resultLimit(limits.products, productsResult.length)),
