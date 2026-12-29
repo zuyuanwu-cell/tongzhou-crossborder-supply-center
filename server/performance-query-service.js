@@ -1,25 +1,26 @@
+import { createHash } from "node:crypto";
+import { serialize, deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 
 export function createPerformanceAnalyticsQueryService({ timeoutMs = 120_000 } = {}) {
   let active = null;
   let initializing = null;
-  let preparation = Promise.resolve();
-  let generation = 0;
   let sequence = 0;
 
-  function invalidate(target, error) {
+  function invalidateTarget(target, error) {
     if (target.closed) return;
     target.closed = true;
     if (active === target) active = null;
     if (initializing === target) initializing = null;
     target.ready.reject(error);
-    target.refreshing?.reject(error);
     for (const pending of target.pending.values()) pending.reject(error);
     target.pending.clear();
+    target.refreshing?.reject(error);
+    target.refreshing = null;
   }
 
   function terminate(target, error) {
-    invalidate(target, error);
+    invalidateTarget(target, error);
     return target.worker.terminate().catch(() => {});
   }
 
@@ -82,8 +83,8 @@ export function createPerformanceAnalyticsQueryService({ timeoutMs = 120_000 } =
         pending.resolve(message);
       }
     });
-    worker.once("error", (error) => invalidate(target, error));
-    worker.once("exit", (code) => invalidate(target, new Error("经营贡献筛选线程已退出，状态码 " + code)));
+    worker.once("error", (error) => invalidateTarget(target, error));
+    worker.once("exit", (code) => invalidateTarget(target, new Error("经营贡献筛选线程已退出，状态码 " + code)));
     try {
       worker.postMessage({
         type: "initialize",
@@ -143,44 +144,66 @@ export function createPerformanceAnalyticsQueryService({ timeoutMs = 120_000 } =
     }
   }
 
+  // Only the worker computation is shared. Projection, actor-specific options and
+  // exports remain outside this service. Never retain finished results here.
+  const inFlight = new Map();
+  let queue = Promise.resolve();
+  let generation = 0;
+  let joined = 0;
   async function query(input) {
-    const requestedGeneration = generation;
-    // Serialize version changes and query dispatch. The worker receives each
-    // query after its own refresh and before the next version is dispatched.
-    const prepared = preparation.then(async () => {
-      const target = await ensure(input, requestedGeneration);
-      if (requestedGeneration !== generation || target.closed) throw new Error("经营贡献筛选服务正在重新加载");
+    const message = {
+      filters: input.filters || {},
+      scopes: input.scopes || {},
+      limits: input.limits || {},
+      queryType: input.queryType || "performance",
+      onlyRussia: input.onlyRussia !== false,
+      scope: input.scope || "",
+      params: input.params || {},
+    };
+    const key = createHash("sha256").update(serialize([input.dataVersion, message])).digest("hex");
+    const pending = inFlight.get(key);
+    if (pending) {
+      joined++;
+      return deserialize(serialize(await pending));
+    }
+
+    // One synchronous worker. Serialize version transitions with queries so a
+    // partition refresh cannot replace the facts of an outstanding request.
+    const epoch = generation;
+    const task = queue.then(async () => {
+      if (generation !== epoch) throw new Error("经营贡献筛选服务已关闭");
+      const target = await ensure(input, epoch);
+      if (generation !== epoch || target.closed) throw new Error("经营贡献筛选服务已关闭");
       const id = ++sequence;
       const pending = { ...exchange(target, "经营贡献查询"), dataVersion: input.dataVersion };
       target.pending.set(id, pending);
       try {
-        target.worker.postMessage({
-          type: "query",
-          id,
-          filters: input.filters || {},
-          scopes: input.scopes || {},
-          limits: input.limits || {},
-          queryType: input.queryType || "performance",
-          onlyRussia: input.onlyRussia !== false,
-          scope: input.scope || "",
-          params: input.params || {},
-        });
+        target.worker.postMessage({ type: "query", id, ...message });
       } catch (error) {
         target.pending.delete(id);
         pending.reject(error);
       }
-      return { result: pending.promise };
+      return pending.promise;
+    }).finally(() => {
+      if (inFlight.get(key) === task) inFlight.delete(key);
     });
-    preparation = prepared.then(() => {}, () => {});
-    const { result } = await prepared;
-    return result;
+    inFlight.set(key, task);
+    queue = task.then(() => {}, () => {});
+    return task;
+  }
+
+  function stats() {
+    return { dispatched: sequence, joined, pending: inFlight.size };
   }
 
   async function close() {
-    generation += 1;
+    generation++;
+    inFlight.clear();
     const targets = [...new Set([active, initializing].filter(Boolean))];
+    active = null;
+    initializing = null;
     await Promise.all(targets.map((target) => terminate(target, new Error("经营贡献筛选服务已关闭"))));
   }
 
-  return { query, close };
+  return { query, close, stats };
 }

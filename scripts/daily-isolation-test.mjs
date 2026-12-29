@@ -71,7 +71,7 @@ try {
       shopAssignments: {
         [north]: {
           ownerName: "sales",
-          viewerNames: ["costs", "profits", "both", "restricted", "warehouseonly", "countryonly"],
+          viewerNames: ["salespeer", "costs", "profits", "both", "restricted", "warehouseonly", "countryonly"],
         },
         [south]: { ownerName: "southern" },
       },
@@ -82,6 +82,7 @@ try {
   await call(admin, "/api/users", "POST", { username: "testadmin", role: "admin", password }, 201);
   const editor = [...base, "shop_daily_edit"];
   const sales = await account("sales", editor);
+  const peer = await account("salespeer", editor);
   const costs = await account("costs", [...base, "performance_cost"]);
   const profits = await account("profits", [...base, "performance_profit"]);
   const both = await account("both", [...base, "performance_cost", "performance_profit"]);
@@ -103,6 +104,14 @@ try {
     rules: [{ scope: "default" }, { scope: "shop", shopKey: north }, { scope: "shop", shopKey: south }],
   });
   const report = await call(admin, daily);
+  const beforeReads = (await call(admin, "/api/system/performance")).dailyReads;
+  const [first, second] = await Promise.all([sales, peer].map(a => call(a.token, daily)));
+  const afterReads = (await call(admin, "/api/system/performance")).dailyReads;
+  assert.equal(afterReads.builds - beforeReads.builds, 1);
+  assert.deepEqual(first.rows, second.rows);
+  assert.deepEqual(first.rows.map(r => r.shopKey), [north]);
+  assert.notEqual(first.reportVersion, second.reportVersion);
+  assert.notEqual(first.scopeVersion, second.scopeVersion);
   assert.equal(report.rules.filter((r) => r.scope === "shop").length, 2);
   // PostgreSQL contract without connecting to any database.
   let statement;
@@ -317,7 +326,7 @@ try {
   assert.notEqual(updated.reportVersion, old.reportVersion);
   assert.ok(!("productCostCny" in updated.rows[0]));
   console.log(
-    "daily isolation passed: two shops, ten accounts, CSV source pages, field projections, summaries and scoped writes",
+    "daily isolation passed: two shops, eleven accounts, CSV source pages, field projections, summaries and scoped writes",
   );
 } finally {
   await stopServer();

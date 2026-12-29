@@ -349,10 +349,12 @@ export function buildMovementPayload(productPayload, warehousePayload, ordersPay
   }
 
   const attribution = { unmatchedRows: 0, unmatchedQty: 0, countryConflicts: 0, invalidDates: 0 };
+  let orderIndex = -1;
   for (const order of ordersPayload.orders || []) {
+    orderIndex++;
     const sku = firstText(order.sku);
     const country = normalizeCountryName(order.country);
-    const day = calendar.dayOf(order.shippedAt || order.createdAt);
+    const day = options.orderDays?.[orderIndex] ?? calendar.dayOf(order.shippedAt || order.createdAt);
     const quantity = firstNumber(order.quantity);
     if (!day) {
       attribution.invalidDates++;
@@ -740,7 +742,9 @@ export function buildMovementDiagnostics(productPayload, warehousePayload, order
     recordSkuWindowRow(unmatchedSkuByWarehouse, row, order, sku, day, null);
   };
 
+  let orderIndex = -1;
   for (const order of ordersPayload.orders || []) {
+    orderIndex++;
     const row = ensureRow(order.warehouseId, order);
     row.orderRows += 1;
     if (order.warehouseName && row.warehouseName === row.warehouseId) row.warehouseName = order.warehouseName;
@@ -768,7 +772,7 @@ export function buildMovementDiagnostics(productPayload, warehousePayload, order
     skuSet.add(sku.toLowerCase());
     orderSkuByWarehouse.set(row.warehouseId, skuSet);
 
-    const day = calendar.dayOf(order.shippedAt || order.createdAt);
+    const day = options.orderDays?.[orderIndex] ?? calendar.dayOf(order.shippedAt || order.createdAt);
     const age = calendar.ages.get(day) ?? (day ? daysBetween(day, todayKey) : Number.POSITIVE_INFINITY);
     if (!day || age < 0 || age >= 90) {
       row.outOfWindowOrderRows += 1;

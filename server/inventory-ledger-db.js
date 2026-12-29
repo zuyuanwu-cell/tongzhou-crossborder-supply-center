@@ -239,6 +239,22 @@ export async function initInventoryLedgerStore(dbPath, legacyOrderPayload = {}) 
     }
   }
 
+  // Close every statement before yielding. sql.js exports during a background
+  // flush invalidate open statements. Only read dates present in the ledger.
+  function* comparisonBatches({ from, to, warehouseIds }) {
+    const scope = warehouseIds.length ? " AND warehouse_id IN (SELECT value FROM json_each(?))" : "";
+    const ids = warehouseIds.length ? [JSON.stringify(warehouseIds)] : [];
+    const days = all(db, `SELECT DISTINCT ship_date FROM warehouse_orders
+      WHERE ship_date BETWEEN ? AND ?${scope} ORDER BY ship_date`, [from, to, ...ids]);
+    for (const { ship_date } of days) {
+      const rows = all(db, `SELECT payload_json FROM warehouse_orders
+        WHERE ship_date = ?${scope} ORDER BY warehouse_id, order_key`, [ship_date, ...ids]);
+      for (let offset = 0; offset < rows.length; offset += 1500) {
+        yield rows.slice(offset, offset + 1500).map(row => row.payload_json);
+      }
+    }
+  }
+
   function orderQuery({ warehouseIds = [], warehouseId = "", sku = "", from = "", to = "", fromExclusive = "" } = {}) {
     const clauses = [];
     const params = [];
@@ -408,6 +424,7 @@ export async function initInventoryLedgerStore(dbPath, legacyOrderPayload = {}) 
     readOrders: filters => readRows(orderQuery, filters, orderFromDb, listOrders),
     listDailyLedgerDates,
     listIndexes,
+    comparisonBatches,
     listOrders,
     persist,
     replaceAllOrders,

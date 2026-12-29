@@ -104,7 +104,9 @@ try {
   }));
   rows.push({ ...rows[0], warehouseId: "other", warehouseName: "OtherDepot", sales30: 99 });
   save("movement-history", {
-    snapshots: [{ date, timezone: "Asia/Shanghai", capturedAt: date + "T00:00:00.000Z", rows }],
+    snapshots: [
+      { date: "2026-07-31", timezone: "Asia/Shanghai", capturedAt:"2026-07-31T15:00:00Z", rows },
+      { date, timezone: "Asia/Shanghai", capturedAt: date + "T00:00:00.000Z", rows }],
   });
   startServer();
   await waitForServer();
@@ -253,6 +255,20 @@ try {
     assert.doesNotMatch(csv, /SKU-1|OtherDepot/);
     assert.equal(csv.includes("78654"), inventory);
   }
+  const compare = history + "/compare?period=month&anchorDate=" + date;
+  const readers = await Promise.all(["compareone", "comparetwo"].map(name =>
+    account(name, ["movement_analysis", "movement_inventory"], scopes)));
+  const results = await Promise.all(Array.from({length:8},(_,i)=>call(readers[i%2].token,compare)));
+  for (const result of results) {
+    assert.deepEqual(result.rows.map(r=>r.sku), ["SKU-0"]);
+    assert.equal(result.rows[0].outboundQty, 2);
+  }
+  const stats = (await call(admin, "/api/system/performance")).comparisonReads;
+  assert.equal(stats.builds, 1);
+  assert.equal(stats.hits + stats.joined, 7);
+  const other = await account("compareother", ["movement_analysis", "movement_inventory"], { skus: ["SKU-1"] });
+  assert.deepEqual((await call(other.token,compare)).rows.map(r=>r.sku), ["SKU-1"]);
+  await call(south,compare,"GET",undefined,403);
   if (process.argv.includes("--ui")) {
     const browser = spawn(process.platform === "win32" ? "python" : "python3", ["scripts/business-permissions-ui.py"], {
       stdio: ["pipe", "inherit", "inherit"],

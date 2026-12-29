@@ -43,6 +43,34 @@ function hasDataScope(scopes = {}) {
     .some((values) => Array.isArray(values) && values.length > 0);
 }
 
+// Keep references, never duplicate fact objects. Scope keys include the explicit
+// shop restriction bit (an empty allowlist must not become unrestricted).
+const scopeViews = new Map();
+function fullScope(scopes) {
+  if (!hasDataScope(scopes)) return { rows: facts, visibleShopKeys: null };
+  const key = JSON.stringify(scopes);
+  const hit = scopeViews.get(key);
+  if (hit) {
+    scopeViews.delete(key);
+    scopeViews.set(key, hit);
+    return hit;
+  }
+  const rows = [];
+  const shops = new Set();
+  for (const row of facts) {
+    if (!withinScope(row, scopes)) continue;
+    rows.push(row);
+    const shop = text(row.shopKey);
+    if (shop) shops.add(shop);
+  }
+  const view = { rows, visibleShopKeys: [...shops] };
+  if (key.length <= 65536 && rows.length <= 300000) {
+    if (scopeViews.size >= 4) scopeViews.delete(scopeViews.keys().next().value);
+    scopeViews.set(key, view);
+  }
+  return view;
+}
+
 function lowerBound(rows, date) {
   let low = 0;
   let high = rows.length;
@@ -123,10 +151,12 @@ function queryPerformance(message) {
     const visible = scoped ? ranged.filter(row => withinScope(row, scopes)) : ranged;
     return { payload: summarizeProfitRisk(visible) };
   }
-  const scopedAllFacts = scoped ? facts.filter((row) => withinScope(row, scopes)) : facts;
-  const visibleShopKeys = scoped
-    ? [...new Set(scopedAllFacts.map((row) => text(row.shopKey)).filter(Boolean))]
-    : null;
+  if (message.queryType === "shop-identities") {
+    const keys = new Set();
+    if (scoped) for (const row of facts) if (withinScope(row, scopes)) keys.add(text(row.shopKey));
+    return { visibleShopKeys: scoped ? [...keys] : null };
+  }
+  const { rows: scopedAllFacts, visibleShopKeys } = fullScope(scopes);
   // Resolve only requested ledger identities against authorized facts.
   const allowedCosts = new Set();
   if (scoped && message.params?.costKeys?.length) {
@@ -166,10 +196,8 @@ function queryOrderAnalysis(message) {
   const scopes = message.scopes || {};
   const key = JSON.stringify([scopes, message.scope, message.onlyRussia]);
   if (!lastOrderScope || lastOrderScope.key !== key || lastOrderScope.facts !== facts) {
-    const scoped = hasDataScope(scopes);
-    const allowed = scoped ? facts.filter((row) => withinScope(row, scopes)) : facts;
+    const { rows: allowed, visibleShopKeys } = fullScope(scopes);
     const prepared = prepareOrderAnalysis(allowed, message.scope, message.onlyRussia !== false);
-    const visibleShopKeys = scoped ? [...new Set(allowed.map((row) => text(row.shopKey)).filter(Boolean))] : null;
     const indexed = prepared.sourceRows.every((row) => /^\d{4}-\d{2}-\d{2}$/.test(row.orderDate));
     lastOrderScope = { key, facts, prepared, indexed, visibleShopKeys, count: allowed.length };
   }
@@ -362,6 +390,7 @@ parentPort.on("message", (message = {}) => {
       } catch {
         loaded = loadPartitions(message.partitionDir);
       }
+      scopeViews.clear();
       lastOrderScope = undefined;
       facts = loaded.rows;
       dailyVisibleShopCache.clear();
