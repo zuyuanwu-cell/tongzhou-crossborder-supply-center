@@ -154,8 +154,14 @@ service.saveRoute({
   ozonWarehouseName: "Ozon FBS 莫斯科仓",
   warehouseConnectionId: "ru-wh-1",
 }, admin);
+// saveRoute maps immediately. Four postings share three distinct offer IDs.
+const routed = structuredClone(service.payload(admin));
+assert.equal(routed.skuMappings.length, 3);
+assert.deepEqual(routed.orders.map(order => order.products[0].wmsSku), Array(4).fill("TZKJ-RU-0016"),
+  "explicit *1 and **1 package suffixes should map all four postings to the exact base WMS SKU");
 const mapped = service.autoMap({ storeId: store.id, warehouseConnectionId: "ru-wh-1" }, admin);
-assert.equal(mapped.mapped, 4, "explicit *1 and **1 package suffixes should map to the exact base WMS SKU");
+assert.deepEqual(mapped, { mapped: 0, existing: 3, unmatched: 0, total: 3 });
+assert.deepEqual(service.payload(admin).skuMappings, routed.skuMappings, "retry must not replace or duplicate existing mappings");
 
 payload = service.payload(admin);
 const reviewOrder = payload.orders.find((order) => order.postingNumber.endsWith("0001-1"));

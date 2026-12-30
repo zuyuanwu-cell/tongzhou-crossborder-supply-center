@@ -11,7 +11,7 @@ import {
   Home,
   type LucideIcon,
 } from "lucide-react";
-import { type AuthUser, homeCounts, fetchPartnerReminders } from "./api";
+import { type AuthUser, homeCounts, fetchPartnerReminders, requestJson } from "./api";
 import "./launchpad.css";
 import { useI18n } from "./i18n";
 type Entry = { hash: string; name: string; old: string; group: string; icon: LucideIcon };
@@ -34,7 +34,7 @@ const forms = [
 ];
 const aliases: Record<string, string> = {
   "#movement": "缺货 滞销 库存预警 断货 安全库存 库存风险",
-  "#shop-center": "店铺关联 店铺绑定 新店 店铺改名 紫鸟 妙手 店铺匹配",
+  "#shop-center": "店铺关联 店铺绑定 新店 店铺改名 紫鸟 妙手 店铺匹配 Ozon WB Wildberries 平台授权 到期提醒",
   "#stockup": "申请备货 新建备货单 补货",
   "#stockup-recommendations": "补货建议 补货计划",
   "#collectors": "采集异常 采集节点 补采",
@@ -371,6 +371,26 @@ function Tasks({ items, user }: Props) {
     const jobs: Promise<Task[]>[] = [];
     const has = (hash: string) => items.some((i) => i.hash === hash);
     const fail = (hash: string, label: string) => [{ hash, label, count: "读取失败" }];
+    if (has("#shop-center") && !user.externalOrg && ["admin", "direct"].includes(user.role) &&
+        user.id && !["system", "legacy-internal"].includes(user.id)) {
+      jobs.push(
+        requestJson<{ canManage: boolean; expired: number; urgent: number; week: number; month: number; failed: number }>(
+          "/api/shop-authorization-reminders",
+        ).then((r) => {
+          const alert = (count: number, label: string, filter: string) => ({
+            hash: r.canManage ? "#shop-center?tab=auth&filter=" + filter : "#shop-center",
+            label: "店铺授权" + label, count: String(count),
+          });
+          return [
+            alert(r.expired, "已过期", "expired"),
+            alert(r.urgent, "将在 24 小时内到期", "expiring"),
+            alert(r.week, "将在 2–7 天内到期", "expiring"),
+            alert(r.month, "将在 8–30 天内到期", "expiring"),
+            alert(r.failed, "需复核", "attention"),
+          ].filter(task => task.count !== "0");
+        }).catch(() => fail("#shop-center", "店铺授权提醒")),
+      );
+    }
     if (has(partner) && user.role === "admin")
       jobs.push(
         fetchPartnerReminders()

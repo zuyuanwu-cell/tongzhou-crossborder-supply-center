@@ -1,8 +1,10 @@
 import { lazy, Suspense, useMemo, useEffect, useRef, useState } from "react";
 import { ArrowUpRight, ChevronRight, Copy, RefreshCw, Search, Store, X } from "lucide-react";
 import { fetchShopIdentities, type ShopIdentity } from "./api";
+import { AuthOverview, authState, authUrl, useShopAuth } from "./ShopAuthOverview";
 import "./shop-center.css";
 import "./shop-governance.css";
+const ShopAuthPage = lazy(() => import("./ShopAuthPage"));
 const ShopSafety = lazy(() => import("./ShopSafety").then((m) => ({ default: m.ShopSafety })));
 const ShopObservationPage = lazy(() =>
   import("./ShopObservation").then((m) => ({ default: m.ShopObservationPage })),
@@ -88,6 +90,7 @@ function Detail({ row, close }: { row: ShopIdentity; close: () => void }) {
             </dl>
           </>
         )}
+        {row.authReminder && <p data-tone="warning">{row.authReminder}</p>}
         <h3>组织归属</h3>
         <dl>
           {pair("项目组", row.project)}
@@ -130,7 +133,7 @@ function Detail({ row, close }: { row: ShopIdentity; close: () => void }) {
 
 function route() {
   const params = new URLSearchParams(location.hash.split("?")[1]);
-  return { tab: params.get("tab") || "", key: params.get("key") || "" };
+  return { tab: params.get("tab") || "", key: params.get("key") || "", filter: params.get("filter") || "" };
 }
 export function ShopCenter() {
   const [view, navigate] = useState(route);
@@ -169,6 +172,14 @@ export function ShopCenter() {
   }, [reload]);
   const rows = data?.rows || [];
   const full = !!data?.showHistory;
+  const manageAuth = data?.canManageAuth === true;
+  const reminders = manageAuth ? [] : rows.filter((r) => r.authReminder);
+  const authTab = manageAuth && view.tab === "auth";
+  const auth = useShopAuth(manageAuth, reload);
+  const byShop = useMemo(
+    () => new Map(auth.data?.rows.filter((r) => r.shopCode).map((r) => [r.shopCode, authState(r)])),
+    [auth.data],
+  );
   const pending = !data?.external && (view.tab === "tasks" || view.tab === "mapping");
   const history = full && view.tab === "history";
   const inbox = full && (pending || history);
@@ -196,9 +207,7 @@ export function ShopCenter() {
   const choices = useMemo(
     () =>
       ["country", "platform", "project"].map((f) =>
-        [
-          ...new Set(data?.rows.map((r) => r[f as "country" | "platform" | "project"]).filter(Boolean)),
-        ].sort(),
+        [...new Set(data?.rows.map((r) => r[f as "country" | "platform" | "project"]).filter(Boolean))].sort(),
       ),
     [data],
   );
@@ -241,9 +250,14 @@ export function ShopCenter() {
     <main className="sc-page sm">
       <header>
         <nav aria-label="店铺管理">
-          <a href="#shop-center" aria-current={!pending && !history ? "page" : undefined}>
+          <a href="#shop-center" aria-current={!pending && !history && !authTab ? "page" : undefined}>
             全部店铺
           </a>
+          {manageAuth && (
+            <a href={authUrl} aria-current={authTab ? "page" : undefined}>
+              平台授权
+            </a>
+          )}
           {data && !data.external && (
             <a href="#shop-center?tab=tasks" aria-current={pending ? "page" : undefined}>
               待处理
@@ -278,12 +292,57 @@ export function ShopCenter() {
           )}
         </div>
       </header>
+      {!pending && !history && reminders.length > 0 && (
+        <div className="sa-reminders">
+          <b>平台授权提醒 · {reminders.length} 家</b>
+          {reminders.slice(0, 2).map((r) => (
+            <p key={r.id}>
+              {r.name} · {r.authReminder}
+            </p>
+          ))}
+          {reminders.length > 2 && (
+            <details>
+              <summary>查看其他 {reminders.length - 2} 家</summary>
+              {reminders.slice(2).map((r) => (
+                <p key={r.id}>
+                  {r.name} · {r.authReminder}
+                </p>
+              ))}
+            </details>
+          )}
+        </div>
+      )}
+      {manageAuth && auth.error && (
+        <p className="notice danger" role="alert">
+          {auth.error}{" "}
+          <button className="ghost-button" onClick={() => refresh(reload + 1)}>
+            重试
+          </button>
+        </p>
+      )}
+      {manageAuth && auth.data && !authTab && (
+        <AuthOverview rows={auth.data.rows} tasks={pending} history={history} />
+      )}
       {error ? (
         <p className="notice danger" role="alert">
           {error}
         </p>
       ) : !data ? (
         <p role="status">正在读取店铺档案…</p>
+      ) : authTab ? (
+        auth.data ? (
+          <Suspense fallback={<p>正在加载授权管理…</p>}>
+            <ShopAuthPage
+              key={JSON.stringify(view)}
+              data={auth.data}
+              shops={rows}
+              view={view}
+              update={auth.update}
+            />
+          </Suspense>
+        ) : (
+          !auth.error && <p role="status">正在读取平台授权…</p>
+        )
       ) : inbox ? (
         <Suspense fallback={<p>正在加载…</p>}>
           <ShopGovernance
@@ -397,6 +456,17 @@ export function ShopCenter() {
                       <td>
                         {row.platform || "—"}
                         <small>{row.country || "—"}</small>
+                        {row.authReminder && <small data-tone="warning">{row.authReminder}</small>}
+                        {byShop.has(row.code) && (
+                          <a
+                            className="sa-link"
+                            data-tone={byShop.get(row.code)?.tone}
+                            href={authUrl + "&key=" + encodeURIComponent(row.code)}
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            授权 · {byShop.get(row.code)?.label}
+                          </a>
+                        )}
                       </td>
                       <td>
                         {row.project || "—"}

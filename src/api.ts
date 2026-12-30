@@ -2650,6 +2650,7 @@ export function shopGovernance(offset: number, q: string, signal?: AbortSignal, 
 }
 
 export type ShopIdentity = {
+  authReminder?: string;
   id: string; code: string; key: string; name: string; names: string[]; sources: string[];
   project: string; owner: string; country: string; platform: string;
   status: "history" | "restricted" | "manual" | "auto" | "pending" | "excluded" | "stale";
@@ -2658,7 +2659,7 @@ export type ShopIdentity = {
 };
 
 export function fetchShopIdentities(signal: AbortSignal) {
-  return requestJson<{rows: ShopIdentity[]; showHistory: boolean; external: boolean}>("/api/shop-identities", {signal});
+  return requestJson<{rows: ShopIdentity[]; showHistory: boolean; external: boolean; canManageAuth?: boolean}>("/api/shop-identities", {signal});
 }
 
 export type ShopDirectoryProfile = {
@@ -4462,7 +4463,7 @@ function rememberView(path: string, entry: ViewEntry) {
   }
 }
 
-async function requestJson<T>(path: string, init?: RequestInit, view = false): Promise<T> {
+export async function requestJson<T>(path: string, init?: RequestInit, view = false): Promise<T> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     ...authHeaders(),

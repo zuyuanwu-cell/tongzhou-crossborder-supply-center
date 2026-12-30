@@ -109,6 +109,7 @@ import { shopInbox } from "./shop-inbox.js";
 import { createShopSafety } from "./shop-safety.js";
 import { createShopObserver } from "./shop-observation.js";
 import { repairPlan } from "./shop-repair.js";
+import { createShopAuthApi } from "./shop-auth-api.js";
 import { createShopGovernance } from "./shop-governance.js";
 import { createShopRegistry } from "./shop-identity.js";
 import { initShopDailyReportStore } from "./shop-daily-report-db.js";
@@ -623,6 +624,21 @@ const ozonIntegrationService = createOzonIntegrationService({
   verifyWmsOrder: updateAndVerifyWarehouseOutboundOrder,
   notifyFailure: notifyOzonFulfillmentFailure,
   autoShipEnabled: process.env.OZON_AUTO_SHIP_ENABLED === "true",
+});
+
+const shopAuthApi = createShopAuthApi({
+  path: resolve(cacheDir, "shop-authorizations.enc"),
+  secret: integrationCredentialSecret,
+  legacyStores: () => ozonIntegrationService.rawState().stores,
+  assignments: () => cachedOrderAnalysisSettings.shopAssignments || {},
+  getAuth, sendJson, parseRequestBody,
+  async getDirectory(auth) {
+    const { materialization, scopesWithShops } = await prepareDailyScope(auth, true);
+    const {visible} = await visibleIdentityShops(auth, scopesWithShops, materialization);
+    // Validate against current identities, without registering new ones from a preview.
+    const readOnly = createShopRegistry(resolve(cacheDir, "shop-identities.json"), { persist: false });
+    return readOnly({ shops: visible }).rows;
+  },
 });
 
 function publicAccessUser(user) {
@@ -6103,6 +6119,26 @@ function projectPartnerShop(shop, user) {
   const { key, rawName, displayName, alias, platform, country, projectGroup } = shop;
   return { key, rawName, displayName, alias, platform, country, projectGroup,
     warehouseIds: [], ownerId: "", ownerName: "", viewerIds: [], viewerNames: [] };
+}
+
+async function visibleIdentityShops(auth, scopes, materialization) {
+  const directory = materialization.shopDirectory;
+  let visible = publicShopDirectory(directory, auth).shops;
+  const restricted = scopes.skus.length || scopes.countries.length || scopes.warehouseIds.length;
+  if (restricted) {
+    const result = await performanceAnalyticsQueryService.query({
+      dataVersion: materialization.dataVersion, scopes, queryType: "shop-identities",
+      materializedFacts: Array.isArray(materialization.facts) ? materialization.facts : undefined,
+      cachePath: Array.isArray(materialization.facts) ? "" : performanceMaterializationCachePath,
+      partitionDir: !Array.isArray(materialization.facts) && materialization.partitioned ? performancePartitionDir : "",
+    });
+    if (result.dataVersion !== materialization.dataVersion || !Array.isArray(result.visibleShopKeys)) {
+      throw Object.assign(new Error("店铺范围已变化，请刷新。"), {statusCode:409});
+    }
+    const allowed = new Set(result.visibleShopKeys);
+    visible = visible.filter(shop => allowed.has(shop.key));
+  }
+  return { visible, restricted };
 }
 
 function publicShopDirectory(directory, auth = directAuth) {
@@ -14407,6 +14443,10 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (url.pathname === "/api/shop-authorizations" || url.pathname === "/api/shop-authorization-reminders") {
+      return shopAuthApi.handle(req, res, url.pathname === "/api/shop-authorization-reminders");
+    }
+
     const simulating = url.pathname === "/api/shop-simulation";
     const observingShops = simulating || url.pathname === "/api/shop-observation";
     if (observingShops || url.pathname === "/api/shop-governance" || url.pathname === "/api/shop-repairs") {
@@ -14481,27 +14521,17 @@ const server = http.createServer(async (req, res) => {
       const auth = getAuth(req);
       if (!hasPermission(auth, "performance_analysis")) return sendJson(res, 403, { ok: false, message: "无店铺查看权限。" });
       const { scopesWithShops: scopes, materialization } = await prepareDailyScope(auth, true);
-      const directory = materialization.shopDirectory;
-      let visible = publicShopDirectory(directory, auth).shops;
-      const restricted = scopes.skus.length || scopes.countries.length || scopes.warehouseIds.length;
-      if (restricted) {
-        const result = await performanceAnalyticsQueryService.query({
-          dataVersion: materialization.dataVersion, scopes, queryType: "shop-identities",
-          materializedFacts: Array.isArray(materialization.facts) ? materialization.facts : undefined,
-          cachePath: Array.isArray(materialization.facts) ? "" : performanceMaterializationCachePath,
-          partitionDir: !Array.isArray(materialization.facts) && materialization.partitioned ? performancePartitionDir : "",
-        });
-        if (result.dataVersion !== materialization.dataVersion || !Array.isArray(result.visibleShopKeys)) {
-          return sendJson(res, 409, { ok: false, message: "店铺范围已变化，请刷新。" });
-        }
-        const allowed = new Set(result.visibleShopKeys);
-        visible = visible.filter(shop => allowed.has(shop.key));
-      }
+      const {visible, restricted} = await visibleIdentityShops(auth, scopes, materialization);
       const external = Boolean(auth.user?.externalOrg);
       const history = !external && !restricted && !scopes.shopScopeApplied && hasPermission(auth, "performance_manage")
         && shopDailyPermissions(auth).view ? shopDailyReportStore.listIdentityKeys() : null;
       const archive = shopRegistry({ shops: visible, history, external, settings: history ? cachedOrderAnalysisSettings : {} });
       if (history) for (const row of archive.rows) row.collector = shopLinks.summary(row.key);
+      const live = getAuth(req);
+      if (!live.user || live.user.id !== auth.user.id || !hasPermission(live, "performance_analysis")) {
+        return sendJson(res, 403, { ok: false, message: "登录或店铺权限已变化，请刷新。" });
+      }
+      shopAuthApi.decorate(archive, live);
       return sendJson(res, 200, archive);
     }
 
