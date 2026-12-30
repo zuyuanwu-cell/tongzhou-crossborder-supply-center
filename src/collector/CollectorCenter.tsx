@@ -89,7 +89,9 @@ function RunTag({ status }: { status: string }) {
   return <span className={`cc-tag ${tone}`}>{label}</span>;
 }
 
-export function CollectorCenter({ canEdit = true }: { canEdit?: boolean }) {
+const PlatformJobs = React.lazy(() => import("../ru-reports/PlatformJobs"));
+
+export function CollectorCenter({ canEdit = true, canCheckPlatform = false }: { canEdit?: boolean; canCheckPlatform?: boolean }) {
   const [nodes, setNodes] = React.useState<CollectorNodeSummary[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState("");
@@ -245,6 +247,9 @@ export function CollectorCenter({ canEdit = true }: { canEdit?: boolean }) {
         <button type="button" className={view === "releases" ? "active" : ""} onClick={() => setView("releases")}><ArrowUpCircle size={15} />版本更新</button>
       </div>
 
+      {view === "quality" && canCheckPlatform && (
+        <React.Suspense fallback={null}><PlatformJobs /></React.Suspense>
+      )}
       {view === "quality" ? <DataQuality canEdit={canEdit} /> : null}
       {view === "miaoshou" ? <MiaoshouRules canEdit={canEdit} /> : null}
       {view === "releases" ? <Releases canEdit={canEdit} /> : null}

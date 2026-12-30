@@ -569,5 +569,31 @@ export function createShopAuthorizations({ path, secret, legacyStores, probe = p
     );
     return list();
   }
-  return { list, reminders, preview, ticket, confirm, change };
+  // Private server capability. Bind jobs to one verified seller and one version.
+  // Never send this object, or provider credentials, through an HTTP projection.
+  function reportLinks() {
+    const result = [];
+    for (const row of load().rows) {
+      if (!row.shopCode || !row.shopKey || !row.sellerId || row.status !== "active") continue;
+      const { checkedAt, error, daysLeft } = project(row);
+      if (!checkedAt || error || daysLeft === 0) continue;
+      const { id, platform, sellerId, shopCode, shopKey, version, tokenType } = row;
+      const scope = JSON.stringify([id, platform, sellerId, shopCode, shopKey]);
+      result.push({ scope, platform, sellerId, shopCode, shopKey, version, tokenType });
+    }
+    return result;
+  }
+
+  function reportCredentials(scope, version) {
+    const active = reportLinks().find(link => link.scope === scope && link.version === version);
+    if (!active) return null;
+    const [id] = JSON.parse(scope);
+    const row = load().rows.find(r => r.id === id);
+    if (!row || row.version !== version) return null;
+    return row.platform === "wb"
+      ? { token: row.creds.token }
+      : { clientId: row.sellerId, apiKey: row.legacyId ? legacy(row).apiKey : row.creds.apiKey };
+  }
+
+  return { list, reminders, preview, ticket, confirm, change, reportLinks, reportCredentials };
 }

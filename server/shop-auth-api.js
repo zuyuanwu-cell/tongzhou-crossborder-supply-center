@@ -149,5 +149,5 @@ export function createShopAuthApi({ getAuth, sendJson, parseRequestBody, getDire
       return send(503, { ok: false, message: "授权服务不可用，请检查存储和加密配置。" });
     }
   }
-  return { handle, decorate };
+  return { handle, decorate, canManage, reportLinks: service.reportLinks, reportCredentials: service.reportCredentials };
 }

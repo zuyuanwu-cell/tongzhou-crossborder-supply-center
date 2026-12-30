@@ -537,6 +537,13 @@ export async function initPerformanceAnalyticsStore(dbPath) {
     }
   }
 
+  // One bounded read across dates: a shipment can be posted after the platform order day.
+  function findShipmentFacts(orderNumbers) {
+    if (!orderNumbers.length) return [];
+    return all(db, `SELECT * FROM performance_sales_facts
+      WHERE order_no IN (SELECT value FROM json_each(?))`, [JSON.stringify(orderNumbers)]).map(factFromDb);
+  }
+
   function listSalesFacts(filters = {}) {
     const clauses = [];
     const params = [];
@@ -718,6 +725,13 @@ export async function initPerformanceAnalyticsStore(dbPath) {
       ));
     }
     return rows.map(miaoshouOrderFromDb);
+  }
+
+  function findMiaoshouReturnsByOrders(orders) {
+    if (!orders.length) return [];
+    return all(db, `SELECT * FROM miaoshou_performance_returns
+      WHERE order_identity IN (SELECT value FROM json_each(?)) ORDER BY finished_at DESC, identity`,
+      [JSON.stringify(orders.map(order => order.identity))]).map(miaoshouReturnFromDb);
   }
 
   function findMiaoshouOrderBundlesByPlatformOrderSns(orderNumbers = []) {
@@ -970,6 +984,8 @@ export async function initPerformanceAnalyticsStore(dbPath) {
     listMiaoshouOrderBundles,
     listExchangeRates,
     listSalesCurrencies,
+    findShipmentFacts,
+    findMiaoshouReturnsByOrders,
     listSalesFacts,
     lookupSupplementalCosts,
     listSupplementalProductCosts,

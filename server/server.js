@@ -109,6 +109,7 @@ import { shopInbox } from "./shop-inbox.js";
 import { createShopSafety } from "./shop-safety.js";
 import { createShopObserver } from "./shop-observation.js";
 import { repairPlan } from "./shop-repair.js";
+import { createRuReports } from "./ru-reports.js";
 import { createShopAuthApi } from "./shop-auth-api.js";
 import { createShopGovernance } from "./shop-governance.js";
 import { createShopRegistry } from "./shop-identity.js";
@@ -638,6 +639,27 @@ const shopAuthApi = createShopAuthApi({
     // Validate against current identities, without registering new ones from a preview.
     const readOnly = createShopRegistry(resolve(cacheDir, "shop-identities.json"), { persist: false });
     return readOnly({ shops: visible }).rows;
+  },
+});
+
+const ruReports = createRuReports({
+  path: resolve(cacheDir, "ru-reports.sqlite"),
+  config: process.env.RU_REPORT_SHOPS,
+  autoActor: process.env.RU_REPORT_AUTO_USER_ID,
+  getAuth, getAuthForUserId, sendJson, parseRequestBody, authorizations: shopAuthApi,
+  performance: performanceAnalyticsStore,
+  ozonState: () => ozonIntegrationService.rawState(),
+  // Use the same single WMS snapshot as performance-materialization-worker.
+  shipmentSnapshot: () => existsSync(orderCachePath) ? cachedOrdersSync.orders : null,
+  async getDirectory(auth) {
+    const { materialization, scopesWithShops } = await prepareDailyScope(auth, true);
+    const { visible } = await visibleIdentityShops(auth, scopesWithShops, materialization);
+    const readOnly = createShopRegistry(resolve(cacheDir, "shop-identities.json"), { persist: false });
+    return { rows: readOnly({ shops: visible }).rows, shops: materialization.shopDirectory.shops };
+  },
+  async readDaily(auth, shopKey, range) {
+    const report = await buildShopDailyReportResponse({ ...range, shopKey, detailShop: shopKey }, auth);
+    return report.rows;
   },
 });
 
@@ -14443,6 +14465,10 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (url.pathname === "/api/ru-reports") {
+      return ruReports.handle(req, res, url);
+    }
+
     if (url.pathname === "/api/shop-authorizations" || url.pathname === "/api/shop-authorization-reminders") {
       return shopAuthApi.handle(req, res, url.pathname === "/api/shop-authorization-reminders");
     }
@@ -16703,6 +16729,7 @@ const server = http.createServer(async (req, res) => {
 server.listen(port, () => {
   console.log(`Tongzhou API server listening on http://localhost:${port}`);
   if (backgroundJobsEnabled) {
+    if (process.env.SYNC_SCHEDULER_ENABLED !== "false") ruReports.start();
     recoverOrphanedOrderSyncJobs("服务重启时发现上次订单同步尚未结束，已关闭旧任务并等待自动重试。");
     if (process.env.SYNC_SCHEDULER_ENABLED !== "false") directory.start();
     registerBackgroundSyncTasks();

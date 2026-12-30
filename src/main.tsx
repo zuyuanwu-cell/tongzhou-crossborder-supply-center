@@ -1,3 +1,4 @@
+import { PlatformCheck } from "./ru-reports/PlatformCheck";
 import { CollectorCenter } from "./collector/CollectorCenter";
 import { ReportRows, afterSummary } from "./ReportRows";
 import { clearReportViews, watchReportSession } from "./api";
@@ -1210,6 +1211,10 @@ function App() {
     setPerformanceAnalyticsPayload(null);
   }, [permissionSignature]);
 
+  const canCheckPlatform = !!currentUser.id && !["legacy-internal", "system"].includes(currentUser.id) && !currentUser.externalOrg && ["admin", "direct"].includes(currentUser.role)
+    && !currentUser.dataScopes?.warehouseIds?.length && !currentUser.dataScopes?.skus?.length
+    && (!currentUser.dataScopes?.countries?.length || currentUser.dataScopes.countries.some(c => /^(ru|russia|俄罗斯|俄罗斯联邦)$/i.test(c.trim())))
+    && hasUserPermission(currentUser, "performance_analysis") && hasUserPermission(currentUser, "performance_revenue");
   const dailyRoute = activeView === "经营贡献" && isDailyRoute(currentHash) && hasUserPermission(currentUser, "performance_revenue");
   // Keep inactive reports only in the conditional cache, never in the next render.
   React.useLayoutEffect(() => {
@@ -2404,6 +2409,7 @@ function App() {
           <ShopCenter key={currentUser.id} />
         ) : activeView === "经营贡献" ? (
           <PerformanceAnalysisPage key={permissionSignature}
+            canCheckPlatform={canCheckPlatform}
             canReadRevenue={hasUserPermission(currentUser,"performance_revenue")}
             canReadCost={hasUserPermission(currentUser,"performance_cost")}
             canReconcile={hasUserPermission(currentUser, "inventory_reconciliation")}
@@ -2482,6 +2488,7 @@ function App() {
             onSyncOrders={handleOrderSync}
             syncing={syncing}
             canSync={hasUserPermission(currentUser, "order_sync_run")}
+            canCheckPlatform={canCheckPlatform}
             canManageSettings={hasUserPermission(currentUser, "order_analysis_manage")}
           />
         ) : activeView === "仓库授权" || activeView === "库存同步" ? (
@@ -2574,7 +2581,7 @@ function App() {
         ) : activeView === "企业微信通知" ? (
           <WecomNotificationCenter payload={wecomNotificationPayload} warehousePayload={warehousePayload} onRefresh={loadWecomNotifications} />
         ) : activeView === "采集中心" ? (
-          <CollectorCenter />
+          <CollectorCenter canCheckPlatform={canCheckPlatform} key={permissionSignature} />
         ) : activeView === "验证码中心" ? (
           <VerificationCodeCenter currentUser={currentUser} />
         ) : activeView === "操作日志" ? (
@@ -10511,7 +10518,7 @@ function performanceDefaultRange() {
 }
 
 function PerformanceAnalysisPage({
-  canReadRevenue, canReadCost, canReconcile, canViewProducts,
+  canCheckPlatform, canReadRevenue, canReadCost, canReconcile, canViewProducts,
   initialReason,
   payload,
   loading,
@@ -10528,7 +10535,7 @@ function PerformanceAnalysisPage({
   syncing,
   canSync,
 }: {
-  canReadRevenue:boolean; canReadCost:boolean; canReconcile: boolean; canViewProducts: boolean;
+  canCheckPlatform:boolean; canReadRevenue:boolean; canReadCost:boolean; canReconcile: boolean; canViewProducts: boolean;
   initialReason?: string;
   payload: PerformanceAnalyticsPayload | null;
   loading: boolean;
@@ -11230,7 +11237,7 @@ function PerformanceAnalysisPage({
       </>}
       <section className="performance-workspace">
         {tab === "daily" && canReadRevenue ? (
-          <ShopDailyReport filters={{
+          <ShopDailyReport canCheckPlatform={canCheckPlatform} filters={{
             dateFrom: payload?.filters.dateFrom || defaults.dateFrom,
             dateTo: payload?.filters.dateTo || defaults.dateTo,
             shopKey: payload?.filters.shopName || "",
@@ -11528,6 +11535,7 @@ function OrderAnalysisPage({
   onSyncOrders,
   syncing,
   canSync,
+  canCheckPlatform,
   canManageSettings,
 }: {
   payload: OrderAnalysisPayload | null;
@@ -11536,6 +11544,7 @@ function OrderAnalysisPage({
   onSyncOrders: () => Promise<void>;
   syncing: boolean;
   canSync: boolean;
+  canCheckPlatform: boolean;
   canManageSettings: boolean;
 }) {
   const [dateFrom, setDateFrom] = React.useState("");
@@ -11663,6 +11672,7 @@ function OrderAnalysisPage({
             <AnalysisJump target="order-reconcile">出库对账</AnalysisJump>
             <AnalysisJump target="order-ranks">趋势与排行</AnalysisJump>
             <AnalysisJump target="order-products">产品排行</AnalysisJump>
+            {canCheckPlatform && <PlatformCheck orders dateFrom={dateFrom} dateTo={dateTo} platform={platform} shopName={shopName} />}
           </div>
           <details className="analysis-help">
             <summary>统计说明</summary>

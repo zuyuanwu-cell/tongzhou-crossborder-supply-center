@@ -19,6 +19,7 @@ import {
   type ShopDailyShopSummary,
   type ShopFeeRule,
 } from "../api";
+import { PlatformCheck } from "../ru-reports/PlatformCheck";
 import { DailyRange } from "./DailyRange";
 import { shopDailyDateRange } from "./date-ranges";
 import "./shop-daily.css";
@@ -506,7 +507,7 @@ const MetricCells = React.memo(function MetricCells({ row, permissions, currency
   );
 });
 
-export function ShopDailyReport({ filters }: { filters: Filters }) {
+export function ShopDailyReport({ filters, canCheckPlatform = false }: { filters: Filters; canCheckPlatform?: boolean }) {
   const [reportFilters, setReportFilters] = React.useState<Filters>(() => ({
     ...filters,
     ...shopDailyDateRange("yesterday"),
@@ -889,6 +890,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
           </div>
         </div>
         <div className="shop-daily-actions">
+          {canCheckPlatform && section === "report" && permissions.view && <PlatformCheck {...reportFilters} />}
           <button className="ghost-button" type="button" onClick={() => void load()} disabled={loading}><RefreshCw size={15} />{loading ? "计算中" : "刷新"}</button>
           <button className="ghost-button" type="button" onClick={() => void exportCsv()} disabled={!ready || !dayRowCount || exporting}><Download size={15} />{exporting ? "准备中…" : "下载 CSV"}</button>
         </div>
@@ -1073,6 +1075,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
                             label: `${payload?.filters.dateFrom || reportFilters.dateFrom || ""} 至 ${payload?.filters.dateTo || reportFilters.dateTo || ""}`,
                           });
                         }}><PackageSearch size={14} />查看具体订单 <b>{fmtNum(shop.systemOrderCount)}</b></button>
+                        {canCheckPlatform && ready && <PlatformCheck compact shopKey={shop.shopKey} platform={shop.platform} dateFrom={payload?.filters.dateFrom} dateTo={payload?.filters.dateTo} />}
                       </td>
                       <MetricCells row={shop} permissions={permissions} currency={shop.currency} />
                     </tr>
@@ -1083,6 +1086,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
                       <tr className={`day-row ${row.dataStatus === "incomplete" ? "is-incomplete" : ""}`} key={`${row.shopKey}-${row.date}`}>
                         <td className="sticky"><span>{row.date}</span><small>收入来源：{SOURCE_LABEL[row.sources.revenue] || row.sources.revenue}</small>
                           <button className="shop-daily-order-link compact" type="button" onClick={() => openOrderDrilldown({ shopKey: row.shopKey, shopName: row.shopName, platform: row.platform, dateFrom: row.date, dateTo: row.date, label: row.date })}><PackageSearch size={13} />订单 {fmtNum(row.systemOrderCount)}</button>
+                          {canCheckPlatform && ready && <PlatformCheck compact shopKey={row.shopKey} platform={row.platform} dateFrom={row.date} dateTo={row.date} />}
                         </td>
                         <MetricCells row={row} permissions={permissions} currency={row.currency} />
                       </tr>
@@ -1095,6 +1099,7 @@ export function ShopDailyReport({ filters }: { filters: Filters }) {
                       <small>{row.currency} {row.localPerCny ? `1¥=${fmtNum(row.localPerCny)}` : ""} · 收入来源 {SOURCE_LABEL[row.sources.revenue] || row.sources.revenue}</small>
                       <span className="shop-daily-flags">{row.flags.map((flag) => <i key={flag}>{FLAG_LABEL[flag] || flag}</i>)}</span>
                       <button className="shop-daily-order-link compact" type="button" onClick={() => openOrderDrilldown({ shopKey: row.shopKey, shopName: row.shopName, platform: row.platform, dateFrom: row.date, dateTo: row.date, label: row.date })}><PackageSearch size={13} />查看 {fmtNum(row.systemOrderCount)} 笔订单</button>
+                      {canCheckPlatform && ready && <PlatformCheck compact shopKey={row.shopKey} platform={row.platform} dateFrom={row.date} dateTo={row.date} />}
                     </td>
                     <MetricCells row={row} permissions={permissions} currency={row.currency} />
                     {permissions.edit ? <td>{row.updatedAt ? <button className="shop-daily-icon" type="button" title="清除这一天的导入数据" onClick={() => void clearMetric(row)}><Trash2 size={14} /></button> : null}</td> : null}

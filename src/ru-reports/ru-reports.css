@@ -1,0 +1,413 @@
+.ru-sheet,
+.ru-jobs {
+  --ru-blue: #24569a;
+  --ru-wash: #eff5ff;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+  min-width: 0;
+}
+.ru-sheet {
+  padding: 0;
+  margin: 0 0 0 auto;
+  border: none;
+  width: min(750px, 100%);
+  height: 100%;
+  max-height: 100dvh;
+  max-width: 100%;
+  background: var(--bg);
+  box-shadow: -14px 0 44px #15274a21;
+  overscroll-behavior: contain;
+}
+.ru-sheet::backdrop {
+  background: #14294265;
+}
+.ru-content,
+.ru-body,
+.ru-job-list,
+.ru-apply {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.ru-content {
+  align-content: start;
+  min-height: 100%;
+  padding: 0 22px 24px;
+}
+.ru-sheet h2,
+.ru-sheet p,
+.ru-jobs p {
+  margin: 0;
+}
+.ru-sheet h2 {
+  font-size: 21px;
+  line-height: 1.35;
+  margin-bottom: 4px;
+}
+.ru-sheet small,
+.ru-jobs small {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.ru-head,
+.ru-inline,
+.ru-tabs,
+.ru-facts,
+.ru-tools,
+.ru-order summary {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.ru-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  margin: 0 -22px 3px;
+  padding: 17px 22px;
+  background: var(--panel-solid);
+  border-bottom: 1px solid var(--line);
+  flex-wrap: nowrap;
+}
+.ru-head > div,
+.ru-pagination > span,
+.ru-day .ru-inline b,
+.ru-event .ru-inline b {
+  margin-right: auto;
+}
+.ru-sheet button,
+.ru-jobs button {
+  border: 1px solid var(--line);
+  color: var(--ru-blue);
+  background: var(--panel-solid);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  font: inherit;
+  white-space: nowrap;
+  min-height: 32px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-weight: 600;
+}
+.ru-head button {
+  width: 34px;
+  flex: none;
+  padding: 0;
+  color: var(--text);
+}
+.ru-sheet button:hover,
+.ru-jobs button:hover,
+.ru-sheet button[aria-pressed="true"],
+.ru-jobs button[aria-expanded="true"] {
+  background: var(--ru-wash);
+  border-color: #bbd3f5;
+}
+.ru-sheet button:disabled,
+.ru-jobs button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.ru-sheet .ru-link,
+.ru-jobs .ru-link {
+  border-color: transparent;
+  background: none;
+  padding: 2px 6px;
+  font-size: 12px;
+}
+.ru-sheet input,
+.ru-sheet select,
+.ru-jobs .ru-tools :is(input, select) {
+  font: inherit;
+  font-weight: 400;
+  color: var(--text);
+  border: 1px solid var(--line);
+  background: var(--panel-solid);
+  border-radius: 7px;
+  padding: 5px 8px;
+  min-width: 0;
+  width: 100%;
+  height: 35px;
+}
+.ru-tools {
+  align-items: end;
+}
+.ru-tools label {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  min-width: 0;
+  font-size: 12px;
+}
+.ru-tools label:first-child {
+  flex: 1 0 160px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.ru-tools button {
+  min-height: 35px;
+}
+.ru-tabs {
+  gap: 18px;
+  border-bottom: 1px solid var(--line);
+}
+.ru-tabs button,
+.ru-tabs button[aria-pressed="true"],
+.ru-tabs button:hover {
+  padding: 7px 2px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  border-bottom: 3px solid transparent;
+  color: var(--muted);
+  font-size: 14px;
+}
+.ru-tabs button[aria-pressed="true"] {
+  color: var(--ru-blue);
+  border-bottom-color: currentColor;
+}
+.ru-note,
+.ru-sheet .ru-warning,
+.ru-empty {
+  padding: 10px 13px;
+  border-radius: 9px;
+  color: #395573;
+  background: #e9f0fa;
+}
+.ru-sheet .ru-warning,
+.ru-jobs button.ru-problem {
+  color: #8b470f;
+  background: #fff4df;
+  border-color: #f5dcaf;
+}
+.ru-empty {
+  text-align: center;
+  color: var(--muted);
+  padding: 24px;
+  background: var(--panel-solid);
+}
+.ru-error {
+  color: var(--red);
+}
+.ru-day,
+.ru-event,
+.ru-order {
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel-solid);
+  padding: 12px 16px;
+}
+.ru-day .ru-inline b {
+  font-size: 14px;
+}
+.ru-values {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 11px 0;
+  border-block: 1px solid var(--line);
+  gap: 12px;
+}
+.ru-values > div {
+  display: grid;
+  gap: 3px;
+  align-content: start;
+}
+.ru-values > div + div {
+  border-left: 1px solid var(--line);
+  padding-left: 16px;
+}
+.ru-values strong {
+  font-size: 17px;
+  color: var(--ru-blue);
+}
+.ru-values > div + div strong {
+  color: var(--text);
+}
+.ru-values span,
+.ru-facts {
+  color: var(--muted);
+  font-size: 12px;
+}
+.ru-facts {
+  gap: 6px 18px;
+}
+.ru-facts b {
+  color: var(--text);
+  margin-left: 3px;
+}
+.ru-search input {
+  flex: 1;
+}
+.ru-order summary,
+.ru-warning summary {
+  cursor: pointer;
+}
+.ru-order summary {
+  list-style: none;
+  flex-wrap: nowrap;
+}
+.ru-order summary div {
+  flex: 1;
+  display: grid;
+}
+.ru-order[open] summary svg {
+  transform: rotate(90deg);
+}
+.ru-order[open] summary {
+  margin-bottom: 12px;
+}
+.ru-order dl {
+  display: grid;
+  grid-template-columns: 80px 1fr;
+  gap: 7px;
+}
+.ru-order dt {
+  color: var(--muted);
+}
+.ru-order dd {
+  margin: 0;
+}
+.ru-order .ru-item,
+.ru-order .ru-event {
+  padding: 8px 0;
+  border: none;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+.ru-item > span:first-child {
+  margin-right: auto;
+}
+.ru-badge {
+  font-size: 12px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--muted);
+}
+.ru-badge.matched {
+  color: var(--green);
+  background: #ebf8f2;
+}
+.ru-badge.review {
+  color: #914005;
+  background: #fff0da;
+}
+.ru-jobs {
+  background: var(--panel-solid);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  padding: 10px 14px;
+}
+.ru-jobs > .ru-inline {
+  gap: 6px 14px;
+}
+.ru-jobs > .ru-inline span {
+  color: var(--muted);
+}
+.ru-jobs > .ru-inline span:last-of-type {
+  margin-right: auto;
+}
+.ru-jobs > .ru-note,
+.ru-job-list,
+.ru-apply {
+  margin-top: 12px;
+}
+.ru-job-list {
+  gap: 8px;
+  max-height: 42vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.ru-task {
+  display: grid;
+  grid-template-columns: 1fr 1.3fr auto 56px;
+  align-items: center;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.ru-task small {
+  display: block;
+}
+.ru-apply button[type="submit"],
+.ru-search button {
+  background: var(--ru-blue);
+  color: white;
+  border-color: var(--ru-blue);
+}
+.ru-jobs button[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+@media (max-width: 720px) {
+  .ru-content {
+    padding-inline: 12px;
+  }
+  .ru-head {
+    margin-inline: -12px;
+    padding: 14px 12px;
+  }
+  .ru-tools {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ru-tools label:first-child {
+    grid-column: 1/-1;
+  }
+  .ru-sheet .ru-tools button {
+    grid-column: 1/-1;
+    min-height: 30px;
+  }
+  .ru-jobs .ru-tools label:first-child {
+    grid-column: auto;
+  }
+  .ru-day,
+  .ru-event,
+  .ru-order {
+    padding: 11px;
+  }
+  .ru-values strong {
+    font-size: 15px;
+  }
+  .ru-values > div + div {
+    padding-left: 10px;
+  }
+  .ru-inline.ru-filter {
+    gap: 5px;
+  }
+  .ru-filter button {
+    font-size: 12px;
+    padding: 4px 7px;
+  }
+  .ru-task {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .ru-jobs > .ru-inline {
+    gap: 5px 9px;
+  }
+}
+@media (max-width: 430px) {
+  .ru-jobs .ru-tools {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ru-day .ru-inline {
+    gap: 5px;
+  }
+  .ru-day .ru-inline b {
+    font-size: 13px;
+  }
+  .ru-sheet .ru-link {
+    padding-inline: 2px;
+  }
+}
